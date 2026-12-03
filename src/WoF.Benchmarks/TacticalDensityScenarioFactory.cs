@@ -92,14 +92,7 @@ internal static class TacticalDensityScenarioFactory
         Deploy(East, false);
         var timer = new TacticalPhaseTimingRecorder();
         var perception = new TacticalPerceptionState(battle);
-        var settings = new TacticalHourlyCombatSettings(
-            new TacticalDetectionProfile(500, 0, 160, 50), new TacticalDirectFireProfile(500, 160),
-            new TacticalHitProfile(2, 1, 0.5), new TacticalDefenseProfile(1, 0.75, 0.5, 0, 0, 0),
-            new TacticalPersonnelEffectProfile(0.2, 0.3), 10, 3, Seed + (ulong)field.Province.Id,
-            suppression: new TacticalSuppressionProfile(10, 2, 10, 0.8),
-            cohesion: new TacticalCohesionProfile(1.5, 40, 0.1, 3, 20, 0.5),
-            battalionAssessment: new TacticalBattalionAssessmentProfile(3, 2, 1, 2, 60, 30),
-            battalionReactions: new TacticalBattalionReactionProfile(2, 2, 10));
+        var settings = TacticalHourlyCombatSettings.CreateDefault(Seed + (ulong)field.Province.Id);
         var orchestrator = new TacticalHourlyCombatOrchestrator(battle, map, perception, signatures,
             diplomacy, settings, timer);
         return new DensityBattle(field, battle, orchestrator, new(map, diplomacy), perception, timer, lanes);

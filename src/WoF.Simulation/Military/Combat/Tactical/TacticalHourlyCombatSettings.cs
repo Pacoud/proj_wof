@@ -1,3 +1,4 @@
+using WoF.Simulation.Core;
 
 namespace WoF.Simulation.Military.Combat.Tactical;
 
@@ -35,6 +36,45 @@ internal sealed class TacticalHourlyCombatSettings
     internal ulong BaseSeed { get; }
     internal bool EnableMobileCombat { get; }   
     internal bool EnableAutomaticReinforcements { get; }
+
+    private const long CombatSeedDomain = 0x434D4254;
+
+    /// <summary>Graine de base d'un combat, à partir de la province et de l'heure simulée de début.</summary>
+    internal static ulong CombatSeed(ulong provinceSeed, long startHour) =>
+        DeterministicRandom.Hash(provinceSeed, CombatSeedDomain, startHour);
+
+    /// <summary>Réglages provisoires du benchmark de densité, avec la graine choisie par l'appelant.</summary>
+    internal static TacticalHourlyCombatSettings CreateDefault(ulong baseSeed)
+    {
+        return new TacticalHourlyCombatSettings(
+            detection: new TacticalDetectionProfile(
+                maxVisualRangeMeters: 500, maxAcousticRangeMeters: 0,
+                fieldOfViewDegrees: 160, localizationCellMeters: 50),
+            fire: new TacticalDirectFireProfile(maxRangeMeters: 500, fireArcDegrees: 160),
+            hit: new TacticalHitProfile(
+                minimumDispersionMeters: 2, dispersionAt100Meters: 1, effectiveTargetRadiusMeters: 0.5),
+            defense: new TacticalDefenseProfile(
+                standingExposureFactor: 1, crouchedExposureFactor: 0.75, proneExposureFactor: 0.5,
+                vegetationInterceptionFraction: 0, buildingInterceptionFraction: 0,
+                entrenchmentInterceptionFraction: 0),
+            effects: new TacticalPersonnelEffectProfile(
+                killedProbability: 0.2, woundedUnavailableProbability: 0.3),
+            maxWeaponsPerCompany: 10, roundsPerWeapon: 3, baseSeed: baseSeed,
+            suppression: new TacticalSuppressionProfile(
+                dangerMarginMeters: 10, pressurePerThreateningRound: 2,
+                recoveryPerHour: 10, maxFireReductionFraction: 0.8),
+            cohesion: new TacticalCohesionProfile(
+                lossPerCasualtyPercent: 1.5, sustainedSuppressionThreshold: 40,
+                lossPerExcessPressurePoint: 0.1, recoveryPerQuietHour: 3,
+                recoverySuppressionCeiling: 20, maxFireReductionFraction: 0.5),
+            battalionAssessment: new TacticalBattalionAssessmentProfile(
+                frontLineWeight: 3, supportWeight: 2, reserveWeight: 1,
+                priorityFrontMultiplier: 2, holdThreshold: 60, riskThreshold: 30),
+            battalionReactions: new TacticalBattalionReactionProfile(
+                criticalConfirmationHours: 2, recoveryConfirmationHours: 2, recoveryMargin: 10),
+            // La référence de densité utilise des compagnies immobiles.
+            reactionMovement: null, enableMobileCombat: false, enableAutomaticReinforcements: false);
+    }
 
     internal TacticalHourlyCombatSettings(
         TacticalDetectionProfile detection,

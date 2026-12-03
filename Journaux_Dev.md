@@ -8716,7 +8716,7 @@ Dans `EngagementDeploymentZonesTests.cs`, le test qui fixait l’ancien refus d�
 Les cas de succès et de refus comparent avant et après l’appel les participants, leurs parents et ressources, les rôles et provenances, l’état de l’engagement et les entrées du cache. Chaque refus exige une préparation nulle.
 
 
-# COMMIT # 
+# COMMIT c2da69ae64e3a6cf63e19bf4622bb00173e680ed # 
 ### Champ de bataille, étape 3e.1b — Construire la bataille à partir du déploiement préparé
 
 La préparation de 3e.1a donne les compagnies et leurs placements. 3e.1b crée la bataille, sa carte et ses signatures à partir de ces décisions. Le rattachement au moteur viendra dans une itération ultérieure.
@@ -8752,3 +8752,25 @@ Une compagnie de toute taille dont tous les exposés ont été tués ou rendus i
 **Correctifs Post build et tests**
 
 Une mutation jetable retirait un point d’organisation à la première division pendant la construction. Le premier test de conservation comparait les ressources des formations, qui ne contiennent pas l’organisation. Le test compare désormais aussi l’organisation, le carburant et les munitions de chaque division avant et après la construction. La même mutation doit faire échouer cette comparaison.
+
+# COMMIT #
+### Champ de bataille, étape 3e.2a — Réglages de combat horaire et graine d'engagement
+
+Les valeurs du benchmark de densité sont maintenant réunies dans la fabrique du moteur. Le scénario de densité conserve sa graine historique. Pour le jeu, la graine de combat se calcule indépendamment à partir de la province du champ et de l'heure simulée de début.
+
+**Règle et modifications**
+
+- `TacticalHourlyCombatSettings.CreateDefault(ulong baseSeed)` construit les profils provisoires validés et conserve la graine fournie par l'appelant. Les choix de mouvement, de combat mobile et de renforts automatiques correspondent au scénario immobile de référence.
+- `CombatSeed(ulong provinceSeed, long startHour)` utilise le hachage déterministe du projet avec le domaine fixe « CMBT ». La graine est reproductible pour la même province et la même heure. L'identifiant attribué à l'engagement et l'ordre de création n'entrent pas dans le calcul.
+- `TacticalDensityScenarioFactory.Create` remplace sa liste locale de paramètres par un appel à la fabrique et lui transmet `Seed + (ulong)field.Province.Id`.
+- La section 7 de la conception du champ de bataille consigne les réglages et distingue les règles du jeu des valeurs mécaniques.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `DefaultsMatchApprovedDensitySettings` | Figer chaque valeur du tableau et vérifier les profils présents, le mouvement absent et les deux options désactivées. |
+| `DefaultsKeepCallerSeed` (2 cas) | Vérifier aux deux extrêmes de `ulong` que la graine fournie est conservée intégralement. |
+| `CombatSeedChangesWithProvinceOnly` | Détecter l'oubli ou la troncature de la graine provinciale, à heure constante. |
+| `CombatSeedChangesWithStartHourOnly` | Détecter l'oubli ou la troncature de l'heure de début, à province constante. |
+| `CombatSeedMatchesKnownVector` | Figer le domaine et l'ordre des entrées par un résultat 64 bits connu. |
