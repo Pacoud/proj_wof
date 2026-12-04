@@ -1,0 +1,252 @@
+# WoF — Conception du champ de bataille provincial
+
+**Statut.** Conception validée par le créateur le 22 novembre 2026, avec Claude, puis complétée du 23 au 25 novembre 2026 pendant les étapes 2c et 3. Elle complète la section « Décisions des 21–22 novembre 2026 » de `CONCEPTION_WOF.md`, qui reste la référence pour la vision d'ensemble. Version reconstituée le 25 novembre 2026 à partir du dépôt (commit `c2da69a`, branche `Combat_Refonte_Universel`), de `Journaux_Dev.md` et des guides d'itération. **Le code et les résultats d'exécution font foi** : en cas d'écart entre ce document et le code, signaler l'écart au lieu de choisir.
+
+**Où en est-on.** Les étapes 1, 2a, 2b et 2c sont faites. Dans l'étape 3, les itérations 3a à 3e.2b sont intégrées. La prochaine étape est 3e.2c. Voir la section 8 et `ETAT_PROJET.md`.
+
+**Pour l'agent qui implémente.** Une itération à la fois, sur demande explicite, selon `AGENTS.md` et `CLAUDE.md`. Revérifier chaque nom de classe et de méthode cité ici dans le code actuel avant de l'utiliser. Si une itération oblige à modifier une valeur attendue d'un test existant, s'arrêter et le signaler. Toute décision prise en conversation est reportée ici.
+
+## 1. Décisions de structure
+
+| Sujet | Décision |
+| --- | --- |
+| Échelle | Une bataille correspond à une province (environ 25 km de côté dans un cadre local standard), en attendant les vraies formes issues de données géographiques réelles. |
+| Petits secteurs | Grille hexagonale régulière, 200 m entre les centres de deux cases voisines. Une case correspond au front d'une section ; une compagnie (180 à 550 m de front selon le FM 7-5) s'étend donc sur 2 à 3 cases grâce à son emprise. Environ 18 000 cases par province (125 colonnes sur 144 lignes). |
+| Grands secteurs | Hexagones réguliers de 37 cases (rayon 3), larges d'environ 1,4 km, soit environ 490 par province. Les grands secteurs coupés par le bord du cadre restent partiels. Le découpage qui suit le terrain viendra plus tard. |
+| Zone arrière | Les grands secteurs du bord ami de chaque camp. Ils sont sur la même grille, donc atteignables par l'artillerie et exposés si le front cède. |
+| Voisinage des provinces | Chaque province voisine se voit attribuer le bord du cadre situé dans sa direction (relèvement depuis la province). |
+| Grille invisible | La grille est un index de simulation. Le joueur voit un terrain continu, des positions continues et un front dessiné en lignes lissées. |
+| Stockage | La grille entière d'une province est générée au premier engagement qui la demande (environ 150 Ko, quelques millisecondes), puis reprise tant qu'elle n'est pas libérée. Elle est régénérée à l'identique depuis sa graine. Seules les modifications sont à sauvegarder : tranchées, ponts détruits, ruines, contrôle. |
+| Grille partagée | Tous les engagements d'une province reprennent la même instance. Elle reste **en lecture seule** après sa génération. Quand les tranchées et les ponts détruits arriveront, leurs modifications passeront par une couche propre à chaque bataille, pour permettre le calcul parallèle bataille par bataille. |
+
+## 2. Règles de fonctionnement
+
+1. **Hors bataille, une division est simplement « dans la province ».** La grille n'existe que pendant un engagement. À son début :
+    - une division qui vient d'arriver se déploie dans les grands secteurs du bord par lequel elle est entrée ;
+    - une division déjà présente se déploie face à cette arrivée, avec ses réserves en zone arrière.
+    - **Convention provisoire de déploiement (3d.3), quand la détection ne donne pas les deux camps.** Ce n'est pas une règle de mission : aucune mission n'est enregistrée, car la mission découle du déplacement. Le camp du pays qui contrôle la province fait face, s'il participe ; sinon, un tirage déterministe, tiré de la graine de la province et de l'heure de début de l'engagement, désigne ce pays. Les divisions en guerre avec lui entrent, par leur provenance. Une division sans provenance, par exemple placée au début du scénario, entre par le bord de la première voisine contrôlée par son pays. Un participant sans camp rejoint le camp avec lequel il n'est pas en guerre ; sinon, la bataille est refusée. **À revoir** : pour une arrivée simultanée, la conception dit « bataille de rencontre », qui n'aura de sens que lorsque les compagnies pourront se déplacer ; la règle des participants sans camp est à revoir si des alliances apparaissent.
+2. **Une bataille de rencontre sur une liaison se joue dans la grille d'une des deux provinces**, choisie selon la progression des divisions (règle du 30 septembre, A:M0128). Si la rencontre a lieu à 60 % du trajet de A vers B, elle se joue dans B, près de son bord face à A. Le choix est fixé une fois pour toutes à la création de l'engagement (3a) : A avant 50 % de progression depuis A, B dès 50 %.
+3. **Les éléments linéaires se raccordent d'une province à l'autre.** Chaque frontière a sa propre graine, dérivée des identifiants des deux provinces, dans un ordre fixe. Les points de passage des routes et des rivières tombent ainsi au même endroit des deux côtés, sans qu'une province ait besoin de l'autre pour se générer.
+4. **Générateur de terrain, première version.** À partir du type de terrain et de la graine de la province, il produit le relief, les bois, les marais, des rivières, les routes qui relient les localités, et quelques localités dont les cases portent l'attribut « bâtiments ». Le type de terrain fixe les proportions.
+5. **Rivières.** Une rivière est une suite de bords de cases infranchissables, sauf là où une route la traverse : c'est un pont. Les gués et les petits cours d'eau viendront plus tard.
+6. **Hasard.** Le générateur utilise le générateur SplitMix64 du projet, `Core/DeterministicRandom`. Pour le bruit, il hache la graine, puis chaque coordonnée, sans état : la valeur d'une case ne dépend pas de l'ordre de parcours. Pas de `System.Random`. Une même graine doit toujours produire une grille identique.
+
+### Valeurs de la première version du générateur
+
+Validées par le créateur le 22 novembre 2026, lors de l'étape 1. Elles sont portées par `TerrainGenerationProfile` (relief et localités) et `ProvinceBorderLayout` (rivières).
+
+| Type de province | Amplitude du relief | Villages | Bourgs | Villes |
+| --- | --- | --- | --- | --- |
+| Plaine | 30 m | 15 à 25 | 1 | — |
+| Forêt | 80 m | 4 à 6 | — | — |
+| Collines | 150 m | 8 à 12 | — | — |
+| Montagne | 800 m | 3 à 5 | — | — |
+| Marais | 10 m | 3 à 5 | — | — |
+| Désert | 60 m | 1 à 2 | — | — |
+| Urbain | 30 m | 6 à 10 | — | 1 |
+
+- **Amplitude du relief** : écart entre la case la plus basse et la plus haute de la province.
+- **Taille des localités** : un village couvre 1 à 3 cases, un bourg 5 à 10, une ville 300 à 500, soit environ 12 à 20 km².
+- **Espacement des localités** : au moins 20 cases entre le centre d'une ville et celui d'une autre localité, 12 pour un bourg, 5 pour un village. Entre deux localités, c'est le plus grand des deux espacements qui s'applique.
+- **Rivières** : chaque frontière est franchie par une rivière avec une probabilité de 0,3, tirée de la graine de la frontière. Deux points de passage sont reliés par une rivière qui traverse la province. Un point de passage resté seul donne une rivière qui naît à une source, sur une hauteur. Une province a donc de 0 à 3 rivières, environ une en moyenne.
+
+## 3. Modèle de données
+
+Noms du code actuel, à revérifier avant usage.
+
+| Élément | Rôle |
+| --- | --- |
+| `ProvinceTerrainDescriptor` | Description permanente et légère d'une province : identifiant, graine, `TerrainType` dominant, relèvement de chaque province voisine. |
+| `ProvinceTerrainCatalog` (3b) | Conserve la graine du monde et les frontières de chaque province, fournies par le scénario. Vérifie que chaque voisine réelle a sa frontière, et que l'autre côté décrit la même frontière : même nombre de routes, orientations opposées à 1° près, passage par 0°/360° compris. Les frontières ne peuvent pas être redéfinies, pour qu'une grille déjà générée reste identique à sa régénération. |
+| `HexCoord` | Coordonnée axiale `(q, r)` d'une case ; voisins, distance, centre en mètres dans le repère local de la province. |
+| `ProvinceHexGrid` | La grille générée : tableaux parallèles indexés par case (pas un objet par case) : altitude, `TerrainType`, éléments (`SectorFeature`), bords de rivière (6 bits), grand secteur. |
+| `GrandSectorPartition` | Regroupe les cases en grands secteurs. |
+| `ProvinceBattlefieldGridCache` (3b) | Renvoie, pour un engagement, la grille de `BattlefieldProvince` et son découpage. Génère à la première demande, reprend ensuite la même instance, libère sur appel explicite de `Release`. Pas de compteur d'utilisation. |
+| `TacticalBattlefieldBuilder`, `ProvinceBattlefieldLayout` | Font le lien avec le moteur tactique : à partir de la grille et d'un ensemble de grands secteurs, créent les `BattleSector`, les liaisons de `TacticalBattlefield` et la géométrie de `TacticalGeometryMap`. |
+
+Emplacements : la grille, le générateur, le découpage et le catalogue sont dans `src/WoF.Simulation/World/Terrain/` ; le constructeur de champ, le contrôle, le déploiement et le cache de grilles sont dans `src/WoF.Simulation/Military/Combat/Tactical/`. Les tests suivent, dans `tests/WoF.Simulation.Tests/World/Terrain/` et `Combat/Tactical/`.
+
+Correspondance avec le moteur tactique :
+- une case devient un `BattleSector` ;
+- deux cases voisines deviennent une liaison de 200 m, sauf si un bord de rivière les sépare sans pont ;
+- la géométrie d'une case est un cercle centré sur la case, de rayon égal au rayon circonscrit de l'hexagone (environ 115,5 m), pour qu'une compagnie puisse être placée n'importe où dans la case.
+
+## 4. Contrôle des secteurs (étape 2c, faite)
+
+Règles communes :
+- un camp est un pays ; « seul » signifie qu'aucun pays en guerre avec lui n'est présent ;
+- **la province ne change pas de main pendant l'engagement** : `Province.Controller` reste inchangé. Elle change de main à la fin de l'engagement, comme aujourd'hui (la règle de fin est à concevoir, section 8). Le contrôle des cases n'accorde aucun avantage défensif ;
+- **le contrôle est recalculé en entier à chaque passe horaire, sans mise à jour ciblée** (décision du 25 novembre 2026, qui remplace la « mise à jour creuse » prévue le 22 novembre) ; une mise à jour ciblée ne viendra qu'après une mesure qui la justifie ;
+- la passe se fait par un appel explicite, `TacticalSectorOccupationControl.ApplyHourlyControl(hour, layout)`, qui refuse de retraiter la même heure. Le moteur ne l'appelle pas encore : en 3e.2c, `EngagementSystem.PrepareTacticalHours` l'appelle après le cycle de combat de chaque bataille, sans en faire une phase de l'orchestrateur.
+
+### 4.1 Petits secteurs : occupation (2c.1 à 2c.3)
+
+- **Emprise.** Une case est couverte à partir de 20 m de front dans son hexagone (seuil inclusif, `MinimumFrontCoverageMeters`). Une portion exactement sur une arête commune revient à la case de plus petit indice provincial. Un contact ponctuel avec un sommet compte pour 0 m.
+- **Occupants.** Occupent une case les compagnies du même pays dont le front la couvre, qui ont du personnel et qui sont hors trajet, quel que soit leur rôle.
+- **Déroute.** Une compagnie en déroute ou en train de décrocher ne prend pas de case, mais sa présence physique reste : elle peut encore contester la présence d'un ennemi. Le moteur ne déclenche pas la déroute : le scénario la pilote par `SetRouted`. La logique de déroute est reportée.
+- **Prise.** Un occupant apte peut prendre une case vacante de détenteur ou appartenant à un ennemi. Si deux pays présents sont en guerre, le détenteur garde la case. Entre alliés, le détenteur conserve la case, même en son absence (cette décision prévaut sur l'ancien départage entre alliés). Quand plusieurs pays peuvent effectivement prendre la case, le plus petit identifiant de pays départage.
+- **Mémoire.** Une case appartient au dernier camp qui l'a occupée seul, ou à défaut au contrôleur initial de la province. Quitter une case ne la restitue pas.
+
+### 4.2 Petits secteurs : poches vides encerclées (2c.4)
+
+- **L'encerclement agit sur des poches de cases vides, pas sur des cases isolées** (décision du 25 novembre 2026). Une poche réunit toutes les cases vides voisines de même détenteur.
+- Si une case du pourtour est tenue par ce pays ou par un de ses alliés, toute la poche reste à son détenteur. Elle reste aussi en place si elle touche le bord du champ ou une case sans détenteur.
+- Quand tout le pourtour est ennemi, le pays qui en tient le plus de cases reçoit la poche. Une case du pourtour compte une fois, même si elle touche plusieurs membres. À égalité, le plus petit identifiant de pays l'emporte.
+- Une poche n'est encerclée que si les six voisines de ses cases font partie du champ de bataille ; une rivière ne joue aucun rôle.
+- L'encerclement se juge sur le contrôle obtenu après l'occupation de l'heure, sans réaction en chaîne dans la même heure. Toutes les poches sont décidées sur la même carte figée, puis appliquées ensemble.
+
+### 4.3 Grands secteurs (2c.5)
+
+- Au début de la bataille, chaque grand secteur hérite du contrôleur initial de la province, éventuellement nul.
+- À la fin de chaque passe horaire, un pays prend le grand secteur s'il tient **toutes** ses petites cases. Sinon, le grand secteur garde son dernier détenteur. La règle s'applique aussi aux grands secteurs voisins inclus dans le champ et aux secteurs partiels du bord, avec leurs seules cases réelles.
+
+### 4.4 Jauge de la zone disputée (2c.6)
+
+- La jauge mesure **qui tient les grands secteurs du champ de bataille**, tous ceux du champ (demandés et voisins). Elle ne décide pas du contrôle de la province.
+- **Elle est pondérée par le nombre de cases réelles** : un grand secteur complet pèse 37, un secteur de bord de 4 cases pèse 4. Les secteurs sans détenteur restent dans le poids total.
+- La jauge commence avec le contrôleur initial de la province. Un pays prend la zone dès 60 %. En l'absence de prise à 60 %, le détenteur garde la zone à partir de 40 %. Sous 40 %, elle va au pays le mieux placé, puis au plus petit identifiant à égalité. Sans détenteur, une première prise exige 60 %. Si tous les poids sont nuls, la zone devient sans détenteur. Les comparaisons se font en entiers, pour que les seuils soient exacts. Les poids sont disponibles à partir de la première passe.
+- Elle est consultable par `BattlefieldGauge`, entre deux passes.
+
+## 5. Détection et tir sur la grille (étape 2, faite)
+
+La ligne de vue traverse les cases et compare l'altitude de la ligne à celle de chaque case, plus la hauteur des bois et des bâtiments : un secteur montagneux cache la plaine qui se trouve derrière lui. Les obstacles tracés à la main restent pris en compte. Les voisins et les itinéraires se calculent par indice. L'emprise d'une compagnie est branchée dans la détection, le tir et le contrôle ; la protection n'est jamais comptée deux fois. Classes de référence : `TacticalSightEvaluator` (ligne de vue), `TacticalRouteFinder` (itinéraires), `TacticalCompanyFootprint` et `TacticalSectorPresenceIndex` (emprise), `TacticalCompanySpatialIndex` (index spatial), `TacticalGeometryMap.Measure` et `RelocateCompany` (positions continues : une compagnie qui change de case n'est plus replacée au centre exact).
+
+**Paires candidates au contact choisies selon la portée** (consigne du 22 novembre 2026). Deux cases voisines ne sont distantes que de 200 m : les paires ne se limitent plus aux cases voisines. Elles sont choisies à une distance au plus égale à la portée de détection, au moyen d'un index spatial, dans un ordre déterministe. Cet ordre fixe la numérotation des pistes, donc la cible retenue au tir : il ne doit dépendre ni de l'ordre interne de l'index ni d'une collection à ordre non garanti. La distance entre les positions des deux compagnies est comparée à la portée augmentée de la demi-largeur du front de chacune (`CompanyTacticalPosition.FrontageMeters / 2`) : une compagnie dont une partie du front est à portée n'est pas manquée.
+
+**Mesure vers le front** (option (b), 22 novembre 2026). La détection et le tir mesurent vers le centre de la compagnie cible, puis vers les extrémités de son front, dans cet ordre. La compagnie qui observe signale la position qu'elle a réellement vue. Contrepartie acceptée : un tir qui vise une extrémité touche moins qu'un tir qui vise le centre, puisque `TacticalPersonnelContactResolver` lit l'écart entre le point visé et le centre réel.
+
+| N° | Sujet | Choix (22 novembre 2026) |
+| --- | --- | --- |
+| 1 | Rayon de sélection des paires | La plus grande valeur entre 2,5 fois `MaxVisualRangeMeters` (une compagnie qui tire, sans dissimulation) et `MaxAcousticRangeMeters`, augmentée de la demi-largeur du front de chaque compagnie. Un rayon propre à chaque paire, selon les signatures, seulement si le benchmark dense le justifie. |
+| 2 | Champs de bataille concernés | La sélection par portée s'applique partout où la géométrie est fournie, sur la grille comme sur un champ construit à la main. `TacticalContactDetector.Detect`, sans géométrie, reste topologique. |
+| 3 | Ordre des paires | Les passages actuels restent identiques : même secteur, puis secteurs reliés. Les nouvelles paires, à portée mais dans des secteurs distincts et non reliés, viennent ensuite, avant les contacts mobiles. |
+| 4 | Emprise sur la grille | Les cases réellement traversées par le front, et non plus les cercles circonscrits. Un champ construit à la main garde les cercles. |
+| 5 | Compagnies au même point | Elles se détectent par les extrémités de leur front. |
+| 6 | Secteur signalé | La case du point vu. |
+| 7 | Audition | Distance au point le plus proche : centre ou extrémités. Un point confondu avec l'observateur, à 0 m, est entendu. |
+| 8 | Tir refusé | Si aucun point ne passe, le statut obtenu sur le centre. |
+
+**Limite connue : un seul rayon pour toutes les paires.** Le rayon du choix 1 suppose que la cible tire, sans dissimulation. Un rayon propre à chaque paire (option (c)) demanderait au choix des paires de lire les signatures. Mesure sur le front dense du benchmark `terrain` (960 compagnies immobiles, fronts de 300 m, portée visuelle de 500 m) : 22 726 paires à portée, dont 14 % seulement à moins de 500 m plus les demi-fronts ; le choix des paires prend 9,91 ms. L'option (c) retirerait ici 86 % des paires, moins quand des compagnies tirent. **À réexaminer sur des batailles réelles (3e.6b).**
+
+## 6. Déploiement d'un engagement (étape 3, faite jusqu'à 3e.1b)
+
+Tout ce qui suit est un calcul pur, ou la construction d'objets neufs. Rien n'est rattaché au moteur et rien dans le monde n'est modifié.
+
+**3a — Province du champ** (`959cd1e`). `Engagement.BattlefieldProvince` est fixée à la création de l'engagement, en lecture seule, et reste lisible après la fin du combat. Pour une rencontre sur liaison, `MeetingBorderNeighbor` mémorise l'autre extrémité de la liaison.
+
+**3b — Grille de la province** (`a1d6a18`). Voir `ProvinceTerrainCatalog` et `ProvinceBattlefieldGridCache` (section 3).
+
+**3c — Zones de déploiement** (`023a3d4`).
+- `Division.EnteredFrom` note, à l'arrivée, la province d'où venait le trajet (nulle pour une division placée au départ). Après un demi-tour, c'est la province vers laquelle la division était partie.
+- **La provenance d'une division est gelée dans l'engagement** quand elle le rejoint : `Engagement.GetEntryProvince`. Dans une province, c'est `EnteredFrom` ; sur une liaison, l'origine du trajet en cours.
+- `EngagementDeploymentZones.TryCompute` renvoie les zones, ou faux avec une raison, sans exception : `MissingSide`, `NoEntryBorder`, `BattlefieldTooShallow`, `ParticipantWithoutSide` (3d.3). Dans une province, les attaquants entrent et les défenseurs font face ; sur une liaison, les divisions venues de `MeetingBorderNeighbor` entrent.
+- **Le bord d'entrée vaut ±30° autour du relèvement de la voisine**, vu du centre de la province.
+- Les grands secteurs sont rangés en bandes depuis tous les bords d'entrée à la fois : arrière entrant en bande 0, front entrant en bande 1, une bande vide (`InitialEmptyBands`), front d'en face en bande 3. L'arrière d'en face est le bord du cadre opposé à chaque entrée, au-delà de ce front ; à défaut, la bande la plus éloignée. Le champ couvre la province entière, sauf étendue donnée en paramètre.
+
+**3d.1 — Plan des bataillons** (`d0ba582`). `EngagementDeploymentPlan.Compute`.
+- Les parts des rôles sont de 0,5 (première ligne), 0,25 (soutien) et 0,25 (réserve), et font 1. Arrondi : la première ligne au-dessus, la réserve au-dessous, le soutien reçoit le reste (1 compagnie : 1/0/0 ; 2 : 1/1/0 ; 3 : 2/1/0 ; 4 : 2/1/1). Seules les compagnies de combat sont réparties ; les autres restent en réserve avec leur bataillon.
+- Chaque bataillon de première ligne tient un grand secteur du front (`BattalionFrontSectors`, 1), en un bloc centré. Les bataillons en trop et ceux sans compagnie de combat passent en seconde ligne, toutes compagnies en réserve.
+- Une zone se découpe en une ligne par bord d'entrée : un grand secteur va à l'entrée dont le relèvement est le plus proche du sien. Les divisions entrantes vont sur la ligne de leur bord d'entrée ; les bataillons d'en face sont distribués tour à tour entre les lignes.
+- Profondeur : le camp entrant n'a que deux bandes ; sa première ligne et son soutien partagent le secteur du front, sa réserve est en bande 0. Le camp d'en face a son soutien en bande 4 et sa réserve dans sa zone arrière. **Toute réserve est dans la zone arrière de son camp.**
+
+**3d.2 — Placement des compagnies** (`8fab2aa`). `EngagementCompanyPlacement.Compute` donne à chaque compagnie une case, un point au centre de la case à l'altitude du sol, une orientation (0° au nord, sens horaire) et une largeur de front.
+- Les compagnies qui partagent les mêmes grands secteurs et la même rangée forment un groupe, même si elles viennent de bataillons différents. Le groupe suit l'ordre division, bataillon, compagnie : **un bataillon y reste contigu**.
+- Rangées, mesurées vers l'ennemi : la première ligne au bord avant de ses grands secteurs, le soutien du camp entrant au bord arrière du même secteur, le soutien du camp d'en face et les réserves au milieu de leur secteur.
+- La largeur du groupe est découpée en parts égales. Chaque compagnie vise l'axe de sa part et y prend la case libre la mieux placée sur sa rangée ; à défaut, la case libre la plus proche. Viser d'abord l'axe évite que la pointe avant d'un grand secteur hexagonal attire toutes les compagnies au milieu.
+- **La largeur de front est celle d'une part, bornée entre 180 et 300 m** (`MinCompanyFrontageMeters`, `CompanyFrontageMeters`).
+- **Chaque compagnie regarde le centre de la case la plus proche du front adverse calculé en 3c**. Sans front adverse, elle regarde perpendiculairement à son bord d'entrée.
+
+**3d.3 — Camps sans rôles** (`ab2cc98`). Convention provisoire de la règle 1 (section 2). `TryCompute` reçoit la diplomatie en dernier paramètre facultatif ; sans elle, deux pays différents sont tenus pour ennemis. **3e.5a devra passer la diplomatie du moteur et le tester.**
+
+**3e.1a — Préparation** (`fda1513`). `EngagementBattleBuilder.TryBuild` reçoit la grille déjà obtenue, pas le cache : un refus ne touche à rien.
+- Refus en bloc, sans bataille partielle : ceux des zones, plus `LegacyResources` (une division participante n'a pas `ResourceMode == Hierarchical`, condition de `DeployCompany`) et `NoCompanies` (une division sans compagnie déployable). On ne mélange jamais les deux sources de ressources.
+- Compagnie déployable : composition non nulle et `Manpower.Current > 0`, comme dans le contrôle des secteurs. Une compagnie sans homme n'est pas déployée et sa place reste libre ; les autres gardent leurs rôles et positions de 3d.
+- Un engagement terminé, une grille d'une autre province ou un participant détaché sont des erreurs d'appel (exception).
+- `EngagementBattlePreparation` rassemble l'engagement, la grille, les grands secteurs du champ et les placements dans l'ordre de construction.
+
+**3e.1b — Construction** (`c2da69a`). `EngagementBattleBuilder.BuildPrepared` crée un champ propre à la bataille sur la grille partagée, déploie chaque compagnie physique une seule fois (case, rôle, point, orientation, front) et renvoie la bataille, la correspondance cases-secteurs, la carte et les signatures.
+- **Préparation périmée.** La préparation mémorise les participants et l'effectif courant de chaque compagnie, y compris celles à zéro. `BuildPrepared` lève une exception si l'engagement a pris fin, si un participant a changé, ou si un effectif individuel diffère (même de 7 à 6, ou de 0 à 1). Elle se construit dans la même opération de simulation que sa préparation.
+- Chaque construction valide crée une bataille indépendante. L'engagement reste en mode Legacy.
+- Signatures : immobiles, sans dissimulation (limite, section 9).
+- **Exposition initiale** (provisoire) : le quart inférieur de l'effectif courant, avec un minimum d'un homme exposé pour toute compagnie déployée, réserves comprises ; aucun homme à l'abri, le reste en retrait ; profondeur égale au front préparé. Exemples : 100 hommes, 25 exposés ; 8, 2 ; 7, 1 ; 3, 1 ; 1, 1 (et 0 en retrait). Le minimum d'un exposé existe parce que, sans exposé, `TacticalPersonnelContactResolver` laisse la probabilité de contact à zéro.
+
+## 7. Valeurs provisoires à connaître
+
+| Valeur | Où | Origine |
+| --- | --- | --- |
+| Seuil de couverture d'une case : 20 m | `MinimumFrontCoverageMeters` | Décision de 2c.1 |
+| Jauge : prise à 60 %, maintien à 40 % | `TacticalBattlefieldControlGauge` | Décision de 2c |
+| Bord d'entrée : ±30° | `EngagementDeploymentZones` | Décision de 3c |
+| Bande vide entre les fronts | `InitialEmptyBands` | 3c |
+| Parts des rôles : 0,5 / 0,25 / 0,25 ; front d'un bataillon : 1 grand secteur | `DeploymentPlanOptions` | 3d.1 |
+| Front d'une compagnie : 300 m, plancher 180 m | `CompanyPlacementOptions` | 3d.2 ; plage du FM 7-5 |
+| Exposition : 25 %, minimum 1, 0 à l'abri | `EngagementBattleBuilder` | Reprise du benchmark de densité, pas de données historiques ; minimum validé en 3e.1b |
+| Tirage du camp qui fait face | `EngagementDeploymentZones` | `DeterministicRandom.Hash(ProvinceSeed, « FACE », heure de début)` ; arbitrage sans sens militaire |
+
+### Réglages du combat horaire (3e.2a)
+
+`TacticalHourlyCombatSettings.CreateDefault(ulong baseSeed)` centralise les réglages provisoires du benchmark de densité. L'appelant choisit la graine. Le benchmark utilise la fabrique avec sa graine historique. Le jeu l'appelle depuis 3e.2b, dans `EngagementSystem.AttachPreparedTacticalBattle`.
+
+| Nature | Groupe | Valeurs retenues |
+| --- | --- | --- |
+| Règle militaire | Détection | Portée visuelle de base 500 m, acoustique 0 m (désactivée), champ de vision 160°. |
+| Règle militaire | Tir direct | Portée 500 m, arc 160°, maximum 10 armes par compagnie, 3 coups par arme. |
+| Règle militaire | Dispersion | Minimum 2 m, écart supplémentaire 1 m à 100 m, rayon individuel effectif 0,5 m. |
+| Règle militaire | Défense | Facteurs d'exposition debout 1, accroupi 0,75, couché 0,5. Interception par végétation, bâtiment et retranchement à 0. |
+| Règle militaire | Personnel ayant subi un contact | 20 % de décès, 30 % de blessure avec indisponibilité, solde de 50 % sans incapacité durable. |
+| Règle militaire | Suppression | Marge 10 m, pression +2 par projectile menaçant, récupération 10 points/h, réduction maximale du tir 80 %. |
+| Règle militaire | Cohésion | Perte de 1,5 point par point de pourcentage de pertes. Seuil de pression soutenue 40 et perte de 0,1 point par point excédentaire. Récupération de 3 points par heure calme si la suppression est au plus de 20. Réduction maximale du tir 50 %. |
+| Règle militaire | Évaluation du bataillon | Poids première ligne 3, soutien 2, réserve 1. Front prioritaire ×2. Seuil de tenue 60, seuil de risque 30. |
+| Règle militaire | Réactions du bataillon | Confirmation de l'état critique 2 h, confirmation de rétablissement 2 h, marge de rétablissement 10 points. |
+| Mécanique | Localisation | Maille de 50 m pour la position rapportée. |
+| Mécanique | Options | Évaluation et réactions actives. Mouvement de réaction absent, combat mobile et renforts automatiques désactivés. |
+| Mécanique | Graine | Le benchmark fournit sa graine historique `Seed + (ulong)field.Province.Id`. Le jeu utilise `CombatSeed(provinceSeed, startHour)`. |
+
+`CombatSeed(ulong provinceSeed, long startHour)` renvoie `DeterministicRandom.Hash(provinceSeed, 0x434D4254, startHour)`. Le domaine fixe « CMBT » est distinct du domaine « FACE » des camps. La province apporte la graine dérivée du monde et de son identifiant. Deux engagements dans la même province à la même heure simulée ont la même graine de base, quel que soit leur ordre de création. Le raccordement au moteur a été fait en 3e.2b.
+
+## 8. Ce qui reste à faire, dans l'ordre retenu par le créateur
+
+La règle d'un engagement sans rôles (ancien 3e.3) a été traitée avant 3e, en 3d.3.
+
+| Itération | Contenu |
+| --- | --- |
+| 3e.2c | Appeler `ApplyHourlyControl(hour, layout)` depuis `EngagementSystem.PrepareTacticalHours`, à partir du registre de la bataille. |
+| 3e.4 | Déploiement des renforts dans une bataille déjà rattachée. Avant : lire comment le tir et l'évaluation traitent une compagnie à 0 homme, et prévoir un test où un tick dont toutes les compagnies d'une division sont à 0 ne plante pas. |
+| 3e.5a | Raccordement automatique à la détection. **Exige l'accord explicite du créateur** (`AGENTS.md`). Passer et tester la diplomatie du moteur. |
+| 3e.5b | Libération de la grille (`Release`) quand plus aucun engagement actif n'a cette province. |
+| À placer | Fin d'engagement et attribution de la province d'après la jauge, entre 3e.5b et 3e.6a. |
+| 3e.6a | Retrait de l'ancien : `TacticalCommandSystem` (doctrine provisoire des rôles) et combat Legacy dans les scénarios hiérarchiques ; migration ou suppression de ses tests. |
+| 3e.6b | Mesure avec mouvement ; rayon de sélection des paires propre à chaque paire (option (c)) ; coût de `EngagementBattleBuilder` pour une province pleine (environ 1 250 compagnies), à comparer au montage manuel du benchmark. |
+
+### Rattachement explicite et contrôle horaire
+
+En 3e.2b, `EngagementSystem.AttachPreparedTacticalBattle` reçoit une préparation et appelle `BuildPrepared`, qui en vérifie l'actualité. Il crée la perception et l'orchestrateur avec les réglages de 3e.2a et la diplomatie courante de l'`EngagementSystem`, y compris quand une autre instance de diplomatie a servi au calcul des placements. Il appelle ensuite `AttachTacticalBattle` et `RegisterTacticalOrchestrator`. Le résultat renvoyé sert à inspecter la bataille construite. La détection automatique reste prévue en 3e.5a.
+
+Pour 3e.2c, le registre horaire de l'`EngagementSystem` regroupe l'orchestrateur et, pour les batailles issues de `AttachPreparedTacticalBattle`, le `Layout` et une instance de `TacticalSectorOccupationControl`. Le contrôle est construit avant l'appel à `AttachTacticalBattle`. L'instance conserve la mémoire des prises entre les heures. Le système retire l'entrée du registre à la fin de l'engagement.
+
+`TacticalSectorOccupationControl.ValidateCanApply(hour, layout)` vérifie, sans muter le contrôle, que l'engagement est encore actif, puis réutilise `EnsureLayout` et les vérifications d'heure. `PrepareTacticalHours` rejette ces erreurs de précondition avant le premier combat du tick, puis appelle `ApplyHourlyControl` après le cycle de chaque bataille équipée. Les batailles traitées manuellement sans orchestrateur et celles sautées faute d'opposition active (`capableCountries <= 1`) passent cette heure sans contrôle horaire. Les orchestrateurs enregistrés seuls continuent à exécuter leur cycle de combat.
+
+**Questions à trancher avant 3e.5** (réponses dues, pas encore données) :
+1. **Refus et retrait de Legacy.** Un refus renvoie l'engagement au combat Legacy. Pour chaque raison (`LegacyResources`, `NoCompanies`, `NoEntryBorder`, `BattlefieldTooShallow`, `ParticipantWithoutSide`) : peut-elle se produire dans un scénario hiérarchique ? Si oui, que devient l'engagement une fois Legacy retiré ?
+2. **Fin d'engagement.** Comment un engagement en mode tactique se termine-t-il (ordre explicite de retraite, ou décision du QG divisionnaire quand tous ses bataillons ont décroché, voir `CONCEPTION_WOF.md`) ? Qui attribue la province d'après la jauge ? Où placer ces itérations ? Elles sont nécessaires au retrait de Legacy.
+3. **Plusieurs engagements dans une même province.** Il y a un seul engagement de province à la fois, mais autant de rencontres sur liaison que l'on veut peuvent se jouer dans la même grille, avec des champs de bataille séparés sur les mêmes cases : leurs compagnies ne se verraient pas. Cela contredit « une bataille = une province ». Options : fusion en une seule bataille, interdiction, autre.
+4. **Relève des exposés** (voir section 9).
+
+## 9. Limites connues
+
+- **Pas de relève des exposés.** Une compagnie de toute taille dont tous les exposés ont été tués ne peut plus subir de perte de personnel par tir direct tant qu'aucun survivant ne redevient exposé : la réconciliation retranche les pertes aux exposés et laisse les hommes en retrait. Un contact mobile confirmé peut augmenter l'exposition, et l'arrivée d'un mouvement de réaction la recalcule selon le rôle. La relève est une décision de conception, à traiter avant 3e.5.
+- **Signatures immobiles et sans dissimulation** pour toutes les compagnies, comme dans le benchmark. La dissimulation selon le terrain et le mouvement des compagnies sont à reprendre avant 3e.5.
+- Le déploiement (3c à 3d.3) **ne tient pas compte du terrain**.
+- L'orientation vise la zone du front adverse de 3c, pas les positions réelles de l'ennemi.
+- L'arrière du défenseur, sur une province entière, est le bord opposé, loin de son front.
+- **Aucune mission n'est enregistrée** pour les engagements sans rôles : la mission découle du déplacement.
+- Sans alliances dans `DiplomacySystem`, un participant sans camp est refusé s'il est en guerre avec les deux camps ou avec aucun.
+- Le benchmark de densité mesure des troupes immobiles : 137 ms pour 5 000 compagnies dans une province, 189 ms pour 10 000 compagnies sur huit provinces, en Release, sans profileur, bruité. Pistes à explorer plus tard, sans mesure nouvelle : les allocations du contrôle (environ 9 ms par bataille et par heure), les vérifications internes (24 ms à 5 000 compagnies), l'évaluation et les réactions des bataillons (environ 48 ms à 5 000 compagnies). Un benchmark avec mouvement est à refaire à la fin de l'étape 3, et le calcul par bataille en parallèle est prévu.
+
+## 10. Points ouverts
+
+- La façon d'obtenir les relèvements des provinces voisines dans le moteur : aujourd'hui, seul le client Avalonia place les provinces à l'écran (`MapProvince`) ; le descripteur les reçoit en entrée.
+- Le découpage des grands secteurs selon le terrain (après la version régulière).
+- Le rendu continu du terrain pour le joueur, hors du périmètre de ces étapes.
+- La place exacte des gués, des petits cours d'eau et des ponts détruits.
+- Le scénario à trois pays du contrôle n'est retenu que s'il tient en un seul test.
