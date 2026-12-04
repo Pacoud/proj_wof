@@ -1570,6 +1570,30 @@ public sealed class EngagementSystem
     }
 
     /// <summary>
+    /// Construit et rattache une bataille sur demande, à partir de sa préparation.
+    /// </summary>
+    internal EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation)
+    {
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        var battle = built.Battle;
+        ulong baseSeed = TacticalHourlyCombatSettings.CombatSeed(
+            built.Layout.Grid.Descriptor.ProvinceSeed,
+            battle.Engagement.StartHour);
+        var settings = TacticalHourlyCombatSettings.CreateDefault(baseSeed);
+        var perception = new TacticalPerceptionState(battle);
+
+        // Le cycle horaire utilise la diplomatie courante de ce système.
+        var orchestrator = new TacticalHourlyCombatOrchestrator(
+            battle, built.Map, perception, built.Signatures, _diplomacy, settings);
+
+        // L'attachement valide l'engagement et ouvre l'enregistrement de cette bataille.
+        AttachTacticalBattle(battle);
+        RegisterTacticalOrchestrator(orchestrator);
+        return built;
+    }
+
+    /// <summary>
     /// Confie definitivement un engagement actif
     /// au moteur tactique pour ses effets militaires.
     /// </summary>

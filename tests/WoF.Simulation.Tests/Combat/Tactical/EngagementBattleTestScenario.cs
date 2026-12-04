@@ -7,6 +7,7 @@ using WoF.Simulation.Military.Composition;
 using WoF.Simulation.Military.Organization;
 using WoF.Simulation.World;
 using WoF.Simulation.World.Terrain;
+using WoF.Simulation.Core;
 
 namespace WoF.Simulation.Tests.Combat.Tactical;
 
@@ -17,7 +18,7 @@ internal sealed class EngagementBattleTestScenario
     public Country Blue { get; } = new(2, "Bleu");
     public Province Province { get; }
     public Province Border { get; }
-    public DiplomacySystem Diplomacy { get; } = new();
+    public DiplomacySystem Diplomacy { get; }
     public EngagementSystem System { get; }
     public Division First { get; }
     public Division Second { get; }
@@ -26,7 +27,7 @@ internal sealed class EngagementBattleTestScenario
     public ProvinceBattlefieldGrid Field { get; }
 
     public EngagementBattleTestScenario(bool meeting = false, bool legacySecond = false,
-        int menPerCompany = 1, int companiesPerBattalion = 4)
+        int menPerCompany = 1, int companiesPerBattalion = 4, SimulationEngine? engine = null)
     {
         Province = new Province(1, "Champ", TerrainType.Plains, Blue);
         Border = new Province(2, "Voisine", TerrainType.Plains, Red);
@@ -38,8 +39,18 @@ internal sealed class EngagementBattleTestScenario
 
         First = Formation(meeting ? Border : Province, Red, true, menPerCompany, companiesPerBattalion);
         Second = Formation(Province, Blue, !legacySecond, menPerCompany, companiesPerBattalion);
+        Diplomacy = engine?.Diplomacy ?? new DiplomacySystem();
         Diplomacy.DeclareWar(Red, Blue);
-        System = new EngagementSystem(Diplomacy);
+        System = engine?.Engagements ?? new EngagementSystem(Diplomacy);
+
+        if (engine is not null)
+        {
+            // Le scénario détecte l'engagement à l'heure 1. Le prochain tick traitera l'heure 2.
+            engine.AddDivision(First);
+            engine.AddDivision(Second);
+            engine.Clock.AdvanceOneHour();
+        }
+
         if (meeting)
         {
             // Les deux divisions atteignent le milieu de la liaison pendant la même heure.

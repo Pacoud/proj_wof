@@ -8774,3 +8774,26 @@ Les valeurs du benchmark de densité sont maintenant réunies dans la fabrique d
 | `CombatSeedChangesWithProvinceOnly` | Détecter l'oubli ou la troncature de la graine provinciale, à heure constante. |
 | `CombatSeedChangesWithStartHourOnly` | Détecter l'oubli ou la troncature de l'heure de début, à province constante. |
 | `CombatSeedMatchesKnownVector` | Figer le domaine et l'ordre des entrées par un résultat 64 bits connu. |
+
+
+# COMMIT #
+### Champ de bataille, étape 3e.2b — Rattachement explicite au combat tactique
+
+Un appel explicite à `EngagementSystem.AttachPreparedTacticalBattle` construit la bataille d'un engagement préparé et enregistre son orchestrateur horaire. Le tick suivant exécute le combat tactique par le chemin déjà en place dans le moteur.
+
+**Règle et modifications**
+
+- `EngagementSystem.cs` consomme la préparation avec `BuildPrepared`. Il crée une perception propre à la bataille, compose les réglages par défaut à partir de la graine de la province du champ et de l'heure de début, puis construit l'orchestrateur avec la diplomatie courante de l'EngagementSystem.
+- Il rattache la bataille par `AttachTacticalBattle` et enregistre son orchestrateur par `RegisterTacticalOrchestrator`. Le résultat construit permet à l'appelant d'inspecter la bataille, sa carte et ses signatures.
+- `EngagementBattleTestScenario.cs` accepte un moteur optionnel pour exercer le chemin normal du tick avec ses divisions et sa diplomatie.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `AttachedBattleCompletesCasualtyPhaseOnNextTick` (province et rencontre) | Vérifier le passage en mode tactique et l'exécution jusqu'à la phase de pertes de l'heure 2. |
+| `StalePreparationDoesNotSwitchCombatMode` | Détecter un changement d'effectif entre préparation et rattachement, puis vérifier qu'une préparation fraîche peut réussir. |
+| `PreparationFromAnotherSystemIsRejectedEvenWithSameEngagementId` | Vérifier l'appartenance de l'objet engagement malgré l'égalité des identifiants. |
+| `EngagementAlreadyProcessedByLegacyDoesNotSwitch` | Protéger un engagement déjà traité par le combat Legacy. |
+| `SecondAttachmentKeepsFirstBattleAndRunsFirstOrchestrator` | Vérifier que la première instance de l'orchestrateur reste enregistrée et produit le résultat de l'heure suivante sur sa bataille. |
+| `OrchestratorUsesSystemDiplomacyAndBattleSeed` | Vérifier la diplomatie du système, la graine province–heure et la présence des profils de 3e.2a. |
