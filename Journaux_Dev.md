@@ -8753,7 +8753,7 @@ Une compagnie de toute taille dont tous les exposés ont été tués ou rendus i
 
 Une mutation jetable retirait un point d’organisation à la première division pendant la construction. Le premier test de conservation comparait les ressources des formations, qui ne contiennent pas l’organisation. Le test compare désormais aussi l’organisation, le carburant et les munitions de chaque division avant et après la construction. La même mutation doit faire échouer cette comparaison.
 
-# COMMIT #
+# COMMIT 7a0c7b54965aeb6d1412d5bc8b140a9cd8963a8c #
 ### Champ de bataille, étape 3e.2a — Réglages de combat horaire et graine d'engagement
 
 Les valeurs du benchmark de densité sont maintenant réunies dans la fabrique du moteur. Le scénario de densité conserve sa graine historique. Pour le jeu, la graine de combat se calcule indépendamment à partir de la province du champ et de l'heure simulée de début.
@@ -8776,7 +8776,7 @@ Les valeurs du benchmark de densité sont maintenant réunies dans la fabrique d
 | `CombatSeedMatchesKnownVector` | Figer le domaine et l'ordre des entrées par un résultat 64 bits connu. |
 
 
-# COMMIT #
+# COMMIT 6b71547d7f39133841e7f12df74a3c14f029f1dd #
 ### Champ de bataille, étape 3e.2b — Rattachement explicite au combat tactique
 
 Un appel explicite à `EngagementSystem.AttachPreparedTacticalBattle` construit la bataille d'un engagement préparé et enregistre son orchestrateur horaire. Le tick suivant exécute le combat tactique par le chemin déjà en place dans le moteur.
@@ -8797,3 +8797,29 @@ Un appel explicite à `EngagementSystem.AttachPreparedTacticalBattle` construit 
 | `EngagementAlreadyProcessedByLegacyDoesNotSwitch` | Protéger un engagement déjà traité par le combat Legacy. |
 | `SecondAttachmentKeepsFirstBattleAndRunsFirstOrchestrator` | Vérifier que la première instance de l'orchestrateur reste enregistrée et produit le résultat de l'heure suivante sur sa bataille. |
 | `OrchestratorUsesSystemDiplomacyAndBattleSeed` | Vérifier la diplomatie du système, la graine province–heure et la présence des profils de 3e.2a. |
+
+
+# COMMIT #
+### Champ de bataille, étape 3e.2c — Contrôle horaire des secteurs
+
+Après le cycle de combat d’une bataille rattachée depuis une préparation, l’EngagementSystem applique le contrôle de ses secteurs pour cette heure. Les prises déjà effectuées restent mémorisées entre les ticks.
+
+**Règle et modifications**
+
+- `EngagementSystem.cs` enregistre l’orchestrateur, le layout et l’instance de contrôle dans une entrée par engagement. Le contrôle utilise la diplomatie du système. La clôture retire l’entrée.
+- `PrepareTacticalHours` valide les passes de contrôle avant le premier combat automatique du tick, puis applique la passe de chaque bataille après son cycle de combat réussi. La préparation manuelle, l’orchestrateur enregistré seul et la bataille sans opposition active passent l’heure sans contrôle.
+- `TacticalSectorOccupationControl.cs` partage la validation de l’état actif, du layout et de l’heure entre la préparation du tick et l’appel direct à la passe.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `AttachedBattleCompletesCasualtyPhaseOnNextTick` (étendu, province et rencontre) | Vérifier que le tick termine la phase de pertes et initialise la jauge. |
+| `OrchestratorUsesSystemDiplomacyAndBattleSeed` (étendu) | Vérifier que l’orchestrateur et le contrôle reçoivent la même instance de diplomatie que l’EngagementSystem, avec une autre instance pour préparer les placements. |
+| `InvalidLayoutRejectsTickBeforeEitherBattleRuns` (deux cas) | Invalider chacun des deux layouts à tour de rôle et vérifier le refus avant toute phase de combat, mutation du contrôle ou avance de l’horloge. |
+| `MovedCompanyCapturesNewSectorAndRetainsOldOne` | Vérifier la libération physique de l’ancienne case, la conservation de sa prise et l’acquisition de la nouvelle à l’heure suivante. |
+| `FailedCombatLeavesControlUnapplied` | Provoquer un refus après la phase de pertes et vérifier que le contrôle de la bataille n’a pas été appliqué. |
+| `ControlValidationIsReadOnlyAndRejectsInvalidHours` | Vérifier que la validation ne consomme pas l’heure et qu’elle refuse une heure antérieure au début, déjà appliquée ou dépassée. |
+| `EndedEngagementTakesPriorityOverInvalidLayoutAndHour` | Vérifier le refus pour engagement terminé lorsque plusieurs préconditions échouent. |
+| `BattleWithoutControlStillCompletesTick` (deux cas) | Exercer la préparation manuelle et l’orchestrateur enregistré seul. |
+| `ClosingBattleSkipsControlAndRemovesRegistration` | Vérifier que la perte de l’opposition active permet la clôture sans nouvelle passe et retire l’entrée horaire. |

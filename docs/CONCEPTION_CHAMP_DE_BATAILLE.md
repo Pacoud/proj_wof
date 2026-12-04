@@ -2,7 +2,7 @@
 
 **Statut.** Conception validée par le créateur le 22 novembre 2026, avec Claude, puis complétée du 23 au 25 novembre 2026 pendant les étapes 2c et 3. Elle complète la section « Décisions des 21–22 novembre 2026 » de `CONCEPTION_WOF.md`, qui reste la référence pour la vision d'ensemble. Version reconstituée le 25 novembre 2026 à partir du dépôt (commit `c2da69a`, branche `Combat_Refonte_Universel`), de `Journaux_Dev.md` et des guides d'itération. **Le code et les résultats d'exécution font foi** : en cas d'écart entre ce document et le code, signaler l'écart au lieu de choisir.
 
-**Où en est-on.** Les étapes 1, 2a, 2b et 2c sont faites. Dans l'étape 3, les itérations 3a à 3e.2b sont intégrées. La prochaine étape est 3e.2c. Voir la section 8 et `ETAT_PROJET.md`.
+**Où en est-on.** Les étapes 1, 2a, 2b et 2c sont faites. Dans l'étape 3, les itérations 3a à 3e.2b sont intégrées. Les blocs de 3e.2c ont été vérifiés en copie et restent à saisir avant 3e.4. Voir la section 8 et `ETAT_PROJET.md`.
 
 **Pour l'agent qui implémente.** Une itération à la fois, sur demande explicite, selon `AGENTS.md` et `CLAUDE.md`. Revérifier chaque nom de classe et de méthode cité ici dans le code actuel avant de l'utiliser. Si une itération oblige à modifier une valeur attendue d'un test existant, s'arrêter et le signaler. Toute décision prise en conversation est reportée ici.
 
@@ -77,7 +77,7 @@ Règles communes :
 - un camp est un pays ; « seul » signifie qu'aucun pays en guerre avec lui n'est présent ;
 - **la province ne change pas de main pendant l'engagement** : `Province.Controller` reste inchangé. Elle change de main à la fin de l'engagement, comme aujourd'hui (la règle de fin est à concevoir, section 8). Le contrôle des cases n'accorde aucun avantage défensif ;
 - **le contrôle est recalculé en entier à chaque passe horaire, sans mise à jour ciblée** (décision du 25 novembre 2026, qui remplace la « mise à jour creuse » prévue le 22 novembre) ; une mise à jour ciblée ne viendra qu'après une mesure qui la justifie ;
-- la passe se fait par un appel explicite, `TacticalSectorOccupationControl.ApplyHourlyControl(hour, layout)`, qui refuse de retraiter la même heure. Le moteur ne l'appelle pas encore : en 3e.2c, `EngagementSystem.PrepareTacticalHours` l'appelle après le cycle de combat de chaque bataille, sans en faire une phase de l'orchestrateur.
+- la passe se fait par un appel explicite, `TacticalSectorOccupationControl.ApplyHourlyControl(hour, layout)`, qui refuse de retraiter la même heure. Les blocs de 3e.2c raccordent cet appel dans `EngagementSystem.PrepareTacticalHours`, après le cycle de combat de chaque bataille équipée.
 
 ### 4.1 Petits secteurs : occupation (2c.1 à 2c.3)
 
@@ -128,7 +128,7 @@ La ligne de vue traverse les cases et compare l'altitude de la ligne à celle de
 
 **Limite connue : un seul rayon pour toutes les paires.** Le rayon du choix 1 suppose que la cible tire, sans dissimulation. Un rayon propre à chaque paire (option (c)) demanderait au choix des paires de lire les signatures. Mesure sur le front dense du benchmark `terrain` (960 compagnies immobiles, fronts de 300 m, portée visuelle de 500 m) : 22 726 paires à portée, dont 14 % seulement à moins de 500 m plus les demi-fronts ; le choix des paires prend 9,91 ms. L'option (c) retirerait ici 86 % des paires, moins quand des compagnies tirent. **À réexaminer sur des batailles réelles (3e.6b).**
 
-## 6. Déploiement d'un engagement (étape 3, faite jusqu'à 3e.1b)
+## 6. Déploiement d'un engagement — préparation et construction
 
 Tout ce qui suit est un calcul pur, ou la construction d'objets neufs. Rien n'est rattaché au moteur et rien dans le monde n'est modifié.
 
@@ -210,7 +210,7 @@ La règle d'un engagement sans rôles (ancien 3e.3) a été traitée avant 3e, e
 
 | Itération | Contenu |
 | --- | --- |
-| 3e.2c | Appeler `ApplyHourlyControl(hour, layout)` depuis `EngagementSystem.PrepareTacticalHours`, à partir du registre de la bataille. |
+| 3e.2c (blocs vérifiés en copie) | Saisir et vérifier le raccordement de `ApplyHourlyControl(hour, layout)` au registre de la bataille dans `EngagementSystem.PrepareTacticalHours`. |
 | 3e.4 | Déploiement des renforts dans une bataille déjà rattachée. Avant : lire comment le tir et l'évaluation traitent une compagnie à 0 homme, et prévoir un test où un tick dont toutes les compagnies d'une division sont à 0 ne plante pas. |
 | 3e.5a | Raccordement automatique à la détection. **Exige l'accord explicite du créateur** (`AGENTS.md`). Passer et tester la diplomatie du moteur. |
 | 3e.5b | Libération de la grille (`Release`) quand plus aucun engagement actif n'a cette province. |
@@ -222,9 +222,9 @@ La règle d'un engagement sans rôles (ancien 3e.3) a été traitée avant 3e, e
 
 En 3e.2b, `EngagementSystem.AttachPreparedTacticalBattle` reçoit une préparation et appelle `BuildPrepared`, qui en vérifie l'actualité. Il crée la perception et l'orchestrateur avec les réglages de 3e.2a et la diplomatie courante de l'`EngagementSystem`, y compris quand une autre instance de diplomatie a servi au calcul des placements. Il appelle ensuite `AttachTacticalBattle` et `RegisterTacticalOrchestrator`. Le résultat renvoyé sert à inspecter la bataille construite. La détection automatique reste prévue en 3e.5a.
 
-Pour 3e.2c, le registre horaire de l'`EngagementSystem` regroupe l'orchestrateur et, pour les batailles issues de `AttachPreparedTacticalBattle`, le `Layout` et une instance de `TacticalSectorOccupationControl`. Le contrôle est construit avant l'appel à `AttachTacticalBattle`. L'instance conserve la mémoire des prises entre les heures. Le système retire l'entrée du registre à la fin de l'engagement.
+Pour 3e.2c, le registre horaire de l'`EngagementSystem` regroupe l'orchestrateur et, pour les batailles issues de `AttachPreparedTacticalBattle`, une paire contenant le `Layout` et une instance de `TacticalSectorOccupationControl`. Le contrôle est construit avec la carte préparée et la diplomatie courante du système, avant l'appel à `AttachTacticalBattle`. L'instance conserve la mémoire des prises entre les heures. Le système retire l'entrée du registre à la fin de l'engagement. La future attribution de la province devra lire la jauge avant ce retrait ou en conserver un instantané pour le traitement qui suit.
 
-`TacticalSectorOccupationControl.ValidateCanApply(hour, layout)` vérifie, sans muter le contrôle, que l'engagement est encore actif, puis réutilise `EnsureLayout` et les vérifications d'heure. `PrepareTacticalHours` rejette ces erreurs de précondition avant le premier combat du tick, puis appelle `ApplyHourlyControl` après le cycle de chaque bataille équipée. Les batailles traitées manuellement sans orchestrateur et celles sautées faute d'opposition active (`capableCountries <= 1`) passent cette heure sans contrôle horaire. Les orchestrateurs enregistrés seuls continuent à exécuter leur cycle de combat.
+La méthode interne `TacticalSectorOccupationControl.ValidateCanApply(hour, layout)` vérifie, sans muter le contrôle, que l'engagement est encore actif, puis réutilise `EnsureLayout` et les vérifications d'heure. `PrepareTacticalHours` rejette ces erreurs de précondition avant le premier combat du tick, puis appelle `ApplyHourlyControl` après le cycle de chaque bataille équipée. Les batailles traitées manuellement sans orchestrateur et celles sautées faute d'opposition active (`capableCountries <= 1`) passent cette heure sans contrôle horaire. Les orchestrateurs enregistrés seuls continuent à exécuter leur cycle de combat.
 
 **Questions à trancher avant 3e.5** (réponses dues, pas encore données) :
 1. **Refus et retrait de Legacy.** Un refus renvoie l'engagement au combat Legacy. Pour chaque raison (`LegacyResources`, `NoCompanies`, `NoEntryBorder`, `BattlefieldTooShallow`, `ParticipantWithoutSide`) : peut-elle se produire dans un scénario hiérarchique ? Si oui, que devient l'engagement une fois Legacy retiré ?

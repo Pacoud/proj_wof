@@ -5,6 +5,7 @@ using WoF.Simulation.Military.Combat.Fuel;
 using WoF.Simulation.Military.Combat.Losses;
 using WoF.Simulation.Military.Combat.History;
 using WoF.Simulation.Military.Composition;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using WoF.Simulation.Military.Combat.Tactical;
 
@@ -21,11 +22,15 @@ public sealed class EngagementSystem
             new(ReferenceEqualityComparer.Instance);
 
   
-    private readonly Dictionary<
-        Engagement,
-        TacticalHourlyCombatOrchestrator>
-        _hourlyTacticalOrchestrators =
-            new(ReferenceEqualityComparer.Instance);          
+    // Une bataille préparée garde ensemble son layout et son contrôle.
+    // Un orchestrateur seul utilise une entrée sans contrôle des secteurs.
+    internal sealed record TacticalHourlyRegistration(
+        TacticalHourlyCombatOrchestrator Orchestrator,
+        (ProvinceBattlefieldLayout Layout, TacticalSectorOccupationControl Control)? SectorControl);
+
+    private readonly Dictionary<Engagement, TacticalHourlyRegistration>
+        _hourlyTacticalRegistrations =
+            new(ReferenceEqualityComparer.Instance);        
 
     // Historique leger du mode choisi.
     // On conserve le fait qu'un engagement termine
@@ -1522,7 +1527,7 @@ public sealed class EngagementSystem
         // memorise dans _tacticalEngagements.
         _activeTacticalBattles.Remove(engagement);
         _lastTacticalProcessedHour.Remove(engagement);
-        _hourlyTacticalOrchestrators.Remove(engagement);
+        _hourlyTacticalRegistrations.Remove(engagement);
 
         if (engagement.Type == EngagementType.ProvinceBattle)
         {
@@ -1587,9 +1592,12 @@ public sealed class EngagementSystem
         var orchestrator = new TacticalHourlyCombatOrchestrator(
             battle, built.Map, perception, built.Signatures, _diplomacy, settings);
 
+        // Le même contrôle garde la mémoire des prises entre les heures.
+        var control = new TacticalSectorOccupationControl(built.Map, _diplomacy);
+
         // L'attachement valide l'engagement et ouvre l'enregistrement de cette bataille.
         AttachTacticalBattle(battle);
-        RegisterTacticalOrchestrator(orchestrator);
+        RegisterTacticalOrchestrator(orchestrator, (built.Layout, control));
         return built;
     }
 
@@ -1749,12 +1757,26 @@ public sealed class EngagementSystem
     }
 
 
+    /// <summary>Lit l'entrée horaire d'un engagement par référence.</summary>
+    internal bool TryGetHourlyRegistration(
+        Engagement engagement,
+        [NotNullWhen(true)] out TacticalHourlyRegistration? registration)
+    {
+        return _hourlyTacticalRegistrations.TryGetValue(engagement, out registration);
+    }
+
     /// <summary>
-    /// Associe une execution horaire automatique
-    /// a une bataille deja confiee au moteur tactique.
+    /// Associe un orchestrateur seul à une bataille déjà rattachée.
     /// </summary>
     internal void RegisterTacticalOrchestrator(
         TacticalHourlyCombatOrchestrator orchestrator)
+    {
+        RegisterTacticalOrchestrator(orchestrator, sectorControl: null);
+    }
+
+    private void RegisterTacticalOrchestrator(
+        TacticalHourlyCombatOrchestrator orchestrator,
+        (ProvinceBattlefieldLayout Layout, TacticalSectorOccupationControl Control)? sectorControl)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
 
@@ -1770,8 +1792,8 @@ public sealed class EngagementSystem
                 "Orchestrator must belong to an attached tactical battle.");
         }
 
-        if (!_hourlyTacticalOrchestrators.TryAdd(
-            engagement, orchestrator))
+        var registration = new TacticalHourlyRegistration(orchestrator, sectorControl);
+        if (!_hourlyTacticalRegistrations.TryAdd(engagement, registration))
         {
             throw new InvalidOperationException(
                 "A tactical orchestrator is already registered.");
@@ -1786,8 +1808,7 @@ public sealed class EngagementSystem
     /// </summary>
     internal void PrepareTacticalHours(long hour)
     {
-        var automatic =
-            new List<TacticalHourlyCombatOrchestrator>();
+        var automatic = new List<TacticalHourlyRegistration>();
 
         // Valider tous les cas connus AVANT de lancer
         // la premiere bataille automatique.
@@ -1811,11 +1832,13 @@ public sealed class EngagementSystem
             if (capableCountries <= 1)
                 continue;
 
-            if (_hourlyTacticalOrchestrators.TryGetValue(
-                engagement, out var orchestrator))
+            if (TryGetHourlyRegistration(engagement, out var registration))
             {
-                orchestrator.ValidateCanRun(hour);
-                automatic.Add(orchestrator);
+                registration.Orchestrator.ValidateCanRun(hour);
+                if (registration.SectorControl is { } sectorControl)
+                    sectorControl.Control.ValidateCanApply(hour, sectorControl.Layout);
+
+                automatic.Add(registration);
             }
             else
             {
@@ -1828,10 +1851,14 @@ public sealed class EngagementSystem
             }
         }
 
-        // Les erreurs previsibles de preparation ont
-        // ete controlees. Executer maintenant les cycles.
-        foreach (var orchestrator in automatic)
-            orchestrator.Run(hour);
+        // Toutes les passes sont validées. Appliquer le contrôle
+        // aux présences et aux effectifs issus du cycle de la bataille.
+        foreach (var registration in automatic)
+        {
+            registration.Orchestrator.Run(hour);
+            if (registration.SectorControl is { } sectorControl)
+                sectorControl.Control.ApplyHourlyControl(hour, sectorControl.Layout);
+        }
     }
 
 }

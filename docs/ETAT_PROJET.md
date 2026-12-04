@@ -1,13 +1,13 @@
 # WoF — État du projet et passation
 
-## Reprise au 4 décembre 2026 — Saisie de 3e.2b vérifiée, 3e.2c à cadrer
+## Reprise au 4 décembre 2026 — Blocs de 3e.2c vérifiés en copie
 
 **À lire avant de reprendre :** `CLAUDE.md` (rôle), `AGENTS.md` (invariants), puis `CONCEPTION_CHAMP_DE_BATAILLE.md` (règles validées, sections 6 à 9) et cette page. Le détail des itérations jusqu'à 3d.3, avec leurs résultats de vérification, est dans `archive/ETAT_PROJET_archive.md`.
 
 ### Dépôt
 
-- Branche `Combat_Refonte_Universel`, dernier commit `6b71547d7f39133841e7f12df74a3c14f029f1dd` (3e.2b). Au relevé du 4 décembre, la copie de travail est propre. Les trois fichiers C# du commit ont les mêmes empreintes que les fichiers testés.
-- **Documents (4 décembre).** Les documents de pilotage sont rangés dans `docs/` et ne sont plus ignorés par Git ; `AGENTS.md` et `CLAUDE.md` restent à la racine et ne sont plus ignorés non plus. Seul `docs/passation/` reste hors Git. Ce rangement n'est pas encore commité.
+- Branche `Combat_Refonte_Universel`, dernier commit `f1912baa5d1c62ab19136e1ba9b8c2453843d27b` (rangement et versionnement des documents). Le dernier commit C# vérifié est `6b71547d7f39133841e7f12df74a3c14f029f1dd` (3e.2b). Ses trois fichiers C# ont les mêmes empreintes que les fichiers testés lors de cette vérification.
+- **Documents (4 décembre).** Les documents de pilotage sont versionnés dans `docs/`. `AGENTS.md` et `CLAUDE.md` sont versionnés à la racine. `docs/passation/` reste hors Git.
 - **Preuve sur le commit 3e.1b.** Le 3 décembre, dans une archive de `c2da69a` sous Debian WSL (SDK 10.0.401, Release), le build de la solution a donné 0 avertissement et 0 erreur. La suite a réussi **985 tests sur 985**, aucun ignoré. Les 22 mutations détectées lors de la préparation de 3e.1b portaient sur la copie précédente.
 
 ### 3e.2a — Commit vérifié en copie
@@ -25,6 +25,12 @@
 - **Règle validée.** `AttachPreparedTacticalBattle` construit depuis la préparation, crée la perception et l'orchestrateur avec la diplomatie du système et la graine province–heure, puis rattache et enregistre la bataille à la demande. Le résultat permet d'inspecter la bataille.
 - **Vérifications.** Archive de `7a0c7b5` avec les blocs, Debian WSL, SDK 10.0.401, Release. Build à **0 avertissement et 0 erreur**, **7 nouveaux cas sur 7**, **998 tests sur 998**. Les **9 mutations** sont détectées. Sans enregistrement, les ticks des deux types de bataille sont refusés. Avec remplacement du seul orchestrateur, le tick s'exécute et le premier orchestrateur reste sans résultat, ce que le test détecte. Après rétablissement des blocs, le build et les 998 tests passent à nouveau.
 - **Vérification de la saisie au 4 décembre.** Le créateur confirme que les tests passent sur sa copie. Dans une archive de `7a0c7b5` avec les trois fichiers C# réellement saisis, sous Debian WSL avec le SDK 10.0.401 et le cache NuGet local, le build Release donne **0 avertissement et 0 erreur**, le filtre `FullyQualifiedName~EngagementBattleAttachmentTests` passe **7 cas sur 7** et la suite passe **998 tests sur 998**, aucun ignoré. Les mutations ci-dessus portent sur le guide.
+
+### 3e.2c — Blocs vérifiés en copie, à saisir
+
+- **Guide.** `Téléchargements\Itérations_Jeu\WoF-3e2c-controle-horaire-des-secteurs.txt` réunit les blocs commentés de `EngagementSystem.cs`, `TacticalSectorOccupationControl.cs`, `EngagementBattleAttachmentTests.cs` et l'entrée du journal.
+- **Vérification des blocs.** Archive de `f1912ba` sous Debian WSL, SDK 10.0.401 et cache NuGet local. Le build Release donne **0 avertissement et 0 erreur**, le filtre `FullyQualifiedName~EngagementBattleAttachmentTests` passe **16 cas sur 16** (9 nouveaux) et la suite passe **1 007 tests sur 1 007**, aucun ignoré.
+- **Mutations jetables.** **15 sur 15** détectées. Remplacer la diplomatie du seul contrôle fait notamment échouer l'assertion d'identité sur cette instance. Après rétablissement des blocs, le build et les 1 007 tests réussissent de nouveau.
 
 ### Itérations de l'étape 3, avec leur commit
 
@@ -52,8 +58,9 @@ Un appel explicite à `AttachPreparedTacticalBattle` rattache la bataille à l'`
 
 L'ordre prévu est 3e.2c, 3e.4, 3e.5a, 3e.5b, puis la fin d'engagement et l'attribution de la province (à placer), 3e.6a et 3e.6b. Le contenu de chaque itération est dans `CONCEPTION_CHAMP_DE_BATAILLE.md`, section 8.
 
-- **Point de reprise.** Valider le périmètre de 3e.2c avant les blocs commentés.
+- **Point de reprise.** Saisir les blocs 3e.2c, puis vérifier les fichiers réellement saisis avant d'aborder 3e.4.
 - **3e.2c.** Le périmètre précisé prévoit une seule entrée du registre horaire par engagement, avec l'orchestrateur et, selon le mode de rattachement, le `Layout` et le contrôle. Valider chaque passe avant le premier combat du tick et appliquer le contrôle après le combat de la bataille. Les cas sans passe sont précisés dans la section 8 de la conception du champ de bataille.
+- **Échec tardif d'un tick.** Si une bataille termine le combat et le contrôle à H, puis qu'une autre échoue avant l'avance de l'horloge, la première a déjà consommé H. Sa garde d'heure refuse alors une relance au même H. La reprise après cet échec est hors du périmètre de 3e.2c.
 - **Avant 3e.4.** Lire comment le tir et l'évaluation traitent une compagnie à 0 homme, puis proposer un test où un tick ne plante pas quand toutes les compagnies d'une division sont à 0. Les déploiements ne sont jamais retirés d'une `TacticalBattle` ; l'orchestrateur et `ValidateTacticalHour` lèvent une exception pour une division engagée sans déploiement, donc un renfort non déployé ferait planter le tick.
 - **Avant 3e.5, réponses dues** (détail dans `CONCEPTION_CHAMP_DE_BATAILLE.md`, section 8) : (a) que devient un engagement refusé une fois Legacy retiré ; (b) fin d'un engagement tactique et attribution de la province ; (c) plusieurs engagements dans une même province ; (d) la relève des exposés.
 - **3e.5a** exige l'accord explicite du créateur. Elle devra passer et tester la diplomatie du moteur (sans elle, deux pays différents sont tenus pour ennemis).

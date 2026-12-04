@@ -73,18 +73,29 @@ public sealed class TacticalSectorOccupationControl
             throw new InvalidOperationException("Layout must describe this entire battlefield.");
     }
 
+       /// <summary>Vérifie les préconditions de la passe sans modifier le contrôle.</summary>
+    internal void ValidateCanApply(long hour, ProvinceBattlefieldLayout layout)
+    {
+        EnsureActive();
+        EnsureLayout(layout);
+        if (hour < _geometry.Battle.Engagement.StartHour)
+            throw new ArgumentOutOfRangeException(nameof(hour));
+        if (_lastControlHour is long last && hour <= last)
+            throw new InvalidOperationException("Control hour already processed.");
+    }
+
     /// <summary>Occupation seule, pour les scénarios qui appellent cette phase isolément.</summary>
-    public int ApplyOccupation() => ApplyOccupation(CreatePresenceIndex());
+    public int ApplyOccupation()
+    {
+        EnsureActive();
+        return ApplyOccupation(CreatePresenceIndex());
+    }
 
     /// <summary>Nombre de cases prises par occupation puis par encerclement à cette heure.</summary>
     public (int ByOccupation, int ByEncirclement) ApplyHourlyControl(
         long hour, ProvinceBattlefieldLayout layout)
     {
-       EnsureLayout(layout);
-        if (hour < _geometry.Battle.Engagement.StartHour)
-            throw new ArgumentOutOfRangeException(nameof(hour));
-        if (_lastControlHour is long last && hour <= last)
-            throw new InvalidOperationException("Control hour already processed.");
+        ValidateCanApply(hour, layout);
 
         var index = CreatePresenceIndex();
         int byOccupation = ApplyOccupation(index);
@@ -111,14 +122,16 @@ public sealed class TacticalSectorOccupationControl
         return (byOccupation, transfers.Count);
     }
 
-    private TacticalSectorPresenceIndex CreatePresenceIndex()
+    private void EnsureActive()
     {
-        var battle = _geometry.Battle;
-        if (!battle.Engagement.IsActive)
+        if (!_geometry.Battle.Engagement.IsActive)
             throw new InvalidOperationException("Cannot update an ended battle.");
-
-        return new TacticalSectorPresenceIndex(battle, _geometry);
     }
+
+    private TacticalSectorPresenceIndex CreatePresenceIndex() =>
+        new(_geometry.Battle, _geometry);
+
+
 
     private int ApplyOccupation(TacticalSectorPresenceIndex index)
     {
