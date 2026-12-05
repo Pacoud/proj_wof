@@ -334,6 +334,74 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(hour, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
     }
 
+        [Fact]
+    public void DeployedDivisionAtZeroPersonnelStillCompletesNextTick()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 8, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var battalion = scenario.First.Battalions[0];
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        engine.Tick();
+        long hour = engine.Clock.CurrentHour + 1;
+
+        var deployments = built.Battle.GetBattalionDeployments(battalion).ToArray();
+        Assert.Equal(battalion.Companies.Count, deployments.Length);
+        foreach (var deployment in deployments)
+        {
+            // Les pertes sont appliquées ici par le test. Mettre aussi à jour l'exposition.
+            double depth = built.Battle.PersonnelExposure.Get(deployment).ExposedDepthMeters;
+            EngagementBattleTestScenario.Empty(deployment.Company);
+            built.Battle.PersonnelExposure.Set(deployment, new TacticalPersonnelExposure(0, 0, 0, depth));
+        }
+
+        Assert.False(scenario.First.IsBroken);
+        engine.Tick();
+
+        Assert.Equal(hour, engine.Clock.CurrentHour);
+        Assert.Equal(hour, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+        Assert.All(deployments, deployment => Assert.True(built.Battle.ContainsDeployment(deployment)));
+        var assessment = Assert.Single(orchestrator.LastBattalionAssessments,
+            result => ReferenceEquals(result.Battalion, battalion));
+        Assert.Equal(0, assessment.AvailablePersonnel);
+        Assert.Equal(0d, assessment.CombatReadiness);
+    }
+
+    [Fact]
+    public void UndeployedEmptyCompanyCountsAtReserveWeightOnFirstTick()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(
+            menPerCompany: 8, companiesPerBattalion: 2, engine: engine);
+        var battalion = scenario.First.Battalions[0];
+        var empty = battalion.Companies[1];
+        EngagementBattleTestScenario.Empty(empty);
+        empty.Cohesion = 40;
+
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var frontLine = Assert.Single(built.Battle.GetBattalionDeployments(battalion));
+        Assert.Same(battalion.Companies[0], frontLine.Company);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, frontLine.Role);
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        long hour = engine.Clock.CurrentHour + 1;
+
+        engine.Tick();
+
+        Assert.Equal(hour, engine.Clock.CurrentHour);
+        Assert.Equal(hour, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+        Assert.Same(frontLine, Assert.Single(built.Battle.GetBattalionDeployments(battalion)));
+        var assessment = Assert.Single(orchestrator.LastBattalionAssessments,
+            result => ReferenceEquals(result.Battalion, battalion));
+
+        // Mêmes effectifs autorisés. La première ligne pèse 3 et la réserve 1.
+        // Capacité : (3 × 100 + 1 × 0) / 4. Cohésion : (3 × 100 + 1 × 40) / 4.
+        Assert.Equal(75d, assessment.CombatReadiness);
+        Assert.Equal(85d, assessment.Cohesion);
+        Assert.Equal(2, assessment.CompanyCount);
+        Assert.Equal(16, assessment.AuthorizedPersonnel);
+        Assert.Equal(8, assessment.AvailablePersonnel);
+    }
+
     [Fact]
     public void ClosingBattleSkipsControlAndRemovesRegistration()
     {

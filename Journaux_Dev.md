@@ -8753,6 +8753,11 @@ Une compagnie de toute taille dont tous les exposés ont été tués ou rendus i
 
 Une mutation jetable retirait un point d’organisation à la première division pendant la construction. Le premier test de conservation comparait les ressources des formations, qui ne contiennent pas l’organisation. Le test compare désormais aussi l’organisation, le carburant et les munitions de chaque division avant et après la construction. La même mutation doit faire échouer cette comparaison.
 
+Le diagnostic préalable à 3e.4 a montré qu’une compagnie vide avant la construction est écartée du déploiement comme prévu, puis que l’évaluation refuse son bataillon au premier tick. `TacticalBattalionAssessmentSystem.cs` accepte cette absence lorsqu’il n’y a aucun personnel disponible. La compagnie contribue à l’évaluation globale avec sa cohésion propre, une capacité de combat nulle et son effectif autorisé pondéré au poids de réserve. L’évaluation vérifie toujours la présence d’un déploiement pour chaque compagnie ayant du personnel.
+
+- `DeployedDivisionAtZeroPersonnelStillCompletesNextTick` vérifie la phase de pertes suivante, la conservation des mêmes déploiements et la capacité de combat nulle après le passage à zéro de toutes les compagnies d’une division.
+- `UndeployedEmptyCompanyCountsAtReserveWeightOnFirstTick` vérifie le premier tick, le bilan physique de 16 autorisés et 8 disponibles, ainsi que les valeurs exactes de capacité de combat (75) et de cohésion (85).
+
 # COMMIT 7a0c7b54965aeb6d1412d5bc8b140a9cd8963a8c #
 ### Champ de bataille, étape 3e.2a — Réglages de combat horaire et graine d'engagement
 
@@ -8799,7 +8804,7 @@ Un appel explicite à `EngagementSystem.AttachPreparedTacticalBattle` construit 
 | `OrchestratorUsesSystemDiplomacyAndBattleSeed` | Vérifier la diplomatie du système, la graine province–heure et la présence des profils de 3e.2a. |
 
 
-# COMMIT #
+# COMMIT 2ce8604f7279f348f9d352cd6bcbd358426b5b3c #
 ### Champ de bataille, étape 3e.2c — Contrôle horaire des secteurs
 
 Après le cycle de combat d’une bataille rattachée depuis une préparation, l’EngagementSystem applique le contrôle de ses secteurs pour cette heure. Les prises déjà effectuées restent mémorisées entre les ticks.
@@ -8823,3 +8828,28 @@ Après le cycle de combat d’une bataille rattachée depuis une préparation, l
 | `EndedEngagementTakesPriorityOverInvalidLayoutAndHour` | Vérifier le refus pour engagement terminé lorsque plusieurs préconditions échouent. |
 | `BattleWithoutControlStillCompletesTick` (deux cas) | Exercer la préparation manuelle et l’orchestrateur enregistré seul. |
 | `ClosingBattleSkipsControlAndRemovesRegistration` | Vérifier que la perte de l’opposition active permet la clôture sans nouvelle passe et retire l’entrée horaire. |
+
+# COMMIT #
+### Champ de bataille, étape 3e.4a — Préparer le placement des renforts
+
+Le constructeur prépare le lot de placements d’une division qui rejoint une bataille existante. Il réutilise le champ et les zones fixés au départ et vérifie que toutes les compagnies qui ont du personnel peuvent recevoir une position.
+
+**Règle et modifications**
+
+- `EngagementBattlePreparation.cs` conserve les zones initiales, que `EngagementBattleBuilder.cs` transmet au résultat construit.
+- En province, un pays déjà présent dans un seul camp y reste. Un pays tiers rejoint le camp opposé à son unique camp ennemi. Sur liaison, le côté de l’origine du trajet doit correspondre au camp donné par la diplomatie.
+- Le plan affecte des centres libres de l’arrière, dans l’ordre des indices et de la hiérarchie. Les compagnies sont en réserve, avec le front standard et une orientation vers le front adverse défini au départ. Un arrière absent ou trop petit entraîne le refus du lot.
+- La construction initiale appelle le même initialiseur individuel qui pourra poser ensuite les placements des renforts dans la bataille existante. L’admission opérationnelle relève de 3e.4b.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `ReinforcementUsesFrozenRearAndFreeCentersInOrder` (4 cas) | Vérifier les deux camps et les deux types d’engagement, les centres, le rôle, l’orientation et la répétition du plan après épuisement d’un participant déjà déployé. |
+| `SameCountryKeepsItsProvinceCampWithEmptyDiplomacy` | Garder le camp d’un pays déjà présent avec une diplomatie vide. |
+| `ThirdCountryRequiresExactlyOneHostileCamp` (4 cas) | Vérifier l’usage de la diplomatie fournie et l’attribution d’un camp unique. |
+| `MeetingReinforcementIsRefusedWhenOriginAndDiplomacyConflict` | Refuser un renfort qui vient du côté de son adversaire. |
+| `MeetingReinforcementRejectsTransitOnAnotherConnection` | Rejeter une liaison étrangère dont une province porte le même identifiant que l’extrémité attendue. |
+| `LegacyOrEmptyReinforcementIsRefusedWithoutPlacements` (2 cas) | Refuser les ressources Legacy et l’absence de compagnie déployable. |
+| `ReinforcementRefusesEntireLotWhenRearCannotFit` | Préserver le refus en bloc même si quelques places restent libres. |
+| `ReinforcementRejectsMapFromOtherBattleEvenOnSameGrid` | Garder l’identité de chaque bataille sur une grille partagée. |

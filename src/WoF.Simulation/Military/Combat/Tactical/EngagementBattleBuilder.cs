@@ -9,7 +9,20 @@ public sealed record EngagementBattleBuildResult(
     TacticalBattle Battle,
     ProvinceBattlefieldLayout Layout,
     TacticalGeometryMap Map,
-    TacticalSignatureFrame Signatures);
+    TacticalSignatureFrame Signatures)
+{
+    internal EngagementDeploymentZones? InitialZones { get; init; }
+}
+
+/// <summary>Motif d'un refus de placement d'un renfort dans une bataille existante.</summary>
+internal enum EngagementReinforcementRefusal
+{
+    None,
+    LegacyResources,
+    NoCompanies,
+    ParticipantWithoutSide,
+    NotEnoughRearPositions,
+}
 
 /// <summary>Prépare le déploiement de tous les participants à partir d'une grille déjà obtenue.</summary>
 public static class EngagementBattleBuilder
@@ -80,7 +93,7 @@ public static class EngagementBattleBuilder
         return true;
     }
 
-    /// <summary>Construit une bataille indépendante avec les décisions figées en 3e.1a.</summary>
+       /// <summary>Construit une bataille indépendante avec les décisions figées en 3e.1a.</summary>
     public static EngagementBattleBuildResult BuildPrepared(EngagementBattlePreparation preparation)
     {
         ArgumentNullException.ThrowIfNull(preparation);
@@ -94,20 +107,191 @@ public static class EngagementBattleBuilder
         layout.DefineGeometry(map);
         var signatures = new TacticalSignatureFrame(battle);
 
-        foreach (var p in preparation.Companies)
+        var built = new EngagementBattleBuildResult(battle, layout, map, signatures)
         {
-            var deployment = battle.DeployCompany(p.Company, layout.GetSector(p.Cell), p.Role);
-            map.PlaceCompany(deployment, p.Point, p.FacingDegrees, p.FrontageMeters);
-            signatures.Set(deployment, new(TacticalActivity.Stationary, TacticalConcealment.None));
+            InitialZones = preparation.Zones,
+        };
 
-            // La préparation retient les effectifs positifs, réserves comprises.
-            int current = p.Company.Composition!.Manpower.Current;
-            int exposed = Math.Max(MinimumInitialExposed, current / InitialExposedDivisor);
-            battle.PersonnelExposure.Set(deployment, new TacticalPersonnelExposure(
-                exposed, InitialSheltered, current - exposed - InitialSheltered, p.FrontageMeters));
+        foreach (var placement in preparation.Companies)
+            PlacePreparedCompany(built, placement);
+
+        return built;
+    }
+
+    /// <summary>Installe le placement individuel d'une compagnie appartenant à l'engagement.</summary>
+    internal static void PlacePreparedCompany(EngagementBattleBuildResult built, CompanyPlacement placement)
+    {
+        var battle = built.Battle;
+        var deployment = battle.DeployCompany(placement.Company, built.Layout.GetSector(placement.Cell), placement.Role);
+        built.Map.PlaceCompany(deployment, placement.Point, placement.FacingDegrees, placement.FrontageMeters);
+        built.Signatures.Set(deployment, new(TacticalActivity.Stationary, TacticalConcealment.None));
+
+        // La préparation retient les effectifs positifs, réserves comprises.
+        int current = placement.Company.Composition!.Manpower.Current;
+        int exposed = Math.Max(MinimumInitialExposed, current / InitialExposedDivisor);
+        battle.PersonnelExposure.Set(deployment, new TacticalPersonnelExposure(
+            exposed, InitialSheltered, current - exposed - InitialSheltered, placement.FrontageMeters));
+    }
+
+    /// <summary>Prépare le placement entier d'un renfort dans le champ déjà construit.</summary>
+    internal static bool TryPrepareReinforcement(
+        EngagementBattleBuildResult built,
+        Division division,
+        DiplomacySystem diplomacy,
+        [NotNullWhen(true)] out IReadOnlyList<CompanyPlacement>? placements,
+        out EngagementReinforcementRefusal refusal)
+    {
+        ArgumentNullException.ThrowIfNull(built);
+        ArgumentNullException.ThrowIfNull(division);
+        ArgumentNullException.ThrowIfNull(diplomacy);
+
+        var engagement = built.Battle.Engagement;
+        var layout = built.Layout;
+        var zones = built.InitialZones;
+        if (!engagement.IsActive
+            || zones is null
+            || !ReferenceEquals(zones.Field.Province, engagement.BattlefieldProvince)
+            || !ReferenceEquals(zones.Field.Grid, layout.Grid)
+            || !ReferenceEquals(zones.Field.Partition, layout.Partition)
+            || !ReferenceEquals(built.Battle.Battlefield, layout.Battlefield)
+            || !ReferenceEquals(built.Map.Battle, built.Battle)
+            || !ReferenceEquals(built.Signatures.Battle, built.Battle)
+            || built.Map.Terrain is not { HasSectorMap: true } terrain
+            || !ReferenceEquals(terrain.Grid, layout.Grid)
+            || layout.CellIndices.Count != layout.Battlefield.Sectors.Count)
+        {
+            throw new InvalidOperationException("Reinforcement requires an active battle and its original placement context.");
         }
 
-        return new EngagementBattleBuildResult(battle, layout, map, signatures);
+        if (division.IsEngaged || division.IsBroken
+            || engagement.Participants.Any(participant => ReferenceEquals(participant, division)))
+        {
+            throw new InvalidOperationException("Reinforcement requires a division free to join the engagement.");
+        }
+
+        DeploymentSide? approach = null;
+        if (engagement.Type == EngagementType.MeetingEngagement)
+        {
+            var transit = division.Transit;
+            if (transit is null
+                || !((ReferenceEquals(transit.Origin, engagement.ConnectionA)
+                      && ReferenceEquals(transit.Destination, engagement.ConnectionB))
+                     || (ReferenceEquals(transit.Origin, engagement.ConnectionB)
+                         && ReferenceEquals(transit.Destination, engagement.ConnectionA))))
+            {
+                throw new InvalidOperationException("Reinforcement must be travelling on the meeting connection.");
+            }
+
+            approach = ReferenceEquals(transit.Origin, engagement.MeetingBorderNeighbor)
+                ? DeploymentSide.Entering
+                : DeploymentSide.Facing;
+        }
+        else if (!ReferenceEquals(division.CurrentProvince, engagement.Province))
+        {
+            throw new InvalidOperationException("Reinforcement must be in the engagement province.");
+        }
+
+        placements = null;
+        if (division.ResourceMode != DivisionResourceMode.Hierarchical)
+        {
+            refusal = EngagementReinforcementRefusal.LegacyResources;
+            return false;
+        }
+
+        var companies = division.Battalions.SelectMany(battalion => battalion.Companies
+            .Where(IsDeployable)
+            .Select(company => (Battalion: battalion, Company: company))).ToArray();
+        if (companies.Length == 0)
+        {
+            refusal = EngagementReinforcementRefusal.NoCompanies;
+            return false;
+        }
+
+        var side = GetReinforcementSide(zones, division, diplomacy, approach);
+        if (side is null)
+        {
+            refusal = EngagementReinforcementRefusal.ParticipantWithoutSide;
+            return false;
+        }
+
+        bool entering = side == DeploymentSide.Entering;
+        var rearIds = (entering ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds).ToHashSet();
+        var takenPoints = built.Map.CompanyPositions.Select(position => position.Point).ToHashSet();
+        var slots = new List<(int Cell, int GrandSectorId, TacticalPoint Point)>(companies.Length);
+
+        // Le layout expose les cases par indice croissant. Réserver les points uniquement dans ce calcul.
+        foreach (int cell in layout.CellIndices)
+        {
+            int grandSectorId = layout.Partition.GetSectorOfCell(cell).Id;
+            if (!rearIds.Contains(grandSectorId))
+                continue;
+
+            var point = layout.GetCellCenter(layout.GetSector(cell));
+            if (!takenPoints.Add(point))
+                continue;
+
+            slots.Add((cell, grandSectorId, point));
+            if (slots.Count == companies.Length)
+                break;
+        }
+
+        if (slots.Count < companies.Length)
+        {
+            refusal = EngagementReinforcementRefusal.NotEnoughRearPositions;
+            return false;
+        }
+
+        var oppositeFront = (entering ? zones.FacingFrontSectorIds : zones.EnteringFrontSectorIds).ToHashSet();
+        var targets = layout.CellIndices
+            .Where(cell => oppositeFront.Contains(layout.Partition.GetSectorOfCell(cell).Id))
+            .Select(cell => (layout.Grid.GetCenterXMeters(cell), layout.Grid.GetCenterYMeters(cell)))
+            .ToArray();
+
+        var planned = new CompanyPlacement[companies.Length];
+        for (int i = 0; i < companies.Length; i++)
+        {
+            var (battalion, company) = companies[i];
+            var (cell, grandSectorId, point) = slots[i];
+            double facing = EngagementCompanyPlacement.FaceNearest(point.XMeters, point.YMeters, targets, 0);
+            planned[i] = new CompanyPlacement(company, battalion, CompanyDeploymentRole.Reserve,
+                grandSectorId, cell, point, facing, CompanyPlacementOptions.DefaultCompanyFrontageMeters);
+        }
+
+        placements = Array.AsReadOnly(planned);
+        refusal = EngagementReinforcementRefusal.None;
+        return true;
+    }
+
+    private static DeploymentSide? GetReinforcementSide(
+        EngagementDeploymentZones zones, Division division, DiplomacySystem diplomacy, DeploymentSide? approach)
+    {
+        var country = division.Country;
+        if (country is null)
+            return null;
+
+        bool BelongsTo(IReadOnlyList<Division> camp) => camp.Any(member => member.Country?.Id == country.Id);
+        bool AtWarWith(IReadOnlyList<Division> camp) =>
+            camp.Any(member => member.Country is { } other && diplomacy.AreAtWar(country, other));
+
+        if (approach is null)
+        {
+            bool belongsToEntering = BelongsTo(zones.EnteringDivisions);
+            bool belongsToFacing = BelongsTo(zones.FacingDivisions);
+            if (belongsToEntering && belongsToFacing)
+                return null;
+            if (belongsToEntering)
+                return DeploymentSide.Entering;
+            if (belongsToFacing)
+                return DeploymentSide.Facing;
+        }
+
+        bool atWarWithEntering = AtWarWith(zones.EnteringDivisions);
+        bool atWarWithFacing = AtWarWith(zones.FacingDivisions);
+        if (atWarWithEntering == atWarWithFacing)
+            return null;
+
+        DeploymentSide diplomaticSide = atWarWithEntering ? DeploymentSide.Facing : DeploymentSide.Entering;
+        return approach is null || approach == diplomaticSide ? diplomaticSide : null;
     }
 
     private static bool IsDeployable(Company company) => company.Composition?.Manpower.Current > 0;

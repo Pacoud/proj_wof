@@ -12,8 +12,8 @@ internal enum TacticalBattalionMissionStatus
 }
 
 /// <summary>
-/// Synthese calculee de l'etat d'un bataillon.
-/// Les valeurs ne constituent pas un nouveau stock.
+/// Dérive les capacités du bataillon à partir de ses compagnies,
+/// sans recalculer leurs pertes.
 /// </summary>
 internal sealed record TacticalBattalionAssessment(
     Battalion Battalion,
@@ -88,14 +88,6 @@ internal sealed class TacticalBattalionAssessmentSystem
             throw new InvalidOperationException(
                 "Battalion has no tactical deployment.");
 
-        // Cette premiere version exige une couverture
-        // complete du bataillon evalue. Une compagnie
-        // non representee ne doit pas etre inventee
-        // en tant que compagnie pleinement operationnelle.
-        if (deployments.Count != battalion.Companies.Count)
-            throw new InvalidOperationException(
-                "Battalion is only partially deployed.");
-
         var byCompany = new Dictionary<
             Company,
             CompanyDeployment>(
@@ -127,15 +119,23 @@ internal sealed class TacticalBattalionAssessmentSystem
 
         foreach (var company in battalion.Companies)
         {
-            if (!byCompany.TryGetValue(
-                company, out var deployment))
+            var pool = company.Composition?.Manpower;
+            if (!byCompany.TryGetValue(company, out var deployment))
             {
-                throw new InvalidOperationException(
-                    "A battalion company is not deployed.");
+                if (pool is { Current: > 0 })
+                    throw new InvalidOperationException(
+                        "Battalion is only partially deployed.");
+
+                // Une compagnie vide conserve sa cohésion et son poids de réserve.
+                // Sa capacité est nulle et elle ne contribue à aucun secteur.
+                double reserveWeight = (pool?.Authorized ?? 0) * profile.ReserveWeight;
+                totalWeight += reserveWeight;
+                cohesionWeighted += reserveWeight * company.Cohesion;
+                continue;
             }
 
-            var pool = company.Composition?.Manpower
-                ?? throw new InvalidOperationException(
+            if (pool is null)
+                throw new InvalidOperationException(
                     "Company has no manpower composition.");
 
             double cohesion = _battle.Cohesion.Get(deployment);

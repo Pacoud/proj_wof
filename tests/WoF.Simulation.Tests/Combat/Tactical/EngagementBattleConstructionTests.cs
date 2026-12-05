@@ -2,6 +2,9 @@ using WoF.Simulation.Military.Combat;
 using WoF.Simulation.Military.Combat.Losses;
 using WoF.Simulation.Military.Combat.Tactical;
 using WoF.Simulation.Military.Composition;
+using WoF.Simulation.Diplomacy;
+using WoF.Simulation.Military;
+using WoF.Simulation.World;
 
 namespace WoF.Simulation.Tests.Combat.Tactical;
 
@@ -179,6 +182,269 @@ public sealed class EngagementBattleConstructionTests
         first.Signatures.Set(first.Battle.Deployments[0], new(TacticalActivity.Moving, TacticalConcealment.Strong));
         Assert.True(second.Signatures.TryGet(second.Battle.Deployments[0], out var unchanged));
         Assert.Equal(new TacticalUnitSignature(TacticalActivity.Stationary, TacticalConcealment.None), unchanged);
+    }
+
+    
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ReinforcementUsesFrozenRearAndFreeCentersInOrder(bool meeting, bool entering)
+    {
+        var scenario = new EngagementBattleTestScenario(meeting);
+        var preparation = Prepare(scenario);
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        var zones = preparation.Zones;
+        Assert.Same(zones, built.InitialZones);
+
+        var friendly = Assert.Single(entering ? zones.EnteringDivisions : zones.FacingDivisions);
+        var opposing = Assert.Single(entering ? zones.FacingDivisions : zones.EnteringDivisions);
+        var reinforcement = CreateReinforcementCandidate(scenario, friendly.Country!, entering, companies: 3);
+        var companies = reinforcement.Battalions[0].Companies;
+        EngagementBattleTestScenario.Empty(companies[1]);
+
+        var rear = entering ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+        var front = entering ? zones.FacingFrontSectorIds : zones.EnteringFrontSectorIds;
+        int occupiedCell = FreeRearCells(built, rear).First();
+        var occupiedSector = built.Layout.GetSector(occupiedCell);
+        var existing = built.Battle.Deployments.First(deployment =>
+            ReferenceEquals(deployment.Company.ParentBattalion!.ParentDivision, friendly)
+            && deployment.Role == CompanyDeploymentRole.FrontLine);
+        // Le premier centre disponible devient occupé avant la préparation du renfort.
+        existing.ApplyMovementArrival(occupiedSector, existing.Role, isInTransit: false);
+        built.Map.RelocateCompany(existing, occupiedSector, built.Layout.GetCellCenter(occupiedSector));
+
+        var participants = scenario.Battle.Participants.ToArray();
+        var deployments = built.Battle.Deployments.ToArray();
+        var positions = built.Map.CompanyPositions.ToArray();
+        var totals = reinforcement.GetCurrentResourceTotals();
+        int[] expectedCells = FreeRearCells(built, rear).Take(2).ToArray();
+        Assert.Equal(2, expectedCells.Length);
+
+        Assert.True(EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, scenario.Diplomacy, out var placements, out var refusal));
+        Assert.Equal(EngagementReinforcementRefusal.None, refusal);
+        Assert.Equal(expectedCells, placements!.Select(placement => placement.Cell).ToArray());
+        Assert.DoesNotContain(placements, placement => placement.Cell == occupiedCell);
+        Assert.Same(companies[0], placements[0].Company);
+        Assert.Same(companies[2], placements[1].Company);
+
+        TacticalPoint[] frontCenters = built.Layout.CellIndices
+            .Where(cell => front.Contains(built.Layout.Partition.GetSectorOfCell(cell).Id))
+            .Select(cell => built.Layout.GetCellCenter(built.Layout.GetSector(cell)))
+            .ToArray();
+        Assert.All(placements, placement =>
+        {
+            Assert.Same(reinforcement.Battalions[0], placement.Battalion);
+            Assert.Equal(CompanyDeploymentRole.Reserve, placement.Role);
+            Assert.Equal(built.Layout.Partition.GetSectorOfCell(placement.Cell).Id, placement.GrandSectorId);
+            Assert.Contains(placement.GrandSectorId, rear);
+            Assert.Equal(built.Layout.GetCellCenter(built.Layout.GetSector(placement.Cell)), placement.Point);
+            Assert.Equal(CompanyPlacementOptions.DefaultCompanyFrontageMeters, placement.FrontageMeters);
+
+            var nearestFront = frontCenters.OrderBy(point => HorizontalDistanceSquared(point, placement.Point)).First();
+            Assert.Equal(TacticalGeometryMap.RelativeBearingDegrees(placement.Point, 0, nearestFront),
+                placement.FacingDegrees, precision: 9);
+        });
+
+        // La division d'origine peut être vide depuis le début de la bataille.
+        // Rejouer la préparation initiale refuserait alors ce placement.
+        foreach (var company in opposing.Battalions[0].Companies)
+            EngagementBattleTestScenario.Empty(company);
+
+        Assert.True(EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, scenario.Diplomacy, out var repeated, out _));
+        Assert.Equal(placements.ToArray(), repeated!.ToArray());
+        Assert.Same(zones, built.InitialZones);
+        Assert.Same(preparation.Field.Grid, built.Layout.Grid);
+        Assert.Same(built.Layout.Battlefield, built.Battle.Battlefield);
+        Assert.Equal(participants, scenario.Battle.Participants.ToArray());
+        Assert.Equal(deployments, built.Battle.Deployments.ToArray());
+        Assert.Equal(positions, built.Map.CompanyPositions.ToArray());
+        Assert.Equal(totals, reinforcement.GetCurrentResourceTotals());
+        Assert.Null(reinforcement.CurrentEngagement);
+    }
+
+    [Fact]
+    public void SameCountryKeepsItsProvinceCampWithEmptyDiplomacy()
+    {
+        var scenario = new EngagementBattleTestScenario();
+        var preparation = Prepare(scenario);
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        var entering = Assert.Single(preparation.Zones.EnteringDivisions);
+        var reinforcement = EngagementBattleTestScenario.Formation(
+            scenario.Province, entering.Country!, companiesPerBattalion: 1);
+
+        Assert.True(EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, new DiplomacySystem(), out var placements, out var refusal));
+
+        Assert.Equal(EngagementReinforcementRefusal.None, refusal);
+        Assert.Contains(Assert.Single(placements!).GrandSectorId, preparation.Zones.EnteringRearSectorIds);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ThirdCountryRequiresExactlyOneHostileCamp(bool hostileToRed, bool hostileToBlue)
+    {
+        var scenario = new EngagementBattleTestScenario();
+        var preparation = Prepare(scenario);
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        var third = new Country(3, "Tiers");
+
+        // Une diplomatie distincte prouve que le placement utilise les relations fournies.
+        var diplomacy = new DiplomacySystem();
+        if (hostileToRed)
+            diplomacy.DeclareWar(third, scenario.Red);
+        if (hostileToBlue)
+            diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = EngagementBattleTestScenario.Formation(scenario.Province, third, companiesPerBattalion: 1);
+
+        bool success = EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, diplomacy, out var placements, out var refusal);
+
+        Assert.Equal(hostileToRed != hostileToBlue, success);
+        if (!success)
+        {
+            Assert.Equal(EngagementReinforcementRefusal.ParticipantWithoutSide, refusal);
+            Assert.Null(placements);
+            return;
+        }
+
+        Assert.Equal(EngagementReinforcementRefusal.None, refusal);
+        var ally = hostileToRed ? scenario.Blue : scenario.Red;
+        var rear = preparation.Zones.EnteringDivisions.Any(division => ReferenceEquals(division.Country, ally))
+            ? preparation.Zones.EnteringRearSectorIds : preparation.Zones.FacingRearSectorIds;
+        Assert.Contains(Assert.Single(placements!).GrandSectorId, rear);
+    }
+
+    [Fact]
+    public void MeetingReinforcementIsRefusedWhenOriginAndDiplomacyConflict()
+    {
+        var scenario = new EngagementBattleTestScenario(meeting: true);
+        var preparation = Prepare(scenario);
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        var entering = Assert.Single(preparation.Zones.EnteringDivisions);
+        // Le candidat vient du côté d'en face, où se trouve son ennemi.
+        var reinforcement = CreateReinforcementCandidate(scenario, entering.Country!, entering: false, companies: 1);
+
+        Assert.False(EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, scenario.Diplomacy, out var placements, out var refusal));
+        Assert.Equal(EngagementReinforcementRefusal.ParticipantWithoutSide, refusal);
+        Assert.Null(placements);
+    }
+
+    [Fact]
+    public void MeetingReinforcementRejectsTransitOnAnotherConnection()
+    {
+        var scenario = new EngagementBattleTestScenario(meeting: true);
+        var preparation = Prepare(scenario);
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        var entering = Assert.Single(preparation.Zones.EnteringDivisions);
+        var origin = scenario.Battle.MeetingBorderNeighbor!;
+        var foreignDestination = new Province(scenario.Battle.BattlefieldProvince.Id, "Autre province");
+        origin.ConnectTo(foreignDestination);
+        var reinforcement = EngagementBattleTestScenario.Formation(
+            origin, entering.Country!, companiesPerBattalion: 1);
+        Assert.True(reinforcement.TryStartMovement(
+            foreignDestination, new MovementPlan(DurationHours: 2, FuelPerHour: 0)));
+        reinforcement.AdvanceOneHour();
+
+        // L'origine est la bonne, mais le second objet de province désigne une autre liaison.
+        Assert.Throws<InvalidOperationException>(() => EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, scenario.Diplomacy, out _, out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyOrEmptyReinforcementIsRefusedWithoutPlacements(bool legacy)
+    {
+        var scenario = new EngagementBattleTestScenario();
+        var built = EngagementBattleBuilder.BuildPrepared(Prepare(scenario));
+        var reinforcement = EngagementBattleTestScenario.Formation(
+            scenario.Province, scenario.Red, hierarchical: !legacy, companiesPerBattalion: 1);
+        if (!legacy)
+            EngagementBattleTestScenario.Empty(Assert.Single(reinforcement.Battalions[0].Companies));
+
+        Assert.False(EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, scenario.Diplomacy, out var placements, out var refusal));
+        Assert.Equal(legacy ? EngagementReinforcementRefusal.LegacyResources : EngagementReinforcementRefusal.NoCompanies,
+            refusal);
+        Assert.Null(placements);
+        Assert.Null(reinforcement.CurrentEngagement);
+    }
+
+    [Fact]
+    public void ReinforcementRefusesEntireLotWhenRearCannotFit()
+    {
+        var scenario = new EngagementBattleTestScenario();
+        var preparation = Prepare(scenario);
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        int available = FreeRearCells(built, preparation.Zones.EnteringRearSectorIds).Count();
+        Assert.True(available > 0);
+        var entering = Assert.Single(preparation.Zones.EnteringDivisions);
+        var reinforcement = EngagementBattleTestScenario.Formation(
+            scenario.Province, entering.Country!, companiesPerBattalion: available + 1);
+        var deployments = built.Battle.Deployments.ToArray();
+        var positions = built.Map.CompanyPositions.ToArray();
+
+        Assert.False(EngagementBattleBuilder.TryPrepareReinforcement(
+            built, reinforcement, scenario.Diplomacy, out var placements, out var refusal));
+        Assert.Equal(EngagementReinforcementRefusal.NotEnoughRearPositions, refusal);
+        Assert.Null(placements);
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Equal(deployments, built.Battle.Deployments.ToArray());
+        Assert.Equal(positions, built.Map.CompanyPositions.ToArray());
+    }
+
+    [Fact]
+    public void ReinforcementRejectsMapFromOtherBattleEvenOnSameGrid()
+    {
+        var scenario = new EngagementBattleTestScenario();
+        var preparation = Prepare(scenario);
+        var built = EngagementBattleBuilder.BuildPrepared(preparation);
+        var other = EngagementBattleBuilder.BuildPrepared(preparation);
+        var inconsistent = built with { Map = other.Map };
+        var reinforcement = EngagementBattleTestScenario.Formation(scenario.Province, scenario.Red);
+
+        Assert.Throws<InvalidOperationException>(() => EngagementBattleBuilder.TryPrepareReinforcement(
+            inconsistent, reinforcement, scenario.Diplomacy, out _, out _));
+    }
+
+    private static Division CreateReinforcementCandidate(
+        EngagementBattleTestScenario scenario, Country country, bool entering, int companies)
+    {
+        if (scenario.Battle.Type == EngagementType.ProvinceBattle)
+            return EngagementBattleTestScenario.Formation(scenario.Province, country, companiesPerBattalion: companies);
+
+        var entryNeighbor = scenario.Battle.MeetingBorderNeighbor!;
+        var province = scenario.Battle.BattlefieldProvince;
+        var origin = entering ? entryNeighbor : province;
+        var destination = entering ? province : entryNeighbor;
+        var candidate = EngagementBattleTestScenario.Formation(origin, country, companiesPerBattalion: companies);
+        Assert.True(candidate.TryStartMovement(destination, new MovementPlan(DurationHours: 2, FuelPerHour: 0)));
+        candidate.AdvanceOneHour();
+        return candidate;
+    }
+
+    private static IEnumerable<int> FreeRearCells(
+        EngagementBattleBuildResult built, IReadOnlyList<int> rear)
+    {
+        var occupied = built.Map.CompanyPositions.Select(position => position.Point).ToHashSet();
+        return built.Layout.CellIndices
+            .Where(cell => rear.Contains(built.Layout.Partition.GetSectorOfCell(cell).Id))
+            .Where(cell => !occupied.Contains(built.Layout.GetCellCenter(built.Layout.GetSector(cell))));
+    }
+
+    private static double HorizontalDistanceSquared(TacticalPoint first, TacticalPoint second)
+    {
+        double dx = first.XMeters - second.XMeters;
+        double dy = first.YMeters - second.YMeters;
+        return dx * dx + dy * dy;
     }
 
     private static void AssertStale(EngagementBattlePreparation preparation)

@@ -30,10 +30,14 @@ public sealed class EngagementBattlePreparation
     public IReadOnlyList<int> BattlefieldSectorIds { get; }
     public IReadOnlyList<CompanyPlacement> Companies { get; }
 
+    internal EngagementDeploymentZones Zones { get; }
+
+
     internal EngagementBattlePreparation(
         Engagement engagement, EngagementDeploymentZones zones, IEnumerable<CompanyPlacement> companies)
     {
         Engagement = engagement;
+        Zones = zones;
         Field = zones.Field;
         // 3c fournit déjà les identifiants dans une collection en lecture seule.
         BattlefieldSectorIds = zones.BattlefieldSectorIds;
