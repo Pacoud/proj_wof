@@ -5,6 +5,7 @@ using WoF.Simulation.Military.Combat.Fuel;
 using WoF.Simulation.Military.Combat.Losses;
 using WoF.Simulation.Military.Combat.History;
 using WoF.Simulation.Military.Composition;
+using WoF.Simulation.Military.Organization;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using WoF.Simulation.Military.Combat.Tactical;
@@ -26,11 +27,24 @@ public sealed class EngagementSystem
     // Un orchestrateur seul utilise une entrée sans contrôle des secteurs.
     internal sealed record TacticalHourlyRegistration(
         TacticalHourlyCombatOrchestrator Orchestrator,
-        (ProvinceBattlefieldLayout Layout, TacticalSectorOccupationControl Control)? SectorControl);
+        (ProvinceBattlefieldLayout Layout, TacticalSectorOccupationControl Control)? SectorControl)
+    {
+        internal EngagementBattleBuildResult? PreparedBattle { get; init; }
+    }
 
     private readonly Dictionary<Engagement, TacticalHourlyRegistration>
         _hourlyTacticalRegistrations =
-            new(ReferenceEqualityComparer.Instance);        
+            new(ReferenceEqualityComparer.Instance);
+
+    // L'attente appartient à une division précise au contact d'un engagement précis.
+    private sealed record ReinforcementWait(
+        Engagement Engagement,
+        (TransitState Transit, Province Origin, Province Destination, double Progress)? Contact,
+        bool Arrived,
+        long LastAttemptHour);
+
+    private readonly Dictionary<Division, ReinforcementWait> _reinforcementWaits =
+        new(ReferenceEqualityComparer.Instance);
 
     // Historique leger du mode choisi.
     // On conserve le fait qu'un engagement termine
@@ -245,7 +259,7 @@ public sealed class EngagementSystem
     private EngagementRole DetermineReinforcementRole(
     Engagement engagement,
     Division candidate,
-    IReadOnlySet<Division> arrivals)
+    bool arrived)
     {
         if (candidate.Country == null)
             return EngagementRole.None;
@@ -274,7 +288,7 @@ public sealed class EngagementSystem
 
         // Fallback simple pour les cas encore non classifiés.
 
-        if (arrivals.Contains(candidate)
+        if (arrived
             &&
             engagement.Defenders.Any(
                 defender =>
@@ -286,7 +300,7 @@ public sealed class EngagementSystem
             return EngagementRole.Attacker;
         }
 
-        if (!arrivals.Contains(candidate)
+        if (!arrived
             &&
             engagement.Attackers.Any(
                 attacker =>
@@ -303,42 +317,171 @@ public sealed class EngagementSystem
 
 
     private void AddReinforcementsToProvinceEngagement(
-    Engagement engagement,
-    IEnumerable<Division> divisions,
-    IReadOnlySet<Division> arrivals,
-    long currentHour)
+        Engagement engagement,
+        IEnumerable<Division> divisions,
+        IReadOnlySet<Division> arrivals,
+        long currentHour)
     {
         foreach (var candidate in divisions)
         {
-            if (candidate.IsEngaged)
-                continue;
-            
-            if (candidate.IsBroken)
+            if (candidate.IsEngaged || candidate.IsBroken)
                 continue;
 
-            bool hostileToParticipant =
-                engagement.Participants.Any(
-                    participant =>
-                        AreHostile(
-                            candidate,
-                            participant
-                        )
-                );
-            
-            if (hostileToParticipant)
+            if (TryGetValidReinforcementWait(candidate, out var wait))
             {
-                EngagementRole role = DetermineReinforcementRole(
+                if (ReferenceEquals(wait.Engagement, engagement))
+                    TryAdmitReinforcement(engagement, candidate, wait.Arrived, currentHour, wait);
+
+                continue;
+            }
+
+            bool hostileToParticipant = _activeTacticalBattles.ContainsKey(engagement)
+                ? HasHostileParticipant(engagement, candidate)
+                : engagement.Participants.Any(participant => AreHostile(candidate, participant));
+            if (hostileToParticipant)
+                TryAdmitReinforcement(engagement, candidate, arrivals.Contains(candidate), currentHour);
+        }
+    }
+
+    private void TryAdmitReinforcement(
+        Engagement engagement,
+        Division candidate,
+        bool arrived,
+        long currentHour,
+        ReinforcementWait? wait = null)
+    {
+        if (wait is not null && wait.LastAttemptHour >= currentHour)
+            return;
+
+        if (currentHour < engagement.StartHour)
+            throw new ArgumentOutOfRangeException(nameof(currentHour));
+
+        var role = engagement.Type == EngagementType.ProvinceBattle
+            ? DetermineReinforcementRole(engagement, candidate, arrived)
+            : EngagementRole.None;
+
+        if (!_activeTacticalBattles.ContainsKey(engagement))
+        {
+            SynchronizeReinforcementAtContact(engagement, candidate);
+            engagement.AddParticipant(candidate, currentHour, role);
+            return;
+        }
+
+        _hourlyTacticalRegistrations.TryGetValue(engagement, out var registration);
+        var built = registration?.PreparedBattle;
+        if (built is null || !EngagementBattleBuilder.TryPrepareReinforcement(
+            built, candidate, _diplomacy, out var placements, out _))
+        {
+            if (wait is null)
+            {
+                SynchronizeReinforcementAtContact(engagement, candidate);
+                var transit = candidate.Transit;
+                wait = new ReinforcementWait(
                     engagement,
-                    candidate,
-                    arrivals
-                );
-                engagement.AddParticipant(
-                    candidate,
-                    currentHour,
-                    role
-                );
+                    transit is null ? null : (transit, transit.Origin, transit.Destination, transit.Progress),
+                    arrived,
+                    currentHour);
+            }
+
+            _reinforcementWaits[candidate] = wait with { LastAttemptHour = currentHour };
+            return;
+        }
+
+        // La pose fait suite à l'admission. Vérifier tout le lot avant celle-ci.
+        var companies = new HashSet<Company>(ReferenceEqualityComparer.Instance);
+        foreach (var placement in placements)
+        {
+            if (!ReferenceEquals(placement.Company.ParentBattalion, placement.Battalion)
+                || !ReferenceEquals(placement.Battalion.ParentDivision, candidate)
+                || built.Battle.FindDeployment(placement.Company) is not null
+                || !companies.Add(placement.Company))
+            {
+                throw new InvalidOperationException("The reinforcement contains an invalid company deployment.");
+            }
+
+            var sector = built.Layout.GetSector(placement.Cell);
+            if (built.Map.GetSectorGeometry(sector) is not { } geometry
+                || !geometry.Contains(placement.Point))
+            {
+                throw new InvalidOperationException("The reinforcement position does not belong to its sector.");
             }
         }
+
+        engagement.AddParticipant(candidate, currentHour, role);
+        if (wait is null)
+            SynchronizeReinforcementAtContact(engagement, candidate);
+
+        foreach (var placement in placements)
+            EngagementBattleBuilder.PlacePreparedCompany(built, placement);
+
+        ClearReinforcementWait(candidate);
+    }
+
+    private static void SynchronizeReinforcementAtContact(Engagement engagement, Division candidate)
+    {
+        if (engagement.Type == EngagementType.MeetingEngagement)
+        {
+            SynchronizeDivisionToMeetingPoint(
+                candidate, engagement.ConnectionA!, engagement.ConnectionProgress!.Value);
+        }
+    }
+
+    private bool HasHostileParticipant(Engagement engagement, Division candidate) =>
+        engagement.Participants.Any(participant =>
+            !participant.IsBroken
+            && ReferenceEquals(participant.CurrentEngagement, engagement)
+            && AreHostile(candidate, participant));
+
+    private bool TryGetValidReinforcementWait(
+        Division division, [NotNullWhen(true)] out ReinforcementWait? wait)
+    {
+        if (_reinforcementWaits.TryGetValue(division, out wait)
+            && wait.Engagement.IsActive
+            && !division.IsEngaged
+            && !division.IsBroken
+            && HasHostileParticipant(wait.Engagement, division))
+        {
+            if (wait.Contact is { } contact)
+            {
+                // Relire la position retenue, sans reconstituer le déplacement du tick précédent.
+                if (ReferenceEquals(division.Transit, contact.Transit)
+                    && ReferenceEquals(contact.Transit.Origin, contact.Origin)
+                    && ReferenceEquals(contact.Transit.Destination, contact.Destination)
+                    && contact.Transit.Progress == contact.Progress)
+                {
+                    return true;
+                }
+            }
+            else if (division.Transit is null
+                && ReferenceEquals(division.CurrentProvince, wait.Engagement.Province))
+            {
+                return true;
+            }
+        }
+
+        wait = null;
+        return false;
+    }
+
+    internal bool IsWaitingForReinforcement(Division division) =>
+        TryGetValidReinforcementWait(division, out _);
+
+    internal void ClearReinforcementWait(Division division) =>
+        _reinforcementWaits.Remove(division);
+
+    internal bool IsInPreparedTacticalEngagement(Division division) =>
+        division.CurrentEngagement is { IsActive: true } engagement
+        && _hourlyTacticalRegistrations.TryGetValue(engagement, out var registration)
+        && registration.PreparedBattle is not null;
+
+    internal bool ShouldAdvanceDivisionMovement(Division division)
+    {
+        if (IsWaitingForReinforcement(division))
+            return false;
+
+        // Un trajet déjà achevé peut être finalisé dès la libération, sans débit supplémentaire.
+        bool wasWaiting = _reinforcementWaits.Remove(division);
+        return !wasWaiting || division.Transit is not { IsCompleted: true };
     }
 
     private void AddReinforcementsToTransitEngagements(
@@ -353,7 +496,14 @@ public sealed class EngagementSystem
             {
                 continue;
             }
-            
+
+            if (TryGetValidReinforcementWait(candidate, out var wait))
+            {
+                // La relance vise le contact retenu, pas l'intervalle de mouvement du tick.
+                TryAdmitReinforcement(wait.Engagement, candidate, wait.Arrived, currentHour, wait);
+                continue;
+            }
+
             TransitState transit = candidate.Transit!;
 
             var route = (
@@ -374,11 +524,10 @@ public sealed class EngagementSystem
 
             foreach (Engagement engagement in meetings)
             {
-                bool facesEnemy = engagement.Participants.Any(
-                    participant =>
-                        !participant.IsBroken
-                        && AreHostile(candidate, participant)
-                );
+                bool facesEnemy = _activeTacticalBattles.ContainsKey(engagement)
+                    ? HasHostileParticipant(engagement, candidate)
+                    : engagement.Participants.Any(participant =>
+                        !participant.IsBroken && AreHostile(candidate, participant));
 
                 if (!facesEnemy)
                     continue;
@@ -403,13 +552,7 @@ public sealed class EngagementSystem
             if (firstEncounter == null)
                 continue;
 
-            SynchronizeDivisionToMeetingPoint(
-                candidate,
-                firstEncounter.ConnectionA!,
-                firstEncounter.ConnectionProgress!.Value
-            );
-
-            firstEncounter.AddParticipant(candidate, currentHour);
+            TryAdmitReinforcement(firstEncounter, candidate, arrived: false, currentHour);
         }
     }
 
@@ -453,7 +596,9 @@ public sealed class EngagementSystem
                     moving[j];
 
                 if (first.IsEngaged
-                    || second.IsEngaged)
+                    || second.IsEngaged
+                    || IsWaitingForReinforcement(first)
+                    || IsWaitingForReinforcement(second))
                 {
                     continue;
                 }
@@ -1594,10 +1739,10 @@ public sealed class EngagementSystem
 
         // Le même contrôle garde la mémoire des prises entre les heures.
         var control = new TacticalSectorOccupationControl(built.Map, _diplomacy);
-
+        
         // L'attachement valide l'engagement et ouvre l'enregistrement de cette bataille.
         AttachTacticalBattle(battle);
-        RegisterTacticalOrchestrator(orchestrator, (built.Layout, control));
+        RegisterTacticalOrchestrator(orchestrator, (built, control));
         return built;
     }
 
@@ -1771,12 +1916,12 @@ public sealed class EngagementSystem
     internal void RegisterTacticalOrchestrator(
         TacticalHourlyCombatOrchestrator orchestrator)
     {
-        RegisterTacticalOrchestrator(orchestrator, sectorControl: null);
+        RegisterTacticalOrchestrator(orchestrator, prepared: null);
     }
 
     private void RegisterTacticalOrchestrator(
         TacticalHourlyCombatOrchestrator orchestrator,
-        (ProvinceBattlefieldLayout Layout, TacticalSectorOccupationControl Control)? sectorControl)
+        (EngagementBattleBuildResult Battle, TacticalSectorOccupationControl Control)? prepared)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
 
@@ -1792,7 +1937,11 @@ public sealed class EngagementSystem
                 "Orchestrator must belong to an attached tactical battle.");
         }
 
-        var registration = new TacticalHourlyRegistration(orchestrator, sectorControl);
+        var registration = new TacticalHourlyRegistration(
+            orchestrator, prepared is { } context ? (context.Battle.Layout, context.Control) : null)
+        {
+            PreparedBattle = prepared?.Battle
+        };
         if (!_hourlyTacticalRegistrations.TryAdd(engagement, registration))
         {
             throw new InvalidOperationException(

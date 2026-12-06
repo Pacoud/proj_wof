@@ -66,10 +66,10 @@ public sealed class SimulationEngine
         Engagements.ProcessEngagements(Clock.CurrentHour);
 
         var arrivals = new List<Division>();
-
         foreach (var division in _divisions)
         {
-            division.AdvanceOneHour();
+            if (Engagements.ShouldAdvanceDivisionMovement(division))
+                division.AdvanceOneHour();
         }
 
         Engagements.DetectTransitEngagements(
@@ -79,7 +79,7 @@ public sealed class SimulationEngine
 
         foreach (var division in _divisions)
         {
-            if (division.FinalizeArrival())
+            if (!Engagements.IsWaitingForReinforcement(division) && division.FinalizeArrival())
             {
                 arrivals.Add(
                     division
@@ -101,7 +101,7 @@ public sealed class SimulationEngine
         // capables d'occuper normalement le terrain.
         foreach (var division in arrivals)
         {
-            if (division.IsEngaged)
+            if (division.IsEngaged || Engagements.IsWaitingForReinforcement(division))
                 continue;
             
             if (division.IsBroken)
@@ -196,7 +196,8 @@ public sealed class SimulationEngine
     Division division,
     Province destination)
     {
-        if (division.IsEngaged || division.IsBroken)
+        if (division.IsEngaged || division.IsBroken
+            || (division.IsInTransit && Engagements.IsWaitingForReinforcement(division)))
             return false;
 
         Province? routingStart =
@@ -218,18 +219,8 @@ public sealed class SimulationEngine
         if (path == null)
             return false;
 
-        // Le premier élément est routingStart,
-        // donc on ne le met pas dans la file.
-        division.ReplacePlannedRoute(
-            path.Skip(1)
-        );
-
-        if (!division.IsInTransit)
-        {
-            TryStartNextSegment(division);
-        }
-
-        return true;
+        // Le premier élément est la province de départ du calcul.
+        return ApplyValidatedRoute(division, path.Skip(1));
     }
 
     private Province? GetRoutingStart(
@@ -244,48 +235,63 @@ public sealed class SimulationEngine
     }
 
 
-    private bool TryStartNextSegment(
-    Division division)
+    private bool TryStartNextSegment(Division division)
     {
-        if (division.IsInTransit)
+        if (division.IsInTransit
+            || Engagements.IsWaitingForReinforcement(division)
+            || Engagements.IsInPreparedTacticalEngagement(division))
             return false;
 
-        if (division.CurrentProvince == null)
+        if (division.CurrentProvince is not Province origin
+            || division.NextQueuedDestination is not Province destination)
             return false;
 
-        Province? destination =
-            division.NextQueuedDestination;
-
-        if (destination == null)
+        if (!TryStartMovementSegment(division, origin, destination))
             return false;
 
-        MovementPlan plan =
-            MovementSystem.CreateMovementPlan(
-                division.CurrentProvince,
-                destination,
-                SupplyNetwork.Links,
-                division.Type
-            );
+        division.ConfirmNextSegmentStarted();
+        return true;
+    }
 
-        bool started =
-            division.TryStartMovement(
-                destination,
-                plan
-            );
+    private bool TryStartMovementSegment(Division division, Province origin, Province destination)
+    {
+        MovementPlan plan = MovementSystem.CreateMovementPlan(
+            origin, destination, SupplyNetwork.Links, division.Type);
+        return division.TryStartMovement(destination, plan);
+    }
 
-        if (started)
+    private bool ApplyValidatedRoute(Division division, IEnumerable<Province> destinations)
+    {
+        if (Engagements.IsWaitingForReinforcement(division))
         {
-            division.ConfirmNextSegmentStarted();
+            // Un retrait de province ne remplace la file qu'après un vrai départ.
+            if (division.CurrentProvince is not Province origin || division.IsInTransit)
+                return false;
+
+            var route = destinations.ToArray();
+            if (route.Length == 0
+                || ReferenceEquals(route[0], origin)
+                || !TryStartMovementSegment(division, origin, route[0]))
+                return false;
+
+            Engagements.ClearReinforcementWait(division);
+            division.ReplacePlannedRoute(route.Skip(1));
+            return true;
         }
 
-        return started;
+        division.ReplacePlannedRoute(destinations);
+        if (!division.IsInTransit)
+            TryStartNextSegment(division);
+
+        return true;
     }
 
     public bool TryOrderExplicitPath(
     Division division,
     IReadOnlyList<Province> waypoints)
     {
-        if (division.IsEngaged || division.IsBroken)
+        if (division.IsEngaged || division.IsBroken
+            || (division.IsInTransit && Engagements.IsWaitingForReinforcement(division)))
             return false;
 
         if (waypoints.Count == 0)
@@ -329,16 +335,7 @@ public sealed class SimulationEngine
             current = waypoint;
         }
 
-        division.ReplacePlannedRoute(
-            waypoints
-        );
-
-        if (!division.IsInTransit)
-        {
-            TryStartNextSegment(division);
-        }
-
-        return true;
+        return ApplyValidatedRoute(division, waypoints);
     }
 
     private void ResolveProvinceControl(

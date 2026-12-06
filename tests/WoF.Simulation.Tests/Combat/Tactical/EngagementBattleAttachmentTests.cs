@@ -1,10 +1,13 @@
 using System.Reflection;
 using WoF.Simulation.Core;
 using WoF.Simulation.Diplomacy;
+using WoF.Simulation.Military;
 using WoF.Simulation.Military.Combat;
 using WoF.Simulation.Military.Combat.Losses;
 using WoF.Simulation.Military.Combat.Tactical;
+using WoF.Simulation.Military.Organization;
 using WoF.Simulation.World;
+using WoF.Simulation.World.Infrastructure;
 using WoF.Simulation.World.Terrain;
 
 namespace WoF.Simulation.Tests.Combat.Tactical;
@@ -422,6 +425,410 @@ public sealed class EngagementBattleAttachmentTests
         Assert.False(scenario.Battle.IsActive);
         Assert.Same(scenario.Battle, Assert.Single(scenario.System.EndedThisTick));
         Assert.False(scenario.System.TryGetHourlyRegistration(scenario.Battle, out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReinforcementIsPlacedBeforeItsFirstTacticalHour(bool meeting)
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(meeting: meeting, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        var reinforcement = StartReinforcement(
+            engine, scenario.Border, scenario.Province, scenario.Red,
+            hours: meeting ? 2 : 1, companies: 2);
+        reinforcement.ReplacePlannedRoute(new[] { scenario.Border });
+        var originalDeployments = built.Battle.Deployments.ToArray();
+        long hour = engine.Clock.CurrentHour + 1;
+
+        engine.Tick();
+
+        Assert.Equal(hour, engine.Clock.CurrentHour);
+        Assert.Same(scenario.Battle, reinforcement.CurrentEngagement);
+        Assert.Equal(hour, scenario.Battle.GetJoinHour(reinforcement));
+        Assert.Same(scenario.Border, scenario.Battle.GetEntryProvince(reinforcement));
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        var deployments = built.Battle.GetBattalionDeployments(reinforcement.Battalions[0]);
+        Assert.Equal(2, deployments.Count);
+        Assert.All(originalDeployments, deployment => Assert.True(built.Battle.ContainsDeployment(deployment)));
+        Assert.All(deployments, deployment =>
+        {
+            Assert.Contains(reinforcement.Battalions[0].Companies, company =>
+                ReferenceEquals(company, deployment.Company));
+            Assert.Equal(CompanyDeploymentRole.Reserve, deployment.Role);
+            Assert.Equal(built.Layout.GetCellCenter(deployment.Sector), built.Map.GetPosition(deployment)!.Point);
+            Assert.True(built.Signatures.TryGet(deployment, out var signature));
+            Assert.Equal(new TacticalUnitSignature(TacticalActivity.Stationary, TacticalConcealment.None), signature);
+            Assert.Equal(8, built.Battle.PersonnelExposure.Get(deployment).Total);
+        });
+
+        if (!meeting)
+        {
+            Assert.Same(scenario.Province, reinforcement.CurrentProvince);
+            Assert.Null(reinforcement.Transit);
+            Assert.Same(scenario.Border, reinforcement.NextQueuedDestination);
+        }
+
+        engine.Tick();
+
+        Assert.Equal(hour + 1, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+        Assert.Contains(orchestrator.LastBattalionAssessments, assessment =>
+            ReferenceEquals(assessment.Battalion, reinforcement.Battalions[0]));
+        Assert.Equal(originalDeployments.Length + deployments.Count, built.Battle.Deployments.Count);
+        if (!meeting)
+        {
+            Assert.Null(reinforcement.Transit);
+            Assert.Same(scenario.Border, reinforcement.NextQueuedDestination);
+        }
+    }
+
+    [Fact]
+    public void WaitingProvinceReinforcementRetriesNextHourWithArrivalRole()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        // Le pays tiers ne peut recevoir le rôle d'attaquant que grâce au contexte d'arrivée.
+        scenario.Battle.AddParticipant(scenario.First, scenario.Battle.StartHour, EngagementRole.Attacker);
+        scenario.Battle.AddParticipant(scenario.Second, scenario.Battle.StartHour, EngagementRole.Defender);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
+        var company = EmptyReinforcement(reinforcement);
+        reinforcement.ReplacePlannedRoute(new[] { scenario.Border });
+
+        engine.Tick();
+        long hour = engine.Clock.CurrentHour;
+
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Null(built.Battle.FindDeployment(company));
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+        Assert.Null(reinforcement.Transit);
+        Assert.Same(scenario.Border, reinforcement.NextQueuedDestination);
+
+        Assert.Equal(1, company.Composition!.Manpower.Reinforce(1));
+        scenario.System.DetectProvinceEngagements(engine.Divisions, hour, new[] { reinforcement });
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+
+        engine.Tick();
+
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, reinforcement.CurrentEngagement);
+        Assert.Equal(hour + 1, scenario.Battle.GetJoinHour(reinforcement));
+        Assert.Equal(EngagementRole.Attacker, scenario.Battle.GetRole(reinforcement));
+        Assert.Same(scenario.Border, scenario.Battle.GetEntryProvince(reinforcement));
+        Assert.NotNull(built.Battle.FindDeployment(company));
+        Assert.Null(reinforcement.Transit);
+
+        engine.Tick();
+        Assert.Equal(hour + 2, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+    }
+
+    [Fact]
+    public void WaitingProvinceReinforcementDoesNotCaptureRetroactivelyAtClosure()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
+        EmptyReinforcement(reinforcement);
+
+        engine.Tick();
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+
+        // Terminer sans vainqueur ni adversaire disponible pour un nouvel engagement.
+        scenario.First.LoseOrganization(scenario.First.Organization);
+        scenario.Second.LoseOrganization(scenario.Second.Organization);
+        engine.Tick();
+
+        Assert.False(scenario.Battle.IsActive);
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Same(scenario.Province, reinforcement.CurrentProvince);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+    }
+
+    [Fact]
+    public void WaitingReinforcementIsReleasedWhenHostilityEnds()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
+        EmptyReinforcement(reinforcement);
+
+        engine.Tick();
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Blue));
+        engine.Tick();
+
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, Assert.Single(scenario.System.ActiveEngagements));
+        Assert.True(scenario.Diplomacy.AreAtWar(scenario.Red, scenario.Blue));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Same(scenario.Province, reinforcement.CurrentProvince);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+    }
+
+    [Fact]
+    public void TransitWaitKeepsItsContactAndExcludesNewMeetings()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(meeting: true, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        var passerbyCountry = new Country(4, "Orange");
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        scenario.Diplomacy.DeclareWar(third, passerbyCountry);
+        var reinforcement = StartReinforcement(
+            engine, scenario.Border, scenario.Province, third, hours: 2, fuel: 5);
+        var company = EmptyReinforcement(reinforcement);
+
+        engine.Tick();
+        var transit = Assert.IsType<TransitState>(reinforcement.Transit);
+        double fuel = reinforcement.Fuel;
+        Assert.Equal(0.5d, transit.Progress);
+        Assert.False(transit.IsPaused);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+
+        var exit = new Province(3, "Sortie neutre", TerrainType.Plains);
+        scenario.Province.ConnectTo(exit);
+        Assert.False(engine.TryOrderMoveTo(reinforcement, exit));
+        Assert.False(engine.TryOrderExplicitPath(reinforcement, new[] { exit }));
+        Assert.Null(reinforcement.PlannedRoute);
+        Assert.Same(transit, reinforcement.Transit);
+
+        // Ce voyageur a un ennemi au point d'attente et aucun dans la bataille existante.
+        var passerby = StartReinforcement(engine, scenario.Province, scenario.Border, passerbyCountry);
+        engine.Tick();
+
+        Assert.Equal(fuel, reinforcement.Fuel);
+        Assert.Equal(0.5d, transit.Progress);
+        Assert.False(transit.IsPaused);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, Assert.Single(scenario.System.ActiveEngagements));
+        Assert.Null(passerby.CurrentEngagement);
+        Assert.Same(scenario.Border, passerby.CurrentProvince);
+
+        Assert.True(engine.StopDivisionMovement(reinforcement));
+        engine.Tick();
+        Assert.Equal(fuel, reinforcement.Fuel);
+        Assert.Equal(0.5d, transit.Progress);
+        Assert.True(transit.IsPaused);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+
+        long hour = engine.Clock.CurrentHour;
+        Assert.Equal(1, company.Composition!.Manpower.Reinforce(1));
+        scenario.System.DetectTransitEngagements(engine.Divisions, hour);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+
+        engine.Tick();
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, reinforcement.CurrentEngagement);
+        Assert.Equal(hour + 1, scenario.Battle.GetJoinHour(reinforcement));
+        Assert.Same(scenario.Border, scenario.Battle.GetEntryProvince(reinforcement));
+        Assert.NotNull(built.Battle.FindDeployment(company));
+    }
+
+    [Fact]
+    public void CompletedTransitWaitFinalizesWithoutExtraFuelAtClosure()
+    {
+        var engine = new SimulationEngine();
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var destination = new Province(1, "Champ", TerrainType.Plains, blue);
+        var origin = new Province(2, "Voisine", TerrainType.Plains, red);
+        destination.ConnectTo(origin);
+        engine.Diplomacy.DeclareWar(red, blue);
+        var first = StartReinforcement(engine, origin, destination, red);
+        var second = StartReinforcement(engine, destination, origin, blue);
+        // La rencontre a lieu à l'extrémité atteinte par Rouge, avant que Bleu démarre.
+        first.AdvanceOneHour();
+        engine.Clock.AdvanceOneHour();
+        engine.Engagements.DetectTransitEngagements(engine.Divisions, engine.Clock.CurrentHour);
+        var engagement = Assert.Single(engine.Engagements.ActiveEngagements);
+        Assert.Equal(1d, first.Transit!.Progress);
+
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(destination, new[] { new ProvinceNeighborBorder(origin.Id, 90, 1) });
+        catalog.SetBorders(origin, new[] { new ProvinceNeighborBorder(destination.Id, 270, 1) });
+        var field = new ProvinceBattlefieldGridCache(catalog).GetOrGenerate(engagement);
+        Assert.True(EngagementBattleBuilder.TryBuild(
+            field, engagement, out var preparation, out _, engine.Diplomacy));
+        engine.Engagements.AttachPreparedTacticalBattle(preparation);
+        var reinforcement = StartReinforcement(engine, origin, destination, red, fuel: 5);
+        EmptyReinforcement(reinforcement);
+        double startingFuel = reinforcement.Fuel;
+
+        engine.Tick();
+
+        Assert.Equal(startingFuel - 5, reinforcement.Fuel);
+        Assert.Equal(1d, reinforcement.Transit!.Progress);
+        Assert.Null(reinforcement.CurrentProvince);
+        Assert.True(engine.Engagements.IsWaitingForReinforcement(reinforcement));
+
+        second.LoseOrganization(second.Organization);
+        engine.Tick();
+
+        Assert.False(engagement.IsActive);
+        Assert.False(engine.Engagements.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.Transit);
+        Assert.Same(destination, reinforcement.CurrentProvince);
+        Assert.Equal(startingFuel - 5, reinforcement.Fuel);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProvinceWaitWithdrawalCommitsOnlyOnAnEffectiveDeparture(bool explicitPath)
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
+        EmptyReinforcement(reinforcement);
+        reinforcement.ReplacePlannedRoute(new[] { scenario.Border });
+        var oldRoute = reinforcement.PlannedRoute;
+
+        var exit = new Province(3, "Sortie", TerrainType.Plains, scenario.Red);
+        var next = new Province(4, "Étape suivante", TerrainType.Plains, scenario.Red);
+        var unreachable = new Province(5, "Sans liaison", TerrainType.Plains, scenario.Red);
+        scenario.Province.ConnectTo(exit);
+        exit.ConnectTo(next);
+        engine.AddInfrastructureLink(new InfrastructureLink(scenario.Province, exit, InfrastructureType.Road, 1));
+        engine.AddInfrastructureLink(new InfrastructureLink(exit, next, InfrastructureType.Road, 1));
+
+        engine.Tick();
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(oldRoute, reinforcement.PlannedRoute);
+        Assert.Null(reinforcement.Transit);
+
+        bool Order(params Province[] route) => explicitPath
+            ? engine.TryOrderExplicitPath(reinforcement, route)
+            : engine.TryOrderMoveTo(reinforcement, route[^1]);
+
+        Assert.False(Order(unreachable));
+        Assert.False(Order(scenario.Province));
+        reinforcement.ConsumeFuel(reinforcement.Fuel);
+        Assert.False(Order(exit, next));
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(oldRoute, reinforcement.PlannedRoute);
+        Assert.Null(reinforcement.Transit);
+
+        reinforcement.ReceiveFuel(reinforcement.FuelCapacity);
+        Assert.True(Order(exit, next));
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Same(scenario.Province, reinforcement.Transit!.Origin);
+        Assert.Same(exit, reinforcement.Transit.Destination);
+        Assert.Same(next, reinforcement.NextQueuedDestination);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TacticalAttachmentWithoutPlacementContextKeepsReinforcementWaiting(bool register)
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        var built = EngagementBattleBuilder.BuildPrepared(Prepare(scenario));
+        var orchestrator = new TacticalHourlyCombatOrchestrator(
+            built.Battle, built.Map, new TacticalPerceptionState(built.Battle),
+            built.Signatures, scenario.Diplomacy, TacticalHourlyCombatSettings.CreateDefault(0));
+        scenario.System.AttachTacticalBattle(built.Battle);
+        if (register)
+            scenario.System.RegisterTacticalOrchestrator(orchestrator);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
+
+        for (int i = 0; i < 2; i++)
+        {
+            long hour = engine.Clock.CurrentHour + 1;
+            if (!register)
+                orchestrator.Run(hour);
+
+            engine.Tick();
+
+            Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+            Assert.Null(reinforcement.CurrentEngagement);
+            Assert.Null(built.Battle.FindDeployment(reinforcement.Battalions[0].Companies[0]));
+            Assert.Equal(hour, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+            Assert.Same(scenario.Blue, scenario.Province.Controller);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PerceptionAcceptsDeploymentAddedByAdmission(bool inFrontLine)
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var perception = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.Perception;
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
+
+        engine.Tick();
+        long hour = engine.Clock.CurrentHour;
+        Assert.Equal(hour, perception.LastUpdateHour);
+
+        var target = Assert.Single(built.Battle.GetBattalionDeployments(reinforcement.Battalions[0]));
+        Assert.Equal(CompanyDeploymentRole.Reserve, target.Role);
+        if (inFrontLine)
+            target.ApplyMovementArrival(target.Sector, CompanyDeploymentRole.FrontLine, isInTransit: false);
+
+        var observer = built.Battle.GetBattalionDeployments(scenario.Second.Battalions[0])
+            .First(deployment => deployment.Role == CompanyDeploymentRole.FrontLine);
+        var point = built.Map.GetPosition(target)!.Point;
+        double facing = built.Map.GetPosition(observer)!.FacingDegrees * Math.PI / 180d;
+        double x = point.XMeters - 10d * Math.Sin(facing);
+        double y = point.YMeters - 10d * Math.Cos(facing);
+        Assert.True(built.Layout.Grid.TryGetGroundElevation(x, y, out double z));
+        observer.ApplyMovementArrival(target.Sector, observer.Role, isInTransit: false);
+        built.Map.RelocateCompany(observer, target.Sector, new TacticalPoint(x, y, z));
+        Assert.Null(perception.GetCurrentLocalizedTrackId(observer, target, hour));
+
+        engine.Tick();
+
+        Assert.Equal(hour + 1, perception.LastUpdateHour);
+        var trackId = perception.GetCurrentLocalizedTrackId(observer, target, hour + 1);
+        if (!inFrontLine)
+        {
+            Assert.Null(trackId);
+            Assert.Empty(perception.GetReports(target));
+            return;
+        }
+
+        Assert.NotNull(trackId);
+        var report = Assert.Single(perception.GetReports(observer), item => item.TrackId == trackId);
+        Assert.True(report.IsCurrentlyObserved);
+        Assert.Equal(hour + 1, report.LastObservedHour);
+    }
+
+    private static Division StartReinforcement(
+        SimulationEngine engine, Province origin, Province destination, Country country,
+        int hours = 1, int companies = 1, double fuel = 0)
+    {
+        var division = EngagementBattleTestScenario.Formation(
+            origin, country, menPerCompany: 8, companiesPerBattalion: companies);
+        engine.AddDivision(division);
+        Assert.True(division.TryStartMovement(destination, new MovementPlan(hours, fuel)));
+        return division;
+    }
+
+    private static Company EmptyReinforcement(Division division)
+    {
+        var company = Assert.Single(division.Battalions[0].Companies);
+        EngagementBattleTestScenario.Empty(company);
+        return company;
     }
 
     private static void AddUnmappedSector(ProvinceBattlefieldLayout layout)

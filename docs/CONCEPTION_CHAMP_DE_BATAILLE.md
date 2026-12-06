@@ -2,7 +2,7 @@
 
 **Statut.** Conception validée par le créateur le 22 novembre 2026, avec Claude, puis complétée du 23 au 25 novembre 2026 pendant les étapes 2c et 3. Elle complète la section « Décisions des 21–22 novembre 2026 » de `CONCEPTION_WOF.md`, qui reste la référence pour la vision d'ensemble. Version reconstituée le 25 novembre 2026 à partir du dépôt (commit `c2da69a`, branche `Combat_Refonte_Universel`), de `Journaux_Dev.md` et des guides d'itération. **Le code et les résultats d'exécution font foi** : en cas d'écart entre ce document et le code, signaler l'écart au lieu de choisir.
 
-**Où en est-on.** Les étapes 1, 2a, 2b et 2c sont faites. Dans l'étape 3, les itérations 3a à 3e.2c sont intégrées. Le préalable sur les bataillons a été saisi et vérifié. Les blocs de 3e.4a ont été vérifiés en copie et restent à saisir. Voir la section 8 et `ETAT_PROJET.md`.
+**Où en est-on.** Les étapes 1, 2a, 2b et 2c sont faites. Dans l'étape 3, les itérations 3a à 3e.2c sont intégrées. Le correctif sur les bataillons et le calcul des placements de 3e.4a sont intégrés dans `0fff8bd`. Les blocs d'admission et d'attente de 3e.4b ont été vérifiés en copie et restent à saisir. Voir la section 8 et `ETAT_PROJET.md`.
 
 **Pour l'agent qui implémente.** Une itération à la fois, sur demande explicite, selon `AGENTS.md` et `CLAUDE.md`. Revérifier chaque nom de classe et de méthode cité ici dans le code actuel avant de l'utiliser. Si une itération oblige à modifier une valeur attendue d'un test existant, s'arrêter et le signaler. Toute décision prise en conversation est reportée ici.
 
@@ -210,8 +210,7 @@ La règle d'un engagement sans rôles (ancien 3e.3) a été traitée avant 3e, e
 
 | Itération | Contenu |
 | --- | --- |
-| 3e.4a (blocs vérifiés en copie) | Saisir et vérifier la préparation du placement des renforts sur le champ d'une bataille déjà construite, à partir de ses zones initiales. |
-| 3e.4b | Raccorder le placement à l'admission en province et sur liaison, puis vérifier le tick qui suit l'arrivée. La conduite à tenir en cas de refus reste à valider. |
+| 3e.4b (blocs vérifiés en copie) | Saisir et vérifier le raccordement des renforts en province et sur liaison, y compris les refus et le retrait volontaire en province. |
 | 3e.5a | Raccordement automatique à la détection. **Exige l'accord explicite du créateur** (`AGENTS.md`). Passer et tester la diplomatie du moteur. |
 | 3e.5b | Libération de la grille (`Release`) quand plus aucun engagement actif n'a cette province. |
 | À placer | Fin d'engagement et attribution de la province d'après la jauge, entre 3e.5b et 3e.6a. |
@@ -228,9 +227,15 @@ La méthode interne `TacticalSectorOccupationControl.ValidateCanApply(hour, layo
 
 **Évaluation des compagnies vides, préalable à 3e.4.** Une compagnie sans personnel et sans déploiement contribue à l'évaluation globale de son bataillon avec sa propre cohésion, une capacité de combat nulle et son effectif autorisé pondéré au poids de réserve. Le bilan d'effectif reste celui du bataillon physique. Les rapports par secteur se fondent sur les déploiements présents. Une compagnie ayant du personnel requiert un déploiement. La saisie locale du correctif a été vérifiée en copie.
 
-**Placement des renforts (3e.4a, règle validée le 5 décembre).** Les compagnies ayant du personnel sont préparées en réserve dans l'arrière figé de leur camp. Le plan parcourt les centres des cases par indice croissant, en écartant les points déjà enregistrés dans la carte. Il refuse le lot entier si l'arrière est absent ou qu'il manque des centres disponibles. Le front individuel reprend le réglage de 300 m et l'orientation vise le centre le plus proche du front adverse initial.
+**Placement des renforts (3e.4a, `0fff8bd`).** Les compagnies ayant du personnel sont préparées en réserve dans l'arrière figé de leur camp. Le plan parcourt les centres des cases par indice croissant, en écartant les points déjà enregistrés dans la carte. Il refuse le lot entier si l'arrière est absent ou qu'il manque des centres disponibles. Le front individuel reprend le réglage de 300 m et l'orientation vise le centre le plus proche du front adverse initial.
 
 En province, un pays déjà présent dans un seul camp le conserve. Un pays tiers hostile à un seul camp rejoint le camp opposé. Sur liaison, le côté de l'origine du trajet doit correspondre au camp donné par la diplomatie. Le calcul du plan conserve les zones, les positions et les participants de la bataille. L'admission et l'installation des compagnies sont prévues en 3e.4b, dans l'opération qui détecte l'arrivée du renfort.
+
+**Admission et attente des renforts (3e.4b, règles validées).** Une bataille tactique rattachée depuis une préparation conserve le résultat construit dans le registre horaire. À l'heure de l'arrivée, l'`EngagementSystem` valide le lot avant d'admettre la division, de fixer sa provenance et de poser ses compagnies. Elles entrent dans le cycle tactique de l'heure suivante. Un lot refusé et un renfort arrivé dans une bataille tactique sans résultat construit conduisent tous deux à l'attente, hors des participants.
+
+L'attente est liée à la division et à l'engagement par référence. En province, le moteur empêche la capture et le départ du segment suivant. Un ordre explicite de sortie lève l'attente si le premier segment démarre. Si le départ échoue, l'ordre renvoie faux et la file précédente est conservée. Le segment en file d'une division admise reste en attente pendant l'engagement tactique préparé.
+
+Sur liaison, le renfort attend au point de contact. Pendant cette attente, le moteur suspend l'avance et la finalisation du trajet et conserve la pause manuelle. L'engagement enregistré reçoit directement la relance, au plus une fois par heure, à partir de l'heure suivante. La relance en province conserve le contexte d'arrivée initial. L'admission ou la disparition du contact lève l'attente. Un trajet déjà achevé peut alors se finaliser sans débit supplémentaire. En province, la libération ne rejoue pas l'ancienne capture d'arrivée.
 
 **Questions à trancher avant 3e.5** (réponses dues, pas encore données) :
 1. **Refus et retrait de Legacy.** Un refus renvoie l'engagement au combat Legacy. Pour chaque raison (`LegacyResources`, `NoCompanies`, `NoEntryBorder`, `BattlefieldTooShallow`, `ParticipantWithoutSide`) : peut-elle se produire dans un scénario hiérarchique ? Si oui, que devient l'engagement une fois Legacy retiré ?

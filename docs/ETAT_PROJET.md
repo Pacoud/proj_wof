@@ -1,12 +1,12 @@
 # WoF — État du projet et passation
 
-## Reprise au 5 décembre 2026 — Blocs de 3e.4a vérifiés en copie
+## Reprise au 5 décembre 2026 — Blocs de 3e.4b vérifiés en copie
 
 **À lire avant de reprendre :** `CLAUDE.md` (rôle), `AGENTS.md` (invariants), puis `CONCEPTION_CHAMP_DE_BATAILLE.md` (règles validées, sections 6 à 9) et cette page. Le détail des itérations jusqu'à 3d.3, avec leurs résultats de vérification, est dans `archive/ETAT_PROJET_archive.md`.
 
 ### Dépôt
 
-- Branche `Combat_Refonte_Universel`, dernier commit `2ce8604f7279f348f9d352cd6bcbd358426b5b3c` (3e.2c), vérifié en archive. Le rangement et le versionnement des documents ont été commités dans `f1912ba`.
+- Branche `Combat_Refonte_Universel`, dernier commit `0fff8bdd1f8310a3e09a4030b095e3718ad51223` (3e.4a et correctif sur les bataillons), vérifié en archive. Le rangement et le versionnement des documents ont été commités dans `f1912ba`.
 - **Documents (4 décembre).** Les documents de pilotage sont versionnés dans `docs/`. `AGENTS.md` et `CLAUDE.md` sont versionnés à la racine. `docs/passation/` reste hors Git.
 - **Preuve sur le commit 3e.1b.** Le 3 décembre, dans une archive de `c2da69a` sous Debian WSL (SDK 10.0.401, Release), le build de la solution a donné 0 avertissement et 0 erreur. La suite a réussi **985 tests sur 985**, aucun ignoré. Les 22 mutations détectées lors de la préparation de 3e.1b portaient sur la copie précédente.
 
@@ -40,11 +40,17 @@
 - **Mutations jetables.** **9 sur 9** détectées. Le test exige exactement **75** de capacité de combat et **85** de cohésion. La capacité passe à **100** si la compagnie vide est écartée, à **60** avec le poids du soutien et à **50** avec celui de la première ligne. Après restauration des blocs, le build et les 1 009 tests réussissent de nouveau.
 - **Saisie locale vérifiée le 5 décembre.** Dans une archive de `2ce8604` avec l'évaluateur et les tests réellement saisis, le build Release donne **0 avertissement et 0 erreur**, les **18 tests de rattachement**, les **44 tests de l'évaluateur** et les **1 009 tests** de la suite passent. Les **9 mutations** sont également détectées sur les sources saisies. L'ajout au journal figure dans les correctifs de 3e.1b.
 
-### 3e.4a — Blocs vérifiés en copie, à saisir
+### 3e.4a — Commit vérifié en copie
 
 - **Guide.** `Téléchargements\Itérations_Jeu\WoF-3e4a-placement-renforts.txt` réunit les blocs de `EngagementBattlePreparation.cs`, `EngagementBattleBuilder.cs`, `EngagementBattleConstructionTests.cs` et l'entrée du journal. Le plan réutilise les zones initiales, place les compagnies en réserve dans leur arrière et refuse le lot entier si les centres disponibles ne suffisent pas.
 - **Vérification.** Archive de `2ce8604` sous Debian WSL avec le préalable réellement saisi, SDK 10.0.401. Le build Release donne **0 avertissement et 0 erreur**. Les **35 cas de construction** (15 nouveaux) et les **1 024 tests** de la suite passent, aucun ignoré. Les **17 mutations** sont détectées. Après restauration, le build et les 1 024 tests réussissent de nouveau.
+- **Vérification de la saisie.** Dans une archive de `0fff8bd` sous Debian WSL, le build Release donne **0 avertissement et 0 erreur**, les **35 cas de construction** et les **1 024 tests** de la suite passent, aucun ignoré. Les **17 mutations** sont détectées sur les sources saisies. Après restauration, le build et les 1 024 tests réussissent de nouveau.
 - **Suite.** 3e.4b doit raccorder les deux chemins d'admission et traiter les renforts refusés en province ou sur liaison.
+
+### 3e.4b — Blocs vérifiés en copie, à saisir
+
+- **Guide.** `Téléchargements\Itérations_Jeu\WoF-3e4b-admission-renforts.txt` réunit les blocs de `EngagementSystem.cs`, `SimulationEngine.cs`, `EngagementBattleAttachmentTests.cs` et l'entrée du journal. Les deux chemins d'arrivée admettent le lot complet ou enregistrent l'attente. La relance vise l'engagement retenu, et un ordre de retrait en province ne lève l'attente qu'au départ effectif.
+- **Vérification.** Archive de `0fff8bd` sous Debian WSL, SDK 10.0.401. Le build Release donne **0 avertissement et 0 erreur**. Les **31 tests de rattachement** (13 nouveaux) et la suite de **1 037 tests** passent, aucun ignoré. Les **23 mutations** sont détectées. Après restauration, le build et les 1 037 tests réussissent de nouveau.
 
 ### Itérations de l'étape 3, avec leur commit
 
@@ -66,22 +72,27 @@
 | 3e.2a | `7a0c7b5` | Réglages du combat horaire et graine déterministe |
 | 3e.2b | `6b71547` | Rattachement explicite au combat tactique |
 | 3e.2c | `2ce8604` | Contrôle horaire des secteurs après le combat |
+| 3e.4a | `0fff8bd` | Préparation du placement des renforts et correctif d'évaluation des compagnies vides |
 
 Un appel explicite à `AttachPreparedTacticalBattle` rattache la bataille à l'`EngagementSystem`. Le tick existant exécute ensuite l'orchestrateur enregistré. La détection continue à créer les engagements en mode Legacy.
 
 ### Suite, dans l'ordre retenu par le créateur
 
-L'ordre prévu est 3e.4a, 3e.4b, 3e.5a, 3e.5b, puis la fin d'engagement et l'attribution de la province (à placer), 3e.6a et 3e.6b. Le contenu de chaque itération est dans `CONCEPTION_CHAMP_DE_BATAILLE.md`, section 8.
+L'ordre prévu est 3e.4b, 3e.5a, 3e.5b, puis la fin d'engagement et l'attribution de la province (à placer), 3e.6a et 3e.6b. Le contenu de chaque itération est dans `CONCEPTION_CHAMP_DE_BATAILLE.md`, section 8.
 
-- **Point de reprise.** Saisir les blocs 3e.4a et vérifier les fichiers réellement saisis. Le choix du traitement opérationnel d'un renfort refusé reste à valider pour 3e.4b.
+- **Point de reprise.** Saisir les blocs 3e.4b, puis vérifier les fichiers réellement saisis avant d'aborder 3e.5a.
 - **Échec tardif d'un tick.** Si une bataille termine le combat et le contrôle à H, puis qu'une autre échoue avant l'avance de l'horloge, la première a déjà consommé H. Sa garde d'heure refuse alors une relance au même H. La reprise après cet échec est hors du périmètre de 3e.2c.
 - **Avant 3e.4.** Deux diagnostics ciblés sur une archive de `2ce8604` confirment deux cas. Un tick complet réussit après que toutes les compagnies d'une division déjà déployée sont tombées à zéro et que leur exposition a été synchronisée. Si une compagnie est à zéro dès la préparation d'un bataillon mixte, elle n'est pas déployée et le premier tick est refusé avec « Battalion is only partially deployed. ». L'orchestrateur et `ValidateTacticalHour` refusent aussi une division engagée dépourvue de déploiement.
 - **Arrivée d'un renfort avant 3e.4.** Deux diagnostics Release sur une archive de `2ce8604` ont exercé une arrivée en province et un contact sur liaison. Dans les deux cas, la division rejoint l'engagement à l'heure 2 avec sa provenance enregistrée et aucun déploiement. À l'heure suivante, `ValidateCanRun` refuse la division non représentée et l'horloge reste à 2.
+- **Départ au segment suivant.** Un diagnostic Release sur une archive de `0fff8bd` confirme qu'un renfort de province déjà admis peut commencer le segment suivant à la fin de son tick d'arrivée s'il en avait un en file. Le test part d'un vrai trajet de la province voisine, puis vérifie que la division est engagée et a pourtant déjà démarré le segment suivant à l'heure 2.
+- **Perception d'un déploiement ajouté.** Deux diagnostics Release sur une archive de `0fff8bd` ajoutent manuellement un renfort après une première passe. Au tick suivant, la perception accepte sa référence en réserve et l'observateur ne dispose d'aucune localisation du renfort. Dans le témoin où il passe en première ligne et se trouve devant un observateur ennemi à 10 m, la passe produit une localisation actuelle de ce déploiement et un rapport à l'heure attendue.
 - **Avant 3e.5, réponses dues** (détail dans `CONCEPTION_CHAMP_DE_BATAILLE.md`, section 8) : (a) que devient un engagement refusé une fois Legacy retiré ; (b) fin d'un engagement tactique et attribution de la province ; (c) plusieurs engagements dans une même province ; (d) la relève des exposés.
 - **3e.5a** exige l'accord explicite du créateur. Elle devra passer et tester la diplomatie du moteur (sans elle, deux pays différents sont tenus pour ennemis).
 
 ### Limites connues
 
+- **Renfort en attente sur liaison (limite prévue en 3e.4b).** La division en attente reste exclue de la création de nouvelles rencontres. Une colonne ennemie peut donc franchir le point d'attente sans déclencher de rencontre avec elle. La colonne reste soumise aux règles de contact du combat déjà présent.
+- **Pause de trajet après une rencontre.** À la clôture, le moteur appelle `ResumeTransitAfterEngagement` pour les participants non brisés. Si leur trajet existe encore, il reprend même si le joueur l'avait mis en pause avant l'admission. La conservation de la pause proposée en 3e.4b concerne l'attente avant admission. La reprise des trajets après combat reste à traiter séparément.
 - Pas de relève des exposés : une compagnie dont tous les exposés sont tués ne subit plus de perte de personnel par tir direct. À traiter avant 3e.5.
 - Signatures immobiles et sans dissimulation ; déploiement sans prise en compte du terrain ; orientation vers la zone du front adverse, pas vers les positions réelles.
 - `TacticalCommandSystem` contient une doctrine provisoire des rôles ; son sort est à trancher en 3e.6a. Aucune mission n'est enregistrée pour les engagements sans rôles.

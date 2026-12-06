@@ -8829,7 +8829,7 @@ Après le cycle de combat d’une bataille rattachée depuis une préparation, l
 | `BattleWithoutControlStillCompletesTick` (deux cas) | Exercer la préparation manuelle et l’orchestrateur enregistré seul. |
 | `ClosingBattleSkipsControlAndRemovesRegistration` | Vérifier que la perte de l’opposition active permet la clôture sans nouvelle passe et retire l’entrée horaire. |
 
-# COMMIT #
+# COMMIT 0fff8bdd1f8310a3e09a4030b095e3718ad51223 #
 ### Champ de bataille, étape 3e.4a — Préparer le placement des renforts
 
 Le constructeur prépare le lot de placements d’une division qui rejoint une bataille existante. Il réutilise le champ et les zones fixés au départ et vérifie que toutes les compagnies qui ont du personnel peuvent recevoir une position.
@@ -8853,3 +8853,30 @@ Le constructeur prépare le lot de placements d’une division qui rejoint une b
 | `LegacyOrEmptyReinforcementIsRefusedWithoutPlacements` (2 cas) | Refuser les ressources Legacy et l’absence de compagnie déployable. |
 | `ReinforcementRefusesEntireLotWhenRearCannotFit` | Préserver le refus en bloc même si quelques places restent libres. |
 | `ReinforcementRejectsMapFromOtherBattleEvenOnSameGrid` | Garder l’identité de chaque bataille sur une grille partagée. |
+
+
+# COMMIT #
+### Champ de bataille, étape 3e.4b — Admission et attente des renforts
+
+Un renfort qui arrive en province ou au contact sur liaison peut rejoindre une bataille tactique déjà construite. Le moteur prépare puis pose le lot dans l’heure d’arrivée. La division et ses compagnies physiques sont représentées pour l’heure tactique suivante.
+
+**Règle et modifications**
+
+- `EngagementSystem.cs` conserve le résultat construit dans l’entrée horaire. Il prépare le lot avec sa diplomatie, vérifie les compagnies et leurs placements, enregistre l’admission et la provenance puis pose les compagnies sur la carte déjà en service.
+- Un refus de placement, ou une bataille tactique rattachée sans résultat construit, met la division en attente hors des participants. Le registre conserve le contact par référence et le contexte d’arrivée. La relance vise cet engagement à partir de l’heure suivante et au plus une fois par heure.
+- `SimulationEngine.cs` bloque la capture et le départ en file pour le renfort de province qui attend. Il bloque aussi le départ en file d’une division admise pendant l’engagement préparé. Un ordre de retrait volontaire de province remplace la file après le départ effectif du premier segment.
+- Sur liaison, le renfort attend au point de contact. Pendant l’attente, la progression, la finalisation et les nouvelles rencontres sont suspendues pour cette division. L’admission ou la disparition du contact lève l’attente. Un trajet déjà achevé peut se finaliser sans débit supplémentaire.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `ReinforcementIsPlacedBeforeItsFirstTacticalHour` (province et liaison) | Vérifier le départ réel, la provenance, la pose complète, la prise en compte à H+1 et le segment suivant maintenu en file en province. |
+| `WaitingProvinceReinforcementRetriesNextHourWithArrivalRole` | Rendre un homme au renfort, vérifier qu’il attend jusqu’à l’heure suivante et qu’il est admis avec le contexte d’arrivée conservé. |
+| `WaitingProvinceReinforcementDoesNotCaptureRetroactivelyAtClosure` | Lever l’attente à la clôture en province sans rejouer la capture du tick d’arrivée. |
+| `WaitingReinforcementIsReleasedWhenHostilityEnds` | Lever l’attente devenue caduque alors que l’engagement continue entre les autres pays. |
+| `TransitWaitKeepsItsContactAndExcludesNewMeetings` | Vérifier le contact, le carburant, la pause, les ordres en liaison, l’exclusion des nouvelles rencontres et la relance auprès de l’engagement retenu. |
+| `CompletedTransitWaitFinalizesWithoutExtraFuelAtClosure` | Vérifier l’attente à 100 % et la finalisation après clôture sans nouveau débit. |
+| `ProvinceWaitWithdrawalCommitsOnlyOnAnEffectiveDeparture` (deux API) | Vérifier le maintien de la file et de l’attente après échec, puis le départ et les étapes restantes après un ordre valide. |
+| `TacticalAttachmentWithoutPlacementContextKeepsReinforcementWaiting` (deux modes) | Vérifier l’attente avec un rattachement manuel ou un orchestrateur enregistré seul. |
+| `PerceptionAcceptsDeploymentAddedByAdmission` (deux rôles) | Vérifier la perception de H+1 et, dans le témoin en première ligne, une localisation qui désigne exactement le nouveau déploiement. |
