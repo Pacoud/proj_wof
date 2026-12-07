@@ -25,7 +25,8 @@ public sealed class TacticalHourlyCombatOrchestratorTests
 
     private static Division MakeDivision(
         Country country,
-        Province province)
+        Province province,
+        bool withReserve = false)
     {
         var division = new Division(
             $"{country.Name} Division",
@@ -34,8 +35,8 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             ammunition: 100,
             country: country,
             composition: new DivisionComposition(
-                manpower: 100,
-                infantryEquipment: 100,
+                manpower: withReserve ? 200 : 100,
+                infantryEquipment: withReserve ? 200 : 100,
                 artillery: 0,
                 tanks: 0));
 
@@ -52,6 +53,18 @@ public sealed class TacticalHourlyCombatOrchestratorTests
                 ammunition: new AmmunitionTotals(
                     smallArms: 1000))));
 
+        if (withReserve)
+        {
+            // Le renfort doit appartenir physiquement au bataillon
+            // avant l'activation des ressources hiérarchiques.
+            battalion.AddCompany(new Company(
+                2, "Reserve", CompanyType.Infantry,
+                new CompanyComposition(
+                    manpower: 100,
+                    infantryEquipment: 100,
+                    ammunition: new AmmunitionTotals(smallArms: 1000))));
+        }
+
         division.AddBattalion(battalion);
         division.EnableHierarchicalResources();
 
@@ -61,7 +74,7 @@ public sealed class TacticalHourlyCombatOrchestratorTests
     private static Scenario CreateScenario(
         bool targetHasSignature = true,
         double visualRange = 500,
-        int frenchExposed = 10,
+        int? frenchExposed = 10,
         bool placeFrench = true,
         bool registerOrchestrator = true,
         double killedProbability = 1,
@@ -70,7 +83,8 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         bool enableBattalionAssessment = false,
         bool enableBattalionReactions = false,
         TacticalPhaseTimingRecorder? timingRecorder = null,
-        double cohesionRecoveryPerHour = 0)
+        double cohesionRecoveryPerHour = 0,
+        int roundsPerWeapon = 3)
     {
         var engine = new SimulationEngine(cohesionRecoveryPerHour);
 
@@ -135,13 +149,17 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             facingDegrees: 270,
             frontageMeters: 1);
 
-        battle.PersonnelExposure.Set(
-            frenchDeployment,
-            new TacticalPersonnelExposure(
-                exposed: frenchExposed,
-                sheltered: 100 - frenchExposed,
-                reserve: 0,
-                exposedDepthMeters: 20));
+        // Une valeur absente laisse la répartition implicite dans ce scénario.
+        if (frenchExposed is int exposed)
+        {
+            battle.PersonnelExposure.Set(
+                frenchDeployment,
+                new TacticalPersonnelExposure(
+                    exposed: exposed,
+                    sheltered: 100 - exposed,
+                    reserve: 0,
+                    exposedDepthMeters: 20));
+        }
 
         battle.PersonnelExposure.Set(
             germanDeployment,
@@ -185,7 +203,7 @@ public sealed class TacticalHourlyCombatOrchestratorTests
                 killedProbability,
                 woundedUnavailableProbability: 0),
                 maxWeaponsPerCompany: 10,
-                roundsPerWeapon: 3,
+                roundsPerWeapon: roundsPerWeapon,
                 baseSeed: 12345,
                 suppression: enableSuppression
                 ? new TacticalSuppressionProfile(
@@ -252,6 +270,246 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             germanDeployment,
             french,
             german);
+    }
+
+        // Cible commune et distinction entre répartition enregistrée et implicite.
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    [InlineData(3, 1)]
+    [InlineData(7, 1)]
+    [InlineData(99, 24)]
+    [InlineData(100, 25)]
+    public void TargetExposureUsesTheFloorQuarterWithABoundedMinimum(
+        int available,
+        int expected)
+    {
+        Assert.Equal(expected, TacticalPersonnelExposure.CalculateTargetExposed(available));
+    }
+
+    [Theory]
+    [InlineData(false, 0, 0)]
+    [InlineData(true, 25, 1)]
+    public void OnlyRecordedExposureIsCompletedBeforeFirstFireOrders(
+        bool recorded,
+        int expectedExposed,
+        int expectedOrders)
+    {
+        var scenario = CreateScenario(frenchExposed: null);
+        var exposures = scenario.Battle.PersonnelExposure;
+        var initial = new TacticalPersonnelExposure(0, 0, 100, 20);
+
+        // Les deux états ont les mêmes valeurs. Seule leur inscription diffère.
+        if (recorded)
+            exposures.Set(scenario.French, initial);
+
+        Assert.Equal(initial, exposures.Get(scenario.French));
+        Assert.Equal(recorded, exposures.HasExplicitExposure(scenario.French));
+        Assert.Null(scenario.Battle.DirectFire.LastCasualtyPhase);
+
+        scenario.Engine.Tick();
+
+        var result = scenario.Orchestrator.LastResult!.Value;
+        Assert.Equal(2, result.Hour);
+        Assert.Equal(expectedOrders, result.OrdersIssued);
+        Assert.Equal(expectedOrders, result.SalvosFired);
+        Assert.Equal(recorded, exposures.HasExplicitExposure(scenario.French));
+        Assert.Equal(new TacticalPersonnelExposure(
+            expectedExposed, 0, 100 - expectedExposed, 20),
+            exposures.Get(scenario.French));
+        Assert.Equal(100, scenario.French.Company.Composition!.Manpower.Current);
+    }
+
+    // Complément horaire à partir de la répartition courante.
+
+    [Theory]
+    [InlineData(8, 24, 19, 48)]
+    [InlineData(9, 25, 18, 48)]
+    public void ExposureAfterPartialOrTotalLossIsCompletedBeforeTheNextFire(
+        int roundsPerWeapon,
+        int firstKilled,
+        int nextExposed,
+        int nextReserve)
+    {
+        // H=2, graine de l'aide 12345 et 8 armes. Le tir atteint
+        // 24 exposés avec 64 coups et les 25 exposés avec 72 coups.
+        var scenario = CreateScenario(frenchExposed: 8, roundsPerWeapon: roundsPerWeapon);
+        var battle = scenario.Battle;
+        var target = scenario.German;
+        var exposure = battle.PersonnelExposure;
+        var manpower = target.Company.Composition!.Manpower;
+        const int initialExposed = 25;
+        const int initialReserve = 66;
+        exposure.Set(target, new TacticalPersonnelExposure(
+            initialExposed, 9, initialReserve, 1));
+
+        scenario.Engine.Tick();
+
+        Assert.Equal(2, scenario.Engine.Clock.CurrentHour);
+        Assert.Equal(8 * roundsPerWeapon, scenario.Orchestrator.LastResult!.Value.RoundsExpended);
+        var firstLoss = Assert.Single(battle.DirectFire.LastCasualtyPhase!.Companies,
+            value => ReferenceEquals(value.Target, target));
+        Assert.Equal(firstKilled, firstLoss.Casualties.KilledInAction);
+        Assert.Equal(firstKilled, firstLoss.Casualties.Total);
+        Assert.Equal(100 - firstKilled, manpower.Current);
+        Assert.Equal(new TacticalPersonnelExposure(
+            initialExposed - firstKilled, 9, initialReserve, 1), exposure.Get(target));
+
+        scenario.Engine.Tick();
+
+        Assert.Equal(3, scenario.Engine.Clock.CurrentHour);
+        // Le bilan des contacts photographie la cible avant les pertes de H+1.
+        var contact = Assert.Single(battle.DirectFire.LastPersonnelPhase!.Targets,
+            value => ReferenceEquals(value.Target, target));
+        Assert.Equal(nextExposed, contact.ExposedPersonnel);
+        var nextLoss = Assert.Single(battle.DirectFire.LastCasualtyPhase!.Companies,
+            value => ReferenceEquals(value.Target, target));
+        Assert.Equal(100 - firstKilled, nextLoss.AvailableBefore);
+        Assert.Equal(100 - firstKilled - nextLoss.Casualties.Total, manpower.Current);
+        Assert.Equal(new TacticalPersonnelExposure(
+            nextExposed - nextLoss.Casualties.Total, 9, nextReserve, 1), exposure.Get(target));
+    }
+
+    [Theory]
+    [InlineData(3, 95, 2, 5, 0)]
+    [InlineData(3, 97, 0, 3, 0)]
+    [InlineData(25, 9, 66, 25, 66)]
+    [InlineData(30, 8, 62, 30, 62)]
+    public void ExposureCompletionUsesOnlyReserveAndDoesNotLowerExposure(
+        int initialExposed,
+        int sheltered,
+        int initialReserve,
+        int expectedExposed,
+        int expectedReserve)
+    {
+        // Pas de cible détectable. La répartition finale isole le transfert.
+        var scenario = CreateScenario(targetHasSignature: false);
+        var exposures = scenario.Battle.PersonnelExposure;
+        exposures.Set(scenario.French, new TacticalPersonnelExposure(
+            initialExposed, sheltered, initialReserve, 17));
+
+        scenario.Engine.Tick();
+
+        Assert.Equal(new TacticalPersonnelExposure(
+            expectedExposed, sheltered, expectedReserve, 17),
+            exposures.Get(scenario.French));
+        Assert.Equal(100, scenario.French.Company.Composition!.Manpower.Current);
+    }
+
+    [Theory]
+    [InlineData(CompanyDeploymentRole.Support, false, false)]
+    [InlineData(CompanyDeploymentRole.Reserve, false, false)]
+    [InlineData(CompanyDeploymentRole.FrontLine, true, false)]
+    [InlineData(CompanyDeploymentRole.FrontLine, false, true)]
+    public void ExposureCompletionRequiresAnEligibleFrontLineCompany(
+        CompanyDeploymentRole role,
+        bool inTransit,
+        bool routed)
+    {
+        var scenario = CreateScenario(targetHasSignature: false);
+        var company = scenario.French;
+        var exposures = scenario.Battle.PersonnelExposure;
+        var initial = new TacticalPersonnelExposure(5, 10, 85, 17);
+        exposures.Set(company, initial);
+        // Chaque cas change une seule condition d'éligibilité.
+        company.ApplyMovementArrival(company.Sector, role);
+        company.SetInTransit(inTransit);
+        company.SetRouted(routed);
+
+        scenario.Engine.Tick();
+
+        Assert.Equal(initial, exposures.Get(company));
+        Assert.Equal(100, company.Company.Composition!.Manpower.Current);
+    }
+
+    [Fact]
+    public void ExposureComplementAppliesAfterMovementArrival()
+    {
+        var engine = new SimulationEngine();
+        var france = new Country(1, "France");
+        var germany = new Country(2, "Germany");
+        var province = new Province(1, "Battlefield");
+        var friendly = MakeDivision(france, province, withReserve: true);
+        var enemy = MakeDivision(germany, province);
+        engine.AddDivision(friendly);
+        engine.AddDivision(enemy);
+        engine.DeclareWar(france, germany);
+        engine.Tick();
+
+        var engagement = Assert.Single(engine.Engagements.ActiveEngagements);
+        var battlefield = new TacticalBattlefield();
+        var frontSector = new BattleSector(1, "Front", TerrainType.Plains);
+        var reserveSector = new BattleSector(2, "Reserve", TerrainType.Plains);
+        var enemySector = new BattleSector(3, "Enemy", TerrainType.Plains);
+        battlefield.AddSector(frontSector);
+        battlefield.AddSector(reserveSector);
+        battlefield.AddSector(enemySector);
+        battlefield.Connect(reserveSector, frontSector, distanceMeters: 1000);
+
+        var battle = new TacticalBattle(engagement, battlefield);
+        var battalion = friendly.Battalions[0];
+        var front = battle.DeployCompany(
+            battalion.Companies[0], frontSector, CompanyDeploymentRole.FrontLine);
+        var reserve = battle.DeployCompany(
+            battalion.Companies[1], reserveSector, CompanyDeploymentRole.Reserve);
+        var opposing = battle.DeployCompany(
+            enemy.Battalions[0].Companies[0], enemySector, CompanyDeploymentRole.FrontLine);
+
+        var geometry = new TacticalGeometryMap(battle);
+        geometry.DefineSector(frontSector, 0, 0, 100);
+        geometry.DefineSector(reserveSector, -1000, 0, 100);
+        geometry.DefineSector(enemySector, 2000, 0, 100);
+        geometry.PlaceCompany(front, new TacticalPoint(0, 0, 0), 90, 20);
+        geometry.PlaceCompany(reserve, new TacticalPoint(-1000, 0, 0), 90, 20);
+        geometry.PlaceCompany(opposing, new TacticalPoint(2000, 0, 0), 270, 20);
+
+        // Le front affaibli déclenche une vraie demande de renfort.
+        // La compagnie qui va partir conserve ses cent hommes.
+        front.Company.Composition!.Manpower.ApplyCasualties(new PersonnelCasualtyReport(
+            KilledInAction: 80, WoundedInAction: 0, MissingOrCaptured: 0));
+        battle.PersonnelExposure.Set(front, new TacticalPersonnelExposure(20, 0, 0, 20));
+        battle.PersonnelExposure.Set(reserve, new TacticalPersonnelExposure(0, 0, 100, 20));
+        battle.BattalionAssessments.SetPrioritySector(battalion, frontSector);
+
+        var defaults = TacticalHourlyCombatSettings.CreateDefault(baseSeed: 12345);
+        var settings = new TacticalHourlyCombatSettings(
+            defaults.Detection, defaults.Fire, defaults.Hit, defaults.Defense,
+            defaults.Effects, defaults.MaxWeaponsPerCompany, defaults.RoundsPerWeapon,
+            defaults.BaseSeed, defaults.Suppression, defaults.Cohesion,
+            defaults.BattalionAssessment, defaults.BattalionReactions,
+            reactionMovement: new TacticalReactionMovementProfile(
+                metersPerHour: 1000, frontLineExposureFraction: 0.10));
+        var orchestrator = new TacticalHourlyCombatOrchestrator(
+            battle, geometry, new TacticalPerceptionState(battle),
+            new TacticalSignatureFrame(battle), engine.Diplomacy, settings);
+        engine.Engagements.AttachTacticalBattle(battle);
+        engine.Engagements.RegisterTacticalOrchestrator(orchestrator);
+
+        engine.Tick();
+        engine.Tick();
+        var request = Assert.Single(orchestrator.LastBattalionReactionPhase!.Requests,
+            candidate => ReferenceEquals(candidate.Battalion, battalion));
+        Assert.Equal(TacticalBattalionReactionType.Reinforce, request.Type);
+        var decision = orchestrator.ReactionExecution!.Decide(
+            request, TacticalReactionDecision.Approve, company: reserve);
+        Assert.NotNull(decision.Movement);
+        Assert.True(reserve.IsInTransit);
+
+        engine.Tick();
+
+        var arrival = Assert.Single(orchestrator.LastMovementPhase!.Completed);
+        Assert.Same(reserve, arrival.Order.Company);
+        Assert.Equal(TacticalMovementOutcome.Arrived, arrival.Outcome);
+        Assert.False(reserve.IsInTransit);
+        Assert.Same(frontSector, reserve.Sector);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, reserve.Role);
+
+        // L'arrivée fixe d'abord dix exposés. Le même cycle
+        // complète la répartition à vingt-cinq depuis la réserve.
+        Assert.Equal(new TacticalPersonnelExposure(25, 0, 75, 20),
+            battle.PersonnelExposure.Get(reserve));
+        Assert.Equal(100, reserve.Company.Composition!.Manpower.Current);
     }
 
     [Fact]

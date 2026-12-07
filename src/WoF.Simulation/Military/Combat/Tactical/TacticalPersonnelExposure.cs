@@ -7,6 +7,15 @@ namespace WoF.Simulation.Military.Combat.Tactical;
 /// </summary>
 internal readonly record struct TacticalPersonnelExposure
 {
+
+    private const int InitialExposedDivisor = 4;
+    private const int MinimumInitialExposed = 1;
+
+    // Le deploiement initial et le cycle horaire utilisent la meme cible.
+    internal static int CalculateTargetExposed(int available) =>
+        Math.Min(available,
+            Math.Max(MinimumInitialExposed, available / InitialExposedDivisor));
+
     public int Exposed { get; }
     public int Sheltered { get; }
     public int Reserve { get; }
@@ -84,6 +93,11 @@ internal sealed class TacticalPersonnelExposureState
 
         _states[deployment] = exposure;
     }
+
+    // Get fournit aussi une repartition implicite. Seules les repartitions
+    // enregistrees peuvent etre completees pendant le cycle horaire.
+    internal bool HasExplicitExposure(CompanyDeployment deployment) =>
+        _states.ContainsKey(deployment);
 
     internal TacticalPersonnelExposure Get(
         CompanyDeployment deployment)

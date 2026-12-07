@@ -29,8 +29,6 @@ public static class EngagementBattleBuilder
 {
     // Réglages provisoires repris du benchmark de densité, pas de données historiques.
     // Le minimum d'un exposé à la construction étend la règle aux très petits effectifs.
-    private const int InitialExposedDivisor = 4;
-    private const int MinimumInitialExposed = 1;
     private const int InitialSheltered = 0;
 
     public static bool TryBuild(
@@ -128,7 +126,7 @@ public static class EngagementBattleBuilder
 
         // La préparation retient les effectifs positifs, réserves comprises.
         int current = placement.Company.Composition!.Manpower.Current;
-        int exposed = Math.Max(MinimumInitialExposed, current / InitialExposedDivisor);
+        int exposed = TacticalPersonnelExposure.CalculateTargetExposed(current);
         battle.PersonnelExposure.Set(deployment, new TacticalPersonnelExposure(
             exposed, InitialSheltered, current - exposed - InitialSheltered, placement.FrontageMeters));
     }

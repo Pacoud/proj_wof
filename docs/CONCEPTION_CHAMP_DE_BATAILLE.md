@@ -2,7 +2,7 @@
 
 **Statut.** Conception validée par le créateur le 22 novembre 2026, avec Claude, puis complétée du 23 au 25 novembre 2026 pendant les étapes 2c et 3. Elle complète la section « Décisions des 21–22 novembre 2026 » de `CONCEPTION_WOF.md`, qui reste la référence pour la vision d'ensemble. Version reconstituée le 25 novembre 2026 à partir du dépôt (commit `c2da69a`, branche `Combat_Refonte_Universel`), de `Journaux_Dev.md` et des guides d'itération. **Le code et les résultats d'exécution font foi** : en cas d'écart entre ce document et le code, signaler l'écart au lieu de choisir.
 
-**Où en est-on.** Les étapes 1, 2a, 2b et 2c sont faites. Dans l'étape 3, les itérations 3a à 3e.2c sont intégrées. Le correctif sur les bataillons et le calcul des placements de 3e.4a sont intégrés dans `0fff8bd`. Les blocs d'admission et d'attente de 3e.4b ont été vérifiés en copie et restent à saisir. Voir la section 8 et `ETAT_PROJET.md`.
+**Où en est-on.** Les étapes 1, 2a, 2b et 2c sont faites. Dans l'étape 3, les itérations 3a à 3e.2c sont intégrées. Le correctif sur les bataillons et le calcul des placements de 3e.4a sont intégrés dans `0fff8bd`. L'admission et l'attente des renforts de 3e.4b sont intégrées dans `87fdc85`. Voir la section 8 et `ETAT_PROJET.md`.
 
 **Pour l'agent qui implémente.** Une itération à la fois, sur demande explicite, selon `AGENTS.md` et `CLAUDE.md`. Revérifier chaque nom de classe et de méthode cité ici dans le code actuel avant de l'utiliser. Si une itération oblige à modifier une valeur attendue d'un test existant, s'arrêter et le signaler. Toute décision prise en conversation est reportée ici.
 
@@ -168,7 +168,7 @@ Tout ce qui suit est un calcul pur, ou la construction d'objets neufs. Rien n'es
 - **Préparation périmée.** La préparation mémorise les participants et l'effectif courant de chaque compagnie, y compris celles à zéro. `BuildPrepared` lève une exception si l'engagement a pris fin, si un participant a changé, ou si un effectif individuel diffère (même de 7 à 6, ou de 0 à 1). Elle se construit dans la même opération de simulation que sa préparation.
 - Chaque construction valide crée une bataille indépendante. L'engagement reste en mode Legacy.
 - Signatures : immobiles, sans dissimulation (limite, section 9).
-- **Exposition initiale** (provisoire) : le quart inférieur de l'effectif courant, avec un minimum d'un homme exposé pour toute compagnie déployée, réserves comprises ; aucun homme à l'abri, le reste en retrait ; profondeur égale au front préparé. Exemples : 100 hommes, 25 exposés ; 8, 2 ; 7, 1 ; 3, 1 ; 1, 1 (et 0 en retrait). Le minimum d'un exposé existe parce que, sans exposé, `TacticalPersonnelContactResolver` laisse la probabilité de contact à zéro.
+- **Exposition initiale** (provisoire). Le quart inférieur de l'effectif courant, avec un minimum d'un homme si l'effectif est positif. La règle couvre toute compagnie déployée, réserves comprises. Aucun homme à l'abri, le reste en retrait. La profondeur est égale au front préparé. La cible donne 25 exposés sur 100 hommes, 2 sur 8 et 1 sur 7, 3 ou 1. À zéro exposé, `TacticalPersonnelContactResolver` laisse la probabilité de contact de personnel à zéro. La compagnie ne peut pas non plus tirer, car l'orchestrateur plafonne le nombre d'armes engagées au nombre d'exposés.
 
 ## 7. Valeurs provisoires à connaître
 
@@ -210,7 +210,6 @@ La règle d'un engagement sans rôles (ancien 3e.3) a été traitée avant 3e, e
 
 | Itération | Contenu |
 | --- | --- |
-| 3e.4b (blocs vérifiés en copie) | Saisir et vérifier le raccordement des renforts en province et sur liaison, y compris les refus et le retrait volontaire en province. |
 | 3e.5a | Raccordement automatique à la détection. **Exige l'accord explicite du créateur** (`AGENTS.md`). Passer et tester la diplomatie du moteur. |
 | 3e.5b | Libération de la grille (`Release`) quand plus aucun engagement actif n'a cette province. |
 | À placer | Fin d'engagement et attribution de la province d'après la jauge, entre 3e.5b et 3e.6a. |
@@ -229,23 +228,24 @@ La méthode interne `TacticalSectorOccupationControl.ValidateCanApply(hour, layo
 
 **Placement des renforts (3e.4a, `0fff8bd`).** Les compagnies ayant du personnel sont préparées en réserve dans l'arrière figé de leur camp. Le plan parcourt les centres des cases par indice croissant, en écartant les points déjà enregistrés dans la carte. Il refuse le lot entier si l'arrière est absent ou qu'il manque des centres disponibles. Le front individuel reprend le réglage de 300 m et l'orientation vise le centre le plus proche du front adverse initial.
 
-En province, un pays déjà présent dans un seul camp le conserve. Un pays tiers hostile à un seul camp rejoint le camp opposé. Sur liaison, le côté de l'origine du trajet doit correspondre au camp donné par la diplomatie. Le calcul du plan conserve les zones, les positions et les participants de la bataille. L'admission et l'installation des compagnies sont prévues en 3e.4b, dans l'opération qui détecte l'arrivée du renfort.
+En province, un pays déjà présent dans un seul camp le conserve. Un pays tiers hostile à un seul camp rejoint le camp opposé. Sur liaison, le côté de l'origine du trajet doit correspondre au camp donné par la diplomatie. Le calcul du plan conserve les zones, les positions et les participants de la bataille. Depuis 3e.4b, le moteur utilise ce plan lors de l'admission du renfort.
 
-**Admission et attente des renforts (3e.4b, règles validées).** Une bataille tactique rattachée depuis une préparation conserve le résultat construit dans le registre horaire. À l'heure de l'arrivée, l'`EngagementSystem` valide le lot avant d'admettre la division, de fixer sa provenance et de poser ses compagnies. Elles entrent dans le cycle tactique de l'heure suivante. Un lot refusé et un renfort arrivé dans une bataille tactique sans résultat construit conduisent tous deux à l'attente, hors des participants.
+**Admission et attente des renforts (3e.4b, `87fdc85`).** Une bataille tactique rattachée depuis une préparation conserve le résultat construit dans le registre horaire. À l'heure de l'arrivée, l'`EngagementSystem` valide le lot avant d'admettre la division, de fixer sa provenance et de poser ses compagnies. Elles entrent dans le cycle tactique de l'heure suivante. Un lot refusé et un renfort arrivé dans une bataille tactique sans résultat construit conduisent tous deux à l'attente, hors des participants.
 
 L'attente est liée à la division et à l'engagement par référence. En province, le moteur empêche la capture et le départ du segment suivant. Un ordre explicite de sortie lève l'attente si le premier segment démarre. Si le départ échoue, l'ordre renvoie faux et la file précédente est conservée. Le segment en file d'une division admise reste en attente pendant l'engagement tactique préparé.
 
 Sur liaison, le renfort attend au point de contact. Pendant cette attente, le moteur suspend l'avance et la finalisation du trajet et conserve la pause manuelle. L'engagement enregistré reçoit directement la relance, au plus une fois par heure, à partir de l'heure suivante. La relance en province conserve le contexte d'arrivée initial. L'admission ou la disparition du contact lève l'attente. Un trajet déjà achevé peut alors se finaliser sans débit supplémentaire. En province, la libération ne rejoue pas l'ancienne capture d'arrivée.
 
+**Complément horaire d'exposition (décision validée, intégration à confirmer).** À chaque cycle, après les mouvements et la préparation des contacts mobiles et avant les ordres de tir, le moteur complète les compagnies en première ligne, hors transit et sans déroute, qui ont déjà une répartition enregistrée. La cible reprend le calcul de l'exposition initiale. En dessous de la cible, le moteur transfère les hommes manquants de la réserve interne, dans la limite de cette réserve. L'effectif physique, les hommes à l'abri et la profondeur restent identiques. Une compagnie à la cible ou au-dessus conserve sa répartition. Une répartition implicite reste à zéro exposé. Le calcul se fonde sur la répartition courante à l'heure du tir.
+
 **Questions à trancher avant 3e.5** (réponses dues, pas encore données) :
 1. **Refus et retrait de Legacy.** Un refus renvoie l'engagement au combat Legacy. Pour chaque raison (`LegacyResources`, `NoCompanies`, `NoEntryBorder`, `BattlefieldTooShallow`, `ParticipantWithoutSide`) : peut-elle se produire dans un scénario hiérarchique ? Si oui, que devient l'engagement une fois Legacy retiré ?
 2. **Fin d'engagement.** Comment un engagement en mode tactique se termine-t-il (ordre explicite de retraite, ou décision du QG divisionnaire quand tous ses bataillons ont décroché, voir `CONCEPTION_WOF.md`) ? Qui attribue la province d'après la jauge ? Où placer ces itérations ? Elles sont nécessaires au retrait de Legacy.
 3. **Plusieurs engagements dans une même province.** Il y a un seul engagement de province à la fois, mais autant de rencontres sur liaison que l'on veut peuvent se jouer dans la même grille, avec des champs de bataille séparés sur les mêmes cases : leurs compagnies ne se verraient pas. Cela contredit « une bataille = une province ». Options : fusion en une seule bataille, interdiction, autre.
-4. **Relève des exposés** (voir section 9).
 
 ## 9. Limites connues
 
-- **Pas de relève des exposés.** Une compagnie de toute taille dont tous les exposés ont été tués ne peut plus subir de perte de personnel par tir direct tant qu'aucun survivant ne redevient exposé : la réconciliation retranche les pertes aux exposés et laisse les hommes en retrait. Un contact mobile confirmé peut augmenter l'exposition, et l'arrivée d'un mouvement de réaction la recalcule selon le rôle. La relève est une décision de conception, à traiter avant 3e.5.
+- **Exposition après les pertes.** Au commit `87fdc85`, la réconciliation retranche les pertes aux exposés et laisse les hommes en retrait. Le complément horaire approuvé en section 8 traite cette limite. L'arrivée d'un mouvement et la préparation d'un contact mobile utilisent une fraction configurable arrondie au supérieur. La cible de complément utilise le quart inférieur fixe de l'effectif courant.
 - **Signatures immobiles et sans dissimulation** pour toutes les compagnies, comme dans le benchmark. La dissimulation selon le terrain et le mouvement des compagnies sont à reprendre avant 3e.5.
 - Le déploiement (3c à 3d.3) **ne tient pas compte du terrain**.
 - L'orientation vise la zone du front adverse de 3c, pas les positions réelles de l'ennemi.

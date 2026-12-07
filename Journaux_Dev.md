@@ -8855,7 +8855,7 @@ Le constructeur prépare le lot de placements d’une division qui rejoint une b
 | `ReinforcementRejectsMapFromOtherBattleEvenOnSameGrid` | Garder l’identité de chaque bataille sur une grille partagée. |
 
 
-# COMMIT #
+# COMMIT 87fdc85f7742d442341429296b432d2d92474717 #
 ### Champ de bataille, étape 3e.4b — Admission et attente des renforts
 
 Un renfort qui arrive en province ou au contact sur liaison peut rejoindre une bataille tactique déjà construite. Le moteur prépare puis pose le lot dans l’heure d’arrivée. La division et ses compagnies physiques sont représentées pour l’heure tactique suivante.
@@ -8880,3 +8880,25 @@ Un renfort qui arrive en province ou au contact sur liaison peut rejoindre une b
 | `ProvinceWaitWithdrawalCommitsOnlyOnAnEffectiveDeparture` (deux API) | Vérifier le maintien de la file et de l’attente après échec, puis le départ et les étapes restantes après un ordre valide. |
 | `TacticalAttachmentWithoutPlacementContextKeepsReinforcementWaiting` (deux modes) | Vérifier l’attente avec un rattachement manuel ou un orchestrateur enregistré seul. |
 | `PerceptionAcceptsDeploymentAddedByAdmission` (deux rôles) | Vérifier la perception de H+1 et, dans le témoin en première ligne, une localisation qui désigne exactement le nouveau déploiement. |
+
+# COMMIT #
+### Champ de bataille — Complément horaire d’exposition
+
+Les compagnies qui tiennent la première ligne peuvent remplacer des exposés avant le tir suivant en puisant dans leur réserve interne. En un seul lot de huit fichiers, documents et journal compris, par exception à la limite habituelle de six.
+
+**Règle et modifications**
+
+- `TacticalPersonnelExposure.cs` porte la cible commune au déploiement initial et au complément. Elle vaut le quart inférieur de l’effectif courant, avec un minimum d’un pour une compagnie non vide. `EngagementBattleBuilder.cs` appelle ce calcul lors du placement.
+- `TacticalHourlyCombatOrchestrator.cs` applique le complément chaque heure après les mouvements et la préparation des contacts mobiles, avant les ordres de tir. Seules les compagnies en première ligne, hors transit, sans déroute et dont la répartition est enregistrée y sont éligibles.
+- Au-dessous de la cible, le moteur transfère les hommes manquants de la réserve interne dans la limite de celle-ci. Une compagnie à la cible ou au-dessus conserve sa répartition. Le transfert préserve les hommes à l’abri, la profondeur et l’effectif physique de la compagnie.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `TargetExposureUsesTheFloorQuarterWithABoundedMinimum` (6 cas) | Vérifier le quart inférieur, le minimum et le plafonnement pour une compagnie vide. |
+| `OnlyRecordedExposureIsCompletedBeforeFirstFireOrders` (2 cas) | Distinguer une répartition implicite d’un enregistrement de mêmes valeurs et vérifier le tir dès le premier cycle. |
+| `ExposureAfterPartialOrTotalLossIsCompletedBeforeTheNextFire` (2 cas) | Après 24 ou 25 tués, vérifier les effectifs réels et l’exposition prise en compte par le tir suivant. |
+| `ExposureCompletionUsesOnlyReserveAndDoesNotLowerExposure` (4 cas) | Vérifier la réserve insuffisante ou vide, les cas à la cible et au-dessus, ainsi que l’abri, la profondeur et l’effectif physique. |
+| `ExposureCompletionRequiresAnEligibleFrontLineCompany` (4 cas) | Écarter séparément le soutien, la réserve, le transit et la déroute. |
+| `ExposureComplementAppliesAfterMovementArrival` | Vérifier qu’une arrivée réelle réglée à dix exposés débouche sur vingt-cinq exposés dans le même cycle. |

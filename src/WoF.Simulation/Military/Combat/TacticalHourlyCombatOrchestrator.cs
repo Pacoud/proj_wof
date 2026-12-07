@@ -500,6 +500,10 @@ internal sealed class TacticalHourlyCombatOrchestrator
                 mobileStart);
         }
 
+        // Les mouvements et contacts mobiles ont deja reparti leurs participants.
+        // Completer la premiere ligne avant la construction des ordres de tir.
+        ReplenishFrontLineExposure();
+
         // 1. Detection et renseignement.
         var detectionMark = timer?.Start();
 
@@ -840,6 +844,34 @@ internal sealed class TacticalHourlyCombatOrchestrator
         return new TacticalMobileCombatSummary(
             hour, _battle.MobileEngagements.GetContacts(hour).Count,
             mobileOrders, mobileSalvos);
+    }
+
+    private void ReplenishFrontLineExposure()
+    {
+        foreach (var deployment in _battle.Deployments)
+        {
+            if (deployment.Role != CompanyDeploymentRole.FrontLine
+                || deployment.IsInTransit
+                || deployment.IsRouted
+                || !_battle.PersonnelExposure.HasExplicitExposure(deployment))
+            {
+                continue;
+            }
+
+            var exposure = _battle.PersonnelExposure.Get(deployment);
+            int target = TacticalPersonnelExposure.CalculateTargetExposed(exposure.Total);
+            int transfer = Math.Min(exposure.Reserve, target - exposure.Exposed);
+            if (transfer <= 0)
+                continue;
+
+            // Repartir les survivants au sein de leur propre compagnie.
+            // La profondeur et les hommes a l'abri restent les memes.
+            _battle.PersonnelExposure.Set(deployment, new TacticalPersonnelExposure(
+                exposed: exposure.Exposed + transfer,
+                sheltered: exposure.Sheltered,
+                reserve: exposure.Reserve - transfer,
+                exposedDepthMeters: exposure.ExposedDepthMeters));
+        }
     }
 
     private TacticalSignatureFrame PrepareMobileCombatParticipants(
