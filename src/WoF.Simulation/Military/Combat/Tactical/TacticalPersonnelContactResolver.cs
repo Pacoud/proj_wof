@@ -1,10 +1,17 @@
-
 namespace WoF.Simulation.Military.Combat.Tactical;
+
+internal readonly record struct TacticalPersonnelGroupContact(
+    int Personnel,
+    double ProbabilityPerRound,
+    long ContactEvents);
+
+internal readonly record struct TacticalPersonnelGroupSummary(
+    int Personnel,
+    long ContactEvents);
 
 /// <summary>
 /// Contacts de projectiles avec des silhouettes humaines.
 /// Plusieurs contacts peuvent concerner la meme personne.
-/// </summary>
 internal readonly record struct TacticalPersonnelContactEvent(
     long Hour,
     CompanyDeployment Shooter,
@@ -13,18 +20,27 @@ internal readonly record struct TacticalPersonnelContactEvent(
     long RoundsExpended,
     int ExposedPersonnel,
     double ProbabilityPerRound,
-    long ContactEvents);
+    long ContactEvents)
+{
+    // Les champs historiques de ce bilan décrivent la ligne de feu.
+    public TacticalPersonnelGroupContact Sheltered { get; init; }
+    public TacticalPersonnelGroupContact Reserve { get; init; }
+}
 
 /// <summary>
 /// Bilan agrege pour UNE compagnie cible.
 /// ExpectedDistinctPersonnel est statistique :
-/// ce n'est pas un nombre confirme de victimes.
 /// </summary>
 internal readonly record struct TacticalPersonnelTargetSummary(
     CompanyDeployment Target,
     int ExposedPersonnel,
     long ContactEvents,
-    double ExpectedDistinctPersonnel);
+    double ExpectedDistinctPersonnel)
+{
+    // Les contacts sont agrégés par compagnie et par groupe.
+    public TacticalPersonnelGroupSummary Sheltered { get; init; }
+    public TacticalPersonnelGroupSummary Reserve { get; init; }
+}
 
 internal sealed record TacticalPersonnelContactPhaseResult(
     long Hour,
@@ -78,103 +94,85 @@ internal static class TacticalPersonnelContactResolver
         }
 
         double probability = 0;
+        double shelterProbability = 0;
+        double reserveProbability = 0;
 
-        if (exposed > 0)
+        if (population.Total > 0)
         {
             double range = shot.ShooterPoint
                 .SpatialDistanceTo(shot.ReportedTargetPoint);
-
             double distanceDispersion =
-                hitProfile.DispersionAt100Meters
-                * (range / 100.0);
-
-            // Seule la dispersion physique est utilisee.
-            // L'erreur de renseignement s'exprime deja
-            // par l'ecart entre le point vise et la cible.
+                hitProfile.DispersionAt100Meters * (range / 100.0);
             double sigma = double.Hypot(
-                hitProfile.MinimumDispersionMeters,
-                distanceDispersion);
-
+                hitProfile.MinimumDispersionMeters, distanceDispersion);
             if (!double.IsFinite(sigma) || sigma <= 0)
-            {
-                throw new InvalidOperationException(
-                    "Invalid firing dispersion.");
-            }
+                throw new InvalidOperationException("Invalid firing dispersion.");
 
-            double angle =
-                shot.TargetFacingDegrees * Math.PI / 180.0;
-
-            // Vecteur lateral de la compagnie.
+            double angle = shot.TargetFacingDegrees * Math.PI / 180.0;
             double lx = Math.Cos(angle);
             double ly = -Math.Sin(angle);
-
-            // Vecteur vers l'avant.
             double fx = Math.Sin(angle);
             double fy = Math.Cos(angle);
-
-            // Point vise relatif au centre reel.
-            double dx = shot.ReportedTargetPoint.XMeters
-                - shot.RealTargetPoint.XMeters;
-
-            double dy = shot.ReportedTargetPoint.YMeters
-                - shot.RealTargetPoint.YMeters;
-
+            double dx = shot.ReportedTargetPoint.XMeters - shot.RealTargetPoint.XMeters;
+            double dy = shot.ReportedTargetPoint.YMeters - shot.RealTargetPoint.YMeters;
             double lateralOffset = dx * lx + dy * ly;
             double forwardOffset = dx * fx + dy * fy;
 
-            double halfWidth = shot.TargetFrontageMeters / 2.0;
-            double halfDepth =
-                population.ExposedDepthMeters / 2.0;
-
-            // Probabilite que le projectile tombe
-            // dans le rectangle de la compagnie.
+            double frontage = shot.TargetFrontageMeters;
+            double halfWidth = frontage / 2.0;
+            double halfDepth = population.ExposedDepthMeters / 2.0;
             double lateralProbability = NormalInterval(
                 -halfWidth, halfWidth, lateralOffset, sigma);
-
-            double depthProbability = NormalInterval(
+            double frontProbability = lateralProbability * NormalInterval(
                 -halfDepth, halfDepth, forwardOffset, sigma);
-
-            double zoneProbability =
-                lateralProbability * depthProbability;
-
-            // Approximation d'occupation spatiale :
-            // silhouettes reparties uniformement,
-            // avec possible chevauchement.
-            double area =
-                shot.TargetFrontageMeters
-                * population.ExposedDepthMeters;
-
-            double silhouetteArea =
-                Math.PI
+            double silhouetteArea = Math.PI
                 * hitProfile.EffectiveTargetRadiusMeters
                 * hitProfile.EffectiveTargetRadiusMeters;
+            double frontArea = frontage * population.ExposedDepthMeters;
+            double frontDensity = exposed * silhouetteArea / frontArea;
+            double frontOccupancy = -double.ExpM1(-frontDensity);
+            double exposureFactor = defenseProfile.GetExposureFactor(shot.TargetDefense.Stance);
+            double interception = defenseProfile.GetInterceptionFraction(shot.TargetDefense.Cover);
+            probability = Math.Clamp(frontProbability * frontOccupancy
+                * exposureFactor * (1.0 - interception), 0.0, 1.0);
 
-            double density =
-                exposed * silhouetteArea / area;
+            // L'abri occupe la part du rectangle qui n'a pas produit
+            // de contact en ligne. L'interception s'applique aux contacts
+            // possibles de ce seul groupe.
+            double shelterDensity = population.Sheltered * silhouetteArea / frontArea;
+            double shelterOccupancy = -double.ExpM1(-shelterDensity);
+            double missedFront = Math.Max(0.0, frontProbability - probability);
+            shelterProbability = missedFront * shelterOccupancy
+                * (1.0 - defenseProfile.ShelterInterceptionFraction);
 
-            double humanOccupancy = -double.ExpM1(-density);
-
-            double exposureFactor =
-                defenseProfile.GetExposureFactor(
-                    shot.TargetDefense.Stance);
-
-            double interception =
-                defenseProfile.GetInterceptionFraction(
-                    shot.TargetDefense.Cover);
-
-            probability = Math.Clamp(
-                zoneProbability
-                * humanOccupancy
-                * exposureFactor
-                * (1.0 - interception),
-                0.0,
-                1.0);
+            // La profondeur n'est accessible qu'aux coups qui sont restes
+            // dans le front et ont manque la ligne comme l'abri.
+            double reserveDepth = defenseProfile.ReserveDepthMeters;
+            double reserveOccupancy = -double.ExpM1(
+                -population.Reserve * silhouetteArea / (frontage * reserveDepth));
+            double lateralMiss = lateralProbability
+                * Math.Max(0.0, 1.0 - probability - shelterProbability);
+            reserveProbability = lateralMiss * reserveOccupancy
+                * (1.0 - defenseProfile.ReserveDefiladeFraction);
         }
 
+        // Conserver le tirage historique de la ligne. Les deux probabilités
+        // marginales protégées deviennent conditionnelles sur les coups restants.
         long contacts = TacticalImpactResolver.SampleBinomial(
-            fire.RoundsExpended,
-            probability,
-            seed);
+            fire.RoundsExpended, probability, seed);
+        long remaining = fire.RoundsExpended - contacts;
+        double shelterConditional = probability < 1.0
+            ? Math.Clamp(shelterProbability / (1.0 - probability), 0.0, 1.0)
+            : 0.0;
+        long shelterContacts = TacticalImpactResolver.SampleBinomial(
+            remaining, shelterConditional, seed ^ 0xA0761D6478BD642FUL);
+        remaining -= shelterContacts;
+        double leftoverProbability = 1.0 - probability - shelterProbability;
+        double reserveConditional = leftoverProbability > 0.0
+            ? Math.Clamp(reserveProbability / leftoverProbability, 0.0, 1.0)
+            : 0.0;
+        long reserveContacts = TacticalImpactResolver.SampleBinomial(
+            remaining, reserveConditional, seed ^ 0xE7037ED1A0B428DBUL);
 
         return new TacticalPersonnelContactEvent(
             Hour: fire.Hour,
@@ -184,12 +182,15 @@ internal static class TacticalPersonnelContactResolver
             RoundsExpended: fire.RoundsExpended,
             ExposedPersonnel: exposed,
             ProbabilityPerRound: probability,
-            ContactEvents: contacts);
+            ContactEvents: contacts)
+        {
+            Sheltered = new(population.Sheltered, shelterProbability, shelterContacts),
+            Reserve = new(population.Reserve, reserveProbability, reserveContacts)
+        };
     }
 
     /// <summary>
     /// Esperance du nombre de personnes distinctes
-    /// atteintes parmi N personnes uniformement
     /// selectionnees par K contacts.
     ///
     /// On regroupe d'abord toutes les salves d'une

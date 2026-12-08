@@ -473,6 +473,27 @@ public sealed class TacticalPersonnelEffectTests
     }
 
     [Fact]
+    public void EffectsForAllGroupsAreReproducibleWithTheSameSeed()
+    {
+        var s = CreateScenario();
+        var contacts = new TacticalPersonnelTargetSummary(
+            s.Target, 40, 60, ExpectedDistinctPersonnel: 0)
+        {
+            Sheltered = new TacticalPersonnelGroupSummary(35, 60),
+            Reserve = new TacticalPersonnelGroupSummary(25, 60)
+        };
+        var profile = new TacticalPersonnelEffectProfile(0.4, 0.4);
+
+        var first = TacticalPersonnelEffectResolver.Resolve(contacts, profile, seed: 42);
+        var second = TacticalPersonnelEffectResolver.Resolve(contacts, profile, seed: 42);
+
+        Assert.Equal(first, second);
+        Assert.True(first.Killed + first.WoundedUnavailable > 0);
+        Assert.True(first.Sheltered.TotalOperationalCasualties > 0);
+        Assert.True(first.Reserve.TotalOperationalCasualties > 0);
+    }
+
+    [Fact]
     public void LaterDefensiveChanges_DoNotRewriteEffects()
     {
         var unchanged = CreateScenario();
@@ -661,7 +682,12 @@ public sealed class TacticalPersonnelEffectTests
 
         var expected = Assert.Single(effects.Targets);
 
-        Assert.True(expected.TotalOperationalCasualties > 0);
+        // Le tirage en ligne conserve ses blessés pour cette graine.
+        Assert.Equal(13, expected.Killed);
+        Assert.Equal(20, expected.WoundedUnavailable);
+        int killed = expected.Killed + expected.Sheltered.Killed;
+        int wounded = expected.WoundedUnavailable + expected.Sheltered.WoundedUnavailable;
+        Assert.Equal(0, expected.Reserve.TotalOperationalCasualties);
 
         var applied =
             s.Battle.DirectFire.ApplyPersonnelEffectsLastPhase();
@@ -673,21 +699,21 @@ public sealed class TacticalPersonnelEffectTests
         Assert.Same(s.Target, report.Target);
         Assert.Equal(100, report.AvailableBefore);
 
-        Assert.Equal(expected.Killed,
+        Assert.Equal(killed,
             report.Casualties.KilledInAction);
 
-        Assert.Equal(expected.WoundedUnavailable,
+        Assert.Equal(wounded,
             report.Casualties.WoundedInAction);
 
         Assert.Equal(
-            100 - expected.TotalOperationalCasualties,
+            100 - killed - wounded,
             report.AvailableAfter);
 
         Assert.Equal(report.AvailableAfter, personnel.Current);
 
-        Assert.Equal(expected.Killed, personnel.KilledInAction);
+        Assert.Equal(killed, personnel.KilledInAction);
         Assert.Equal(
-            expected.WoundedUnavailable,
+            wounded,
             personnel.WoundedUnavailable);
 
         // Remontee sans aucune seconde repartition.
@@ -700,9 +726,9 @@ public sealed class TacticalPersonnelEffectTests
         Assert.Equal(personnel.Current, battalion.Available);
         Assert.Equal(personnel.Current, division.Available);
 
-        Assert.Equal(expected.Killed, division.KilledInAction);
+        Assert.Equal(killed, division.KilledInAction);
         Assert.Equal(
-            expected.WoundedUnavailable,
+            wounded,
             division.WoundedUnavailable);
 
         // Les deux compagnies francaises n'ont subi
@@ -716,6 +742,50 @@ public sealed class TacticalPersonnelEffectTests
             1940,
             s.French.GetCurrentResourceTotals()
                 .Ammunition.SmallArms);
+    }
+
+    [Fact]
+    public void GroupCasualties_AreAddedAndDebitedOnceFromTheirOwnGroups()
+    {
+        var s = CreateScenario();
+        var exposure = s.Battle.PersonnelExposure;
+        var initial = new TacticalPersonnelExposure(40, 35, 25, 30);
+        exposure.Set(s.Target, initial);
+
+        // Le bilan fixe des pertes dans les trois groupes et deux catégories.
+        var effect = new TacticalPersonnelEffectResult(
+            Target: s.Target,
+            ExposedPersonnel: 40,
+            ContactEvents: 2,
+            DistinctStruck: 2,
+            Killed: 1,
+            WoundedUnavailable: 1,
+            NoLastingIncapacity: 0)
+        {
+            Sheltered = new TacticalPersonnelGroupEffect(35, 3, 3, 2, 1, 0),
+            Reserve = new TacticalPersonnelGroupEffect(25, 4, 4, 1, 3, 0)
+        };
+
+        var applied = TacticalPersonnelCasualtyApplier.Apply(
+            s.Battle,
+            new TacticalPersonnelEffectsPhaseResult(1, 42, [effect]),
+            new Dictionary<CompanyDeployment, TacticalPersonnelExposure>(
+                ReferenceEqualityComparer.Instance) { [s.Target] = initial });
+        exposure.ReconcileAppliedCasualties(applied);
+
+        var report = Assert.Single(applied.Companies);
+        var manpower = s.Target.Company.Composition!.Manpower;
+        var remaining = exposure.Get(s.Target);
+        Assert.Equal(new PersonnelCasualtyReport(4, 5, 0), report.Casualties);
+        Assert.Equal(3, report.ShelteredLosses);
+        Assert.Equal(4, report.ReserveLosses);
+        Assert.Equal(100, report.AvailableBefore);
+        Assert.Equal(91, report.AvailableAfter);
+        Assert.Equal(91, manpower.Current);
+        Assert.Equal(4, manpower.KilledInAction);
+        Assert.Equal(5, manpower.WoundedUnavailable);
+        Assert.Equal(new TacticalPersonnelExposure(38, 32, 21, 30), remaining);
+        Assert.Equal(manpower.Current, remaining.Total);
     }
 
     [Fact]
@@ -748,15 +818,12 @@ public sealed class TacticalPersonnelEffectTests
     [Fact]
     public void ZeroCasualties_StillCompleteAnApplication()
     {
-        var s = CreateScenario(exposed: 0);
+        var s = CreateScenario();
 
-        Fire(s);
-        Contacts(s);
-        Effects(s);
+        PrepareStrongEffects(s, killedProbability: 0, woundedProbability: 0);
 
         var applied =
             s.Battle.DirectFire.ApplyPersonnelEffectsLastPhase();
-
         var report = Assert.Single(applied.Companies);
 
         Assert.Equal(0, report.Casualties.Total);
@@ -830,9 +897,58 @@ public sealed class TacticalPersonnelEffectTests
     }
 
     [Fact]
-    public void InvalidSecondCompany_PreventsPartialApplication()
+    public void RedistributedPersonnel_RejectsStaleCasualties()
+    {
+        var s = CreateScenario(exposed: 80);
+        PrepareStrongEffects(s, killedProbability: 1, woundedProbability: 0);
+        var changed = new TacticalPersonnelExposure(81, 19, 0, 30);
+        s.Battle.PersonnelExposure.Set(s.Target, changed);
+        var manpower = s.Target.Company.Composition!.Manpower;
+
+        // Le stock physique est inchangé, mais les groupes photographiés au tir
+        // ne correspondent plus à la répartition des hommes.
+        Assert.Throws<InvalidOperationException>(() =>
+            s.Battle.DirectFire.ApplyPersonnelEffectsLastPhase());
+        Assert.Equal(100, manpower.Current);
+        Assert.Equal(0, manpower.KilledInAction);
+        Assert.Equal(changed, s.Battle.PersonnelExposure.Get(s.Target));
+        Assert.Null(s.Battle.DirectFire.LastCasualtyPhase);
+    }
+
+    [Theory]
+    [InlineData(40, 36, 25)]
+    [InlineData(39, 37, 25)]
+    [InlineData(39, 36, 26)]
+    public void MismatchedEffectPopulations_RejectCasualties(int exposed, int sheltered, int reserve)
+    {
+        var s = CreateScenario();
+        var initial = new TacticalPersonnelExposure(39, 36, 25, 30);
+        s.Battle.PersonnelExposure.Set(s.Target, initial);
+        var effect = new TacticalPersonnelEffectResult(
+            s.Target, exposed, 1, 1, 1, 0, 0)
+        {
+            Sheltered = new TacticalPersonnelGroupEffect(sheltered, 0, 0, 0, 0, 0),
+            Reserve = new TacticalPersonnelGroupEffect(reserve, 0, 0, 0, 0, 0)
+        };
+
+        // Chaque bilan est cohérent seul. Un seul effectif diffère du cliché du tir.
+        Assert.Throws<InvalidOperationException>(() =>
+            TacticalPersonnelCasualtyApplier.Apply(
+                s.Battle,
+                new TacticalPersonnelEffectsPhaseResult(1, 42, [effect]),
+                new Dictionary<CompanyDeployment, TacticalPersonnelExposure>(
+                    ReferenceEqualityComparer.Instance) { [s.Target] = initial }));
+        Assert.Equal(100, s.Target.Company.Composition!.Manpower.Current);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InvalidSecondCompany_PreventsPartialApplication(bool invalidSheltered)
     {
         var s = CreateScenario(exposed: 100);
+        var shooterExposure = new TacticalPersonnelExposure(90, 10, 0, 30);
+        s.Battle.PersonnelExposure.Set(s.Shooter, shooterExposure);
 
         // Test direct du validateur de lots.
         // Premiere compagnie : bilan valide.
@@ -845,16 +961,20 @@ public sealed class TacticalPersonnelEffectTests
             WoundedUnavailable: 3,
             NoLastingIncapacity: 0);
 
-        // Deuxieme compagnie : les categories
-        // totalisent 6 pour 5 personnes distinctes.
+        // Dans le groupe invalide, les catégories totalisent six effets
+        // pour cinq personnes distinctes. Le reste du lot est valide.
         var invalid = new TacticalPersonnelEffectResult(
             Target: s.Shooter,
-            ExposedPersonnel: 100,
+            ExposedPersonnel: 90,
             ContactEvents: 10,
             DistinctStruck: 5,
-            Killed: 5,
-            WoundedUnavailable: 1,
-            NoLastingIncapacity: 0);
+            Killed: invalidSheltered ? 2 : 5,
+            WoundedUnavailable: invalidSheltered ? 3 : 1,
+            NoLastingIncapacity: 0)
+        {
+            Sheltered = new TacticalPersonnelGroupEffect(
+                10, 10, 5, 2, invalidSheltered ? 4 : 3, 0)
+        };
 
         var effects = new TacticalPersonnelEffectsPhaseResult(
             Hour: 1,
@@ -863,11 +983,11 @@ public sealed class TacticalPersonnelEffectTests
                 new[] { valid, invalid }));
 
         var availableAtFire =
-            new Dictionary<CompanyDeployment, int>(
+            new Dictionary<CompanyDeployment, TacticalPersonnelExposure>(
                 ReferenceEqualityComparer.Instance)
             {
-                [s.Target] = 100,
-                [s.Shooter] = 100
+                [s.Target] = s.Battle.PersonnelExposure.Get(s.Target),
+                [s.Shooter] = shooterExposure
             };
 
         Assert.Throws<InvalidOperationException>(() =>
@@ -886,6 +1006,7 @@ public sealed class TacticalPersonnelEffectTests
             100,
             s.Shooter.Company.Composition!.Manpower.Current);
     }
+
     [Fact]
     public void DuplicateCompanyReport_IsRejected()
     {
@@ -907,10 +1028,10 @@ public sealed class TacticalPersonnelEffectTests
                 new[] { effect, effect }));
 
         var availableAtFire =
-            new Dictionary<CompanyDeployment, int>(
+            new Dictionary<CompanyDeployment, TacticalPersonnelExposure>(
                 ReferenceEqualityComparer.Instance)
             {
-                [s.Target] = 100
+                [s.Target] = s.Battle.PersonnelExposure.Get(s.Target)
             };
 
         Assert.Throws<InvalidOperationException>(() =>

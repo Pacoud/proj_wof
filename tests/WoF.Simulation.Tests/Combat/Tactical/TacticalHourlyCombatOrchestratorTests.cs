@@ -84,7 +84,9 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         bool enableBattalionReactions = false,
         TacticalPhaseTimingRecorder? timingRecorder = null,
         double cohesionRecoveryPerHour = 0,
-        int roundsPerWeapon = 3)
+        int roundsPerWeapon = 3,
+        TacticalDefenseProfile? defenseProfile = null,
+        SectorFeature sectorFeatures = SectorFeature.None)
     {
         var engine = new SimulationEngine(cohesionRecoveryPerHour);
 
@@ -109,7 +111,7 @@ public sealed class TacticalHourlyCombatOrchestratorTests
 
         var battlefield = new TacticalBattlefield();
         var sector = new BattleSector(
-            1, "Main", TerrainType.Plains);
+            1, "Main", TerrainType.Plains, features: sectorFeatures);
 
         battlefield.AddSector(sector);
 
@@ -196,7 +198,7 @@ public sealed class TacticalHourlyCombatOrchestratorTests
                 minimumDispersionMeters: 0.001,
                 dispersionAt100Meters: 0,
                 effectiveTargetRadiusMeters: 10),
-            defense: new TacticalDefenseProfile(
+            defense: defenseProfile ?? new TacticalDefenseProfile(
                 1, 1, 1, 0, 0, 0),
 
                 effects: new TacticalPersonnelEffectProfile(
@@ -320,30 +322,34 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             exposures.Get(scenario.French));
         Assert.Equal(100, scenario.French.Company.Composition!.Manpower.Current);
     }
-
+    
     // Complément horaire à partir de la répartition courante.
-
     [Theory]
-    [InlineData(8, 24, 19, 48)]
-    [InlineData(9, 25, 18, 48)]
+    [InlineData(8, 24, 19)]
+    [InlineData(9, 25, 18)]
     public void ExposureAfterPartialOrTotalLossIsCompletedBeforeTheNextFire(
         int roundsPerWeapon,
         int firstKilled,
-        int nextExposed,
-        int nextReserve)
+        int nextExposed)
     {
         // H=2, graine de l'aide 12345 et 8 armes. Le tir atteint
         // 24 exposés avec 64 coups et les 25 exposés avec 72 coups.
-        var scenario = CreateScenario(frenchExposed: 8, roundsPerWeapon: roundsPerWeapon);
+        // Ce témoin isole la ligne. Le défilement maximal autorisé
+        // laisse zéro contact avec la réserve pour les deux cas testés.
+        var defense = new TacticalDefenseProfile(
+            1, 1, 1, 0, 0, 0,
+            reserveDefiladeFraction: Math.BitDecrement(1d));
+        var scenario = CreateScenario(
+            frenchExposed: 8, roundsPerWeapon: roundsPerWeapon, defenseProfile: defense);
         var battle = scenario.Battle;
         var target = scenario.German;
         var exposure = battle.PersonnelExposure;
         var manpower = target.Company.Composition!.Manpower;
         const int initialExposed = 25;
-        const int initialReserve = 66;
+        int initialReserve = manpower.Current - initialExposed;
         exposure.Set(target, new TacticalPersonnelExposure(
-            initialExposed, 9, initialReserve, 1));
-
+            initialExposed, 0, initialReserve, 1));
+        
         scenario.Engine.Tick();
 
         Assert.Equal(2, scenario.Engine.Clock.CurrentHour);
@@ -352,9 +358,15 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             value => ReferenceEquals(value.Target, target));
         Assert.Equal(firstKilled, firstLoss.Casualties.KilledInAction);
         Assert.Equal(firstKilled, firstLoss.Casualties.Total);
+        Assert.Equal(0, firstLoss.ShelteredLosses);
+        Assert.Equal(0, firstLoss.ReserveLosses);
+        var firstContact = Assert.Single(battle.DirectFire.LastPersonnelPhase!.Targets,
+            value => ReferenceEquals(value.Target, target));
+        Assert.Equal(0, firstContact.Reserve.ContactEvents);
         Assert.Equal(100 - firstKilled, manpower.Current);
+        int firstSurvivingLine = initialExposed - firstKilled;
         Assert.Equal(new TacticalPersonnelExposure(
-            initialExposed - firstKilled, 9, initialReserve, 1), exposure.Get(target));
+            firstSurvivingLine, 0, initialReserve, 1), exposure.Get(target));
 
         scenario.Engine.Tick();
 
@@ -363,12 +375,88 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         var contact = Assert.Single(battle.DirectFire.LastPersonnelPhase!.Targets,
             value => ReferenceEquals(value.Target, target));
         Assert.Equal(nextExposed, contact.ExposedPersonnel);
+        Assert.Equal(0, contact.Reserve.ContactEvents);
+        int nextReserve = initialReserve - (nextExposed - firstSurvivingLine);
+        Assert.Equal(nextReserve, contact.Reserve.Personnel);
         var nextLoss = Assert.Single(battle.DirectFire.LastCasualtyPhase!.Companies,
             value => ReferenceEquals(value.Target, target));
         Assert.Equal(100 - firstKilled, nextLoss.AvailableBefore);
         Assert.Equal(100 - firstKilled - nextLoss.Casualties.Total, manpower.Current);
+        Assert.Equal(0, nextLoss.ShelteredLosses);
+        Assert.Equal(0, nextLoss.ReserveLosses);
         Assert.Equal(new TacticalPersonnelExposure(
-            nextExposed - nextLoss.Casualties.Total, 9, nextReserve, 1), exposure.Get(target));
+            nextExposed - nextLoss.Casualties.Total, 0, nextReserve, 1), exposure.Get(target));
+    }
+
+    [Fact]
+    public void ExposureAfterReserveCasualtiesUsesOnlyTheRemainingReserve()
+    {
+        var scenario = CreateScenario(targetHasSignature: false);
+        var battle = scenario.Battle;
+        var target = scenario.French;
+        var manpower = target.Company.Composition!.Manpower;
+        var exposure = battle.PersonnelExposure;
+
+        // À H=2, 37 hommes restent disponibles et la ligne est à sa cible de neuf.
+        manpower.ApplyCasualties(new PersonnelCasualtyReport(63, 0, 0));
+        var beforeLosses = new TacticalPersonnelExposure(9, 20, 8, 20);
+        exposure.Set(target, beforeLosses);
+        scenario.Engine.Tick();
+        Assert.Equal(2, scenario.Engine.Clock.CurrentHour);
+        Assert.Equal(beforeLosses, exposure.Get(target));
+
+        // On impose un bilan de H pour isoler le transfert suivant du hasard du tir.
+        var effect = new TacticalPersonnelEffectResult(
+            Target: target,
+            ExposedPersonnel: 9,
+            ContactEvents: 8,
+            DistinctStruck: 8,
+            Killed: 8,
+            WoundedUnavailable: 0,
+            NoLastingIncapacity: 0)
+        {
+            Sheltered = new TacticalPersonnelGroupEffect(20, 0, 0, 0, 0, 0),
+            Reserve = new TacticalPersonnelGroupEffect(8, 7, 7, 7, 0, 0)
+        };
+        var losses = TacticalPersonnelCasualtyApplier.Apply(
+            battle,
+            new TacticalPersonnelEffectsPhaseResult(2, 42, [effect]),
+            new Dictionary<CompanyDeployment, TacticalPersonnelExposure>(
+                ReferenceEqualityComparer.Instance) { [target] = beforeLosses });
+        exposure.ReconcileAppliedCasualties(losses);
+        Assert.Equal(7, Assert.Single(losses.Companies).ReserveLosses);
+        Assert.Equal(22, manpower.Current);
+        Assert.Equal(new TacticalPersonnelExposure(1, 20, 1, 20), exposure.Get(target));
+
+        scenario.Engine.Tick();
+
+        // À H+1, la cible est de cinq. La réserve n'apporte qu'un homme.
+        Assert.Equal(3, scenario.Engine.Clock.CurrentHour);
+        Assert.Equal(new TacticalPersonnelExposure(2, 20, 0, 20), exposure.Get(target));
+        Assert.Equal(22, manpower.Current);
+    }
+
+    [Fact]
+    public void ProneEntrenchedShooterCommitsAsManyWeaponsAsUnprotectedShooter()
+    {
+        var defense = new TacticalDefenseProfile(1, 0.6, 0.3, 0, 0, 0.9);
+        var unprotected = CreateScenario(
+            defenseProfile: defense, sectorFeatures: SectorFeature.Entrenchments);
+        var protectedShooter = CreateScenario(
+            defenseProfile: defense, sectorFeatures: SectorFeature.Entrenchments);
+        protectedShooter.Battle.DefensiveState.Set(
+            protectedShooter.French,
+            new TacticalDefensiveDisposition(TacticalStance.Prone, TacticalCover.Entrenchment));
+
+        unprotected.Engine.Tick();
+        protectedShooter.Engine.Tick();
+
+        var openFire = Assert.Single(unprotected.Battle.DirectFire.LastPhase!.Events);
+        var protectedFire = Assert.Single(protectedShooter.Battle.DirectFire.LastPhase!.Events);
+        Assert.Same(unprotected.French, openFire.Shooter);
+        Assert.Same(protectedShooter.French, protectedFire.Shooter);
+        Assert.Equal(10, openFire.WeaponsCommitted);
+        Assert.Equal(openFire.WeaponsCommitted, protectedFire.WeaponsCommitted);
     }
 
     [Theory]

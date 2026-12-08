@@ -120,9 +120,7 @@ internal sealed class TacticalPersonnelExposureState
             return exposure;
         }
 
-        // Choix conservateur : sans affectation
-        // explicite, aucun homme n'est considere
-        // expose au tir direct.
+        // Sans affectation explicite, tous les hommes restent en réserve.
         return new TacticalPersonnelExposure(
             exposed: 0,
             sheltered: 0,
@@ -135,7 +133,7 @@ internal sealed class TacticalPersonnelExposureState
     /// Ajuste les repartitions explicites apres une
     /// phase de pertes tactiques deja appliquee.
     ///
-    /// Les victimes proviennent des hommes exposes.
+    /// Chaque groupe conserve son propre bilan de pertes.
     /// Les repartitions implicites, sans affectation
     /// explicite, restent gerees par Get().
     /// </summary>
@@ -161,10 +159,13 @@ internal sealed class TacticalPersonnelExposureState
             }
 
             int lost = report.Casualties.Total;
+            long lostInLine = (long)lost - report.ShelteredLosses - report.ReserveLosses;
 
             if (previous.Total != report.AvailableBefore
                 || lost < 0
-                || lost > previous.Exposed
+                || lostInLine < 0 || lostInLine > previous.Exposed
+                || report.ShelteredLosses < 0 || report.ShelteredLosses > previous.Sheltered
+                || report.ReserveLosses < 0 || report.ReserveLosses > previous.Reserve
                 || report.AvailableAfter
                     != report.AvailableBefore - lost
                 || report.Target.Company.Composition!
@@ -173,13 +174,12 @@ internal sealed class TacticalPersonnelExposureState
                 throw new InvalidOperationException(
                     "Cannot reconcile tactical personnel exposure.");
             }
-
             adjustments.Add((
                 report.Target,
                 new TacticalPersonnelExposure(
-                    exposed: previous.Exposed - lost,
-                    sheltered: previous.Sheltered,
-                    reserve: previous.Reserve,
+                    exposed: previous.Exposed - (int)lostInLine,
+                    sheltered: previous.Sheltered - report.ShelteredLosses,
+                    reserve: previous.Reserve - report.ReserveLosses,
                     exposedDepthMeters:
                         previous.ExposedDepthMeters)));
         }

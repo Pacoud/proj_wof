@@ -1,7 +1,7 @@
-
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military;
 using WoF.Simulation.Military.Combat;
+using WoF.Simulation.Military.Combat.Losses;
 using WoF.Simulation.Military.Combat.Tactical;
 using WoF.Simulation.Military.Composition;
 using WoF.Simulation.Military.Organization;
@@ -72,7 +72,9 @@ public sealed class TacticalPersonnelContactTests
         double depth = 30,
         double frontage = 40,
         double reportedY = 0,
-        bool secondShooter = false)
+        bool secondShooter = false,
+        double targetRangeMeters = 100,
+        SectorFeature sectorFeatures = SectorFeature.Buildings)
     {
         var france = new Country(1, "France");
         var germany = new Country(2, "Germany");
@@ -93,11 +95,10 @@ public sealed class TacticalPersonnelContactTests
 
         var engagement =
             Assert.Single(engagements.ActiveEngagements);
-
         var battlefield = new TacticalBattlefield();
         var sector = new BattleSector(
             1, "Main", TerrainType.Plains,
-            features: SectorFeature.Buildings);
+            features: sectorFeatures);
 
         battlefield.AddSector(sector);
 
@@ -146,7 +147,7 @@ public sealed class TacticalPersonnelContactTests
 
         geometry.PlaceCompany(
             target,
-            new TacticalPoint(100, 0, 100),
+            new TacticalPoint(targetRangeMeters, 0, 100),
             facingDegrees: 270,
             frontageMeters: frontage);
 
@@ -157,7 +158,7 @@ public sealed class TacticalPersonnelContactTests
             new(
                 shooter,
                 target,
-                new TacticalPoint(100, reportedY, 100),
+                new TacticalPoint(targetRangeMeters, reportedY, 100),
                 sector.Id,
                 TacticalKnowledgeLevel.Located,
                 PositionUncertaintyMeters: 10)
@@ -168,7 +169,7 @@ public sealed class TacticalPersonnelContactTests
             observations.Add(new TacticalObservationEvent(
                 second,
                 target,
-                new TacticalPoint(100, reportedY, 100),
+                new TacticalPoint(targetRangeMeters, reportedY, 100),
                 sector.Id,
                 TacticalKnowledgeLevel.Located,
                 PositionUncertaintyMeters: 10));
@@ -197,16 +198,16 @@ public sealed class TacticalPersonnelContactTests
             sector);
     }
 
-    private static void Fire(Scenario s)
+    private static void Fire(Scenario s, double maxRangeMeters = 250, int roundsPerWeapon = 3)
     {
         var orders = new List<TacticalFireOrder>
         {
             new(
                 s.Shooter,
                 s.Target,
-                new TacticalDirectFireProfile(250),
+                new TacticalDirectFireProfile(maxRangeMeters),
                 WeaponsCommitted: 10,
-                RoundsPerWeapon: 3)
+                RoundsPerWeapon: roundsPerWeapon)
         };
 
         if (s.SecondShooter is not null)
@@ -214,9 +215,9 @@ public sealed class TacticalPersonnelContactTests
             orders.Add(new TacticalFireOrder(
                 s.SecondShooter,
                 s.Target,
-                new TacticalDirectFireProfile(250),
+                new TacticalDirectFireProfile(maxRangeMeters),
                 WeaponsCommitted: 10,
-                RoundsPerWeapon: 3));
+                RoundsPerWeapon: roundsPerWeapon));
         }
 
         var phase = s.Battle.DirectFire.Execute(
@@ -292,19 +293,262 @@ public sealed class TacticalPersonnelContactTests
     }
 
     [Fact]
-    public void NoExposedSoldiers_ProducesNoPersonnelContacts()
+    public void ReserveCanBeReachedAlongTheFrontAtDefaultDispersion()
+    {
+        var scenario = CreateScenario(
+            exposed: 25, depth: 300, frontage: 300, targetRangeMeters: 300);
+        scenario.Battle.PersonnelExposure.Set(
+            scenario.Target, new TacticalPersonnelExposure(25, 0, 75, 300));
+
+        var settings = TacticalHourlyCombatSettings.CreateDefault(42);
+        Fire(scenario, maxRangeMeters: settings.Fire.MaxRangeMeters);
+        var contact = Assert.Single(scenario.Battle.DirectFire.ResolvePersonnelLastPhase(
+            settings.Hit, settings.Defense, seed: 42).Events);
+
+        Assert.Equal(75, contact.Reserve.Personnel);
+        Assert.True(contact.Reserve.ProbabilityPerRound > 0);
+    }
+
+    [Fact]
+    public void EqualGroupsAtDefaultSettingsLeaveFireLineMoreVulnerable()
+    {
+        const double frontage = 300;
+        const double fireLineDepth = 300;
+        const int groupSize = 33;
+        var scenario = CreateScenario(
+            exposed: groupSize,
+            depth: fireLineDepth,
+            frontage: frontage,
+            targetRangeMeters: 300);
+        scenario.Target.Company.Composition!.Manpower.ApplyCasualties(
+            new PersonnelCasualtyReport(1, 0, 0));
+        scenario.Battle.PersonnelExposure.Set(
+            scenario.Target, new TacticalPersonnelExposure(groupSize, groupSize, groupSize, fireLineDepth));
+
+        var settings = TacticalHourlyCombatSettings.CreateDefault(42);
+        Fire(scenario, maxRangeMeters: settings.Fire.MaxRangeMeters);
+        var contact = Assert.Single(scenario.Battle.DirectFire.ResolvePersonnelLastPhase(
+            settings.Hit, settings.Defense, seed: 42).Events);
+
+        Assert.Equal(33, contact.ExposedPersonnel);
+        Assert.Equal(33, contact.Sheltered.Personnel);
+        Assert.Equal(33, contact.Reserve.Personnel);
+        Assert.True(contact.Sheltered.ProbabilityPerRound > 0);
+        Assert.True(contact.Reserve.ProbabilityPerRound > 0);
+        Assert.True(contact.ProbabilityPerRound > contact.Sheltered.ProbabilityPerRound);
+        Assert.True(contact.ProbabilityPerRound > contact.Reserve.ProbabilityPerRound);
+
+        const double lateralProbability = 1.0;
+        var hit = settings.Hit;
+        var defense = settings.Defense;
+        double silhouetteArea = Math.PI * hit.EffectiveTargetRadiusMeters * hit.EffectiveTargetRadiusMeters;
+        double lineOccupation = -double.ExpM1(-groupSize * silhouetteArea / (frontage * fireLineDepth));
+        double reserveOccupation = -double.ExpM1(
+            -groupSize * silhouetteArea / (frontage * defense.ReserveDepthMeters));
+        double pLine = contact.ProbabilityPerRound;
+        double pShelter = contact.Sheltered.ProbabilityPerRound;
+        double pReserve = contact.Reserve.ProbabilityPerRound;
+        double conditionalShelter = pShelter / (1.0 - pLine);
+
+        // A 300 m, les deux bords du front centré sont à plus de 40
+        // écarts-types : la masse latérale vaut 1 à la précision du calcul.
+        double expectedReserve = lateralProbability * (1.0 - pLine - pShelter)
+            * reserveOccupation * (1.0 - defense.ReserveDefiladeFraction);
+        Assert.Equal(0.9, defense.ShelterInterceptionFraction);
+        Assert.Equal(0.9, defense.ReserveDefiladeFraction);
+        Assert.Equal(lineOccupation, pLine, 14);
+        Assert.InRange(Math.Abs(conditionalShelter - pLine * 0.1), 0.0, 1e-14);
+        Assert.InRange(Math.Abs(pReserve - expectedReserve), 0.0, 1e-14);
+    }
+
+    [Fact]
+    public void AddingShelterOrReserveDoesNotChangeTheSeededFireLineDraw()
+    {
+        var lineAlone = ResolveGroupsWithSixtyRounds(25, 0, 0);
+        var withShelter = ResolveGroupsWithSixtyRounds(25, 35, 0);
+        var withReserve = ResolveGroupsWithSixtyRounds(25, 0, 40);
+
+        Assert.Equal(14L, lineAlone.ContactEvents);
+        Assert.True(withShelter.Sheltered.ContactEvents > 0);
+        Assert.True(withReserve.Reserve.ContactEvents > 0);
+        Assert.Equal(lineAlone.ProbabilityPerRound, withShelter.ProbabilityPerRound);
+        Assert.Equal(lineAlone.ProbabilityPerRound, withReserve.ProbabilityPerRound);
+        Assert.Equal(lineAlone.ContactEvents, withShelter.ContactEvents);
+        Assert.Equal(lineAlone.ContactEvents, withReserve.ContactEvents);
+    }
+
+    [Fact]
+    public void PersonnelContactsUseOneDeterministicOutcomePerRound()
+    {
+        var contact = ResolveGroupsWithSixtyRounds(25, 35, 40);
+
+        long noContact = contact.RoundsExpended - contact.ContactEvents
+            - contact.Sheltered.ContactEvents - contact.Reserve.ContactEvents;
+        Assert.Equal(60L, contact.RoundsExpended);
+        Assert.Equal((25, 35, 40), (
+            contact.ExposedPersonnel,
+            contact.Sheltered.Personnel,
+            contact.Reserve.Personnel));
+        Assert.Equal(0.2462867880435, contact.ProbabilityPerRound, 12);
+        Assert.Equal(0.2217405136288, contact.Sheltered.ProbabilityPerRound, 12);
+        Assert.Equal(0.1742232862721, contact.Reserve.ProbabilityPerRound, 12);
+        Assert.Equal((14L, 19L, 13L, 14L), (
+            contact.ContactEvents,
+            contact.Sheltered.ContactEvents,
+            contact.Reserve.ContactEvents,
+            noContact));
+    }
+
+    [Fact]
+    public void OffCenterReserveProbabilityAccountsForLateralDispersionAndBothEarlierGroups()
+    {
+        var reserveInAxis = ResolveGroupsWithSixtyRounds(0, 0, 40);
+        var reserveAtEdge = ResolveGroupsWithSixtyRounds(0, 0, 40, reportedY: 10);
+        var withEarlierGroups = ResolveGroupsWithSixtyRounds(25, 35, 40, reportedY: 10);
+
+        // Au bord du front, l'occupation et le défilement restent les mêmes.
+        // Le rapport des probabilités des réserves seules mesure la masse latérale.
+        double edgeProbability = reserveAtEdge.Reserve.ProbabilityPerRound;
+        Assert.InRange(edgeProbability / reserveInAxis.Reserve.ProbabilityPerRound, 0.49, 0.51);
+
+        double pLine = withEarlierGroups.ProbabilityPerRound;
+        double pShelter = withEarlierGroups.Sheltered.ProbabilityPerRound;
+        double expectedReserve = edgeProbability * (1.0 - pLine - pShelter);
+        Assert.True(pLine > 0);
+        Assert.True(pShelter > 0);
+        Assert.Equal(expectedReserve, withEarlierGroups.Reserve.ProbabilityPerRound, 14);
+    }
+
+    private static TacticalPersonnelContactEvent ResolveGroupsWithSixtyRounds(
+        int exposed, int sheltered, int reserve, double reportedY = 0)
+    {
+        var scenario = CreateScenario(
+            exposed: exposed, depth: 20, frontage: 20, reportedY: reportedY);
+        int absent = 100 - exposed - sheltered - reserve;
+        if (absent > 0)
+        {
+            // Le scénario contient exactement les effectifs des groupes du témoin.
+            scenario.Target.Company.Composition!.Manpower.ApplyCasualties(
+                new PersonnelCasualtyReport(absent, 0, 0));
+        }
+
+        scenario.Battle.PersonnelExposure.Set(
+            scenario.Target, new TacticalPersonnelExposure(exposed, sheltered, reserve, 20));
+
+        var hit = new TacticalHitProfile(1, 0, 1.2);
+        var defense = new TacticalDefenseProfile(
+            1, 0.6, 0.3, 0, 0, 0,
+            shelterInterceptionFraction: 0.1,
+            reserveDepthMeters: 20,
+            reserveDefiladeFraction: 0.1);
+        Fire(scenario, roundsPerWeapon: 6);
+        return Assert.Single(scenario.Battle.DirectFire.ResolvePersonnelLastPhase(
+            hit, defense, seed: 42).Events);
+    }
+
+    [Fact]
+    public void NinetyPercentEntrenchmentLeavesOneTenthOfTheFireLineProbability()
+    {
+        var open = CreateScenario(exposed: 80, sectorFeatures: SectorFeature.Entrenchments);
+        var entrenched = CreateScenario(exposed: 80, sectorFeatures: SectorFeature.Entrenchments);
+        entrenched.Battle.DefensiveState.Set(
+            entrenched.Target,
+            new TacticalDefensiveDisposition(
+                TacticalStance.Standing,
+                TacticalCover.Entrenchment));
+
+        var defense = new TacticalDefenseProfile(
+            1, 0.6, 0.3, 0.1, 0.5, entrenchmentInterceptionFraction: 0.9);
+        Fire(open);
+        Fire(entrenched);
+
+        var withoutCover = Assert.Single(open.Battle.DirectFire.ResolvePersonnelLastPhase(
+            HitProfile, defense, seed: 42).Events);
+        var withCover = Assert.Single(entrenched.Battle.DirectFire.ResolvePersonnelLastPhase(
+            HitProfile, defense, seed: 42).Events);
+
+        Assert.True(withCover.ProbabilityPerRound > 0);
+        Assert.True(withCover.ProbabilityPerRound < withoutCover.ProbabilityPerRound);
+        Assert.Equal(0.1, withCover.ProbabilityPerRound / withoutCover.ProbabilityPerRound, 14);
+    }
+
+    [Theory]
+    [InlineData(0, 0.6, 0.3)]
+    [InlineData(1, 0, 0.3)]
+    [InlineData(1, 0.6, 0)]
+    public void DefenseRejectsZeroExposureForAnyStance(
+        double standing, double crouched, double prone)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TacticalDefenseProfile(
+            standing, crouched, prone, 0.1, 0.5, 0.7));
+    }
+
+    [Theory]
+    [InlineData(1, 0.5, 0.7, 0.9, 0.9)]
+    [InlineData(0.1, 1, 0.7, 0.9, 0.9)]
+    [InlineData(0.1, 0.5, 1, 0.9, 0.9)]
+    [InlineData(0.1, 0.5, 0.7, 1, 0.9)]
+    [InlineData(0.1, 0.5, 0.7, 0.9, 1)]
+    public void DefenseRejectsCompleteInterceptionForEachProtection(
+        double vegetation, double building, double entrenchment, double shelter, double defilade)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TacticalDefenseProfile(
+            1, 0.6, 0.3, vegetation, building, entrenchment,
+            shelterInterceptionFraction: shelter,
+            reserveDefiladeFraction: defilade));
+    }
+
+    [Fact]
+    public void StrongerDefiladeReducesReserveContactsWithoutPreventingThem()
+    {
+        var lightlyDefiladed = CreateScenario(
+            exposed: 0, depth: 300, frontage: 300, targetRangeMeters: 300);
+        var stronglyDefiladed = CreateScenario(
+            exposed: 0, depth: 300, frontage: 300, targetRangeMeters: 300);
+        var settings = TacticalHourlyCombatSettings.CreateDefault(42);
+
+        var light = ResolveReserve(lightlyDefiladed, 0.2);
+        var strong = ResolveReserve(stronglyDefiladed, 0.9);
+
+        Assert.True(strong > 0);
+        Assert.True(strong < light);
+        Assert.Equal((1 - 0.9) / (1 - 0.2), strong / light, 14);
+
+        double ResolveReserve(Scenario scenario, double defilade)
+        {
+            scenario.Battle.PersonnelExposure.Set(
+                scenario.Target, new TacticalPersonnelExposure(0, 0, 100, 300));
+            var defense = new TacticalDefenseProfile(
+                1, 0.6, 0.3, 0.1, 0.5, 0.7,
+                reserveDefiladeFraction: defilade);
+            Fire(scenario, maxRangeMeters: settings.Fire.MaxRangeMeters);
+            var contact = Assert.Single(scenario.Battle.DirectFire.ResolvePersonnelLastPhase(
+                settings.Hit, defense, seed: 42).Events);
+            return contact.Reserve.ProbabilityPerRound;
+        }
+    }
+
+    [Theory]
+    [InlineData(100, 0)]
+    [InlineData(0, 100)]
+    public void WithoutExposedSoldiers_ShelterAndReserveRemainVulnerable(
+        int sheltered, int reserve)
     {
         var s = CreateScenario(exposed: 0);
-
+        s.Battle.PersonnelExposure.Set(
+            s.Target, new TacticalPersonnelExposure(0, sheltered, reserve, 30));
         Fire(s);
         var result = Resolve(s);
-
         var contact = Assert.Single(result.Events);
         var target = Assert.Single(result.Targets);
 
         Assert.Equal(0, contact.ProbabilityPerRound);
         Assert.Equal(0, contact.ContactEvents);
         Assert.Equal(0, target.ExpectedDistinctPersonnel);
+        Assert.Equal(sheltered, contact.Sheltered.Personnel);
+        Assert.Equal(reserve, contact.Reserve.Personnel);
+        Assert.Equal(sheltered > 0, contact.Sheltered.ProbabilityPerRound > 0);
+        Assert.Equal(reserve > 0, contact.Reserve.ProbabilityPerRound > 0);
     }
 
     [Fact]
@@ -383,8 +627,8 @@ public sealed class TacticalPersonnelContactTests
             changed.Target,
             new TacticalPersonnelExposure(
                 exposed: 5,
-                sheltered: 95,
-                reserve: 0,
+                sheltered: 5,
+                reserve: 90,
                 exposedDepthMeters: 30));
 
         changed.Battle.DefensiveState.Set(
@@ -401,6 +645,9 @@ public sealed class TacticalPersonnelContactTests
         var b = Assert.Single(Resolve(changed, 7).Events);
 
         Assert.Equal(80, b.ExposedPersonnel);
+        Assert.Equal(20, b.Sheltered.Personnel);
+        Assert.Equal(a.Sheltered, b.Sheltered);
+        Assert.Equal(a.Reserve, b.Reserve);
         Assert.Equal(a.ProbabilityPerRound,
             b.ProbabilityPerRound);
 
@@ -426,6 +673,12 @@ public sealed class TacticalPersonnelContactTests
         Assert.Equal(
             result.Events.Sum(e => e.ContactEvents),
             summary.ContactEvents);
+        Assert.Equal(
+            result.Events.Sum(e => e.Sheltered.ContactEvents),
+            summary.Sheltered.ContactEvents);
+        Assert.Equal(
+            result.Events.Sum(e => e.Reserve.ContactEvents),
+            summary.Reserve.ContactEvents);
 
         Assert.InRange(
             summary.ExpectedDistinctPersonnel,

@@ -36,7 +36,7 @@ internal static class TacticalPersonnelEffectResolver
             if (contacts > 0)
             {
                 throw new InvalidOperationException(
-                    "Contacts cannot exist without exposed personnel.");
+                    "Contacts cannot exist in an empty personnel group.");
             }
 
             return 0;
@@ -112,10 +112,30 @@ internal static class TacticalPersonnelEffectResolver
                 nameof(summary));
         }
 
-        int distinct = SampleDistinct(
-            summary.ExposedPersonnel,
-            summary.ContactEvents,
-            seed ^ 0xA0761D6478BD642FUL);
+        // Conserver la graine historique de la ligne de feu. L'abri et
+        // la réserve tirent leurs effets avec des graines distinctes.
+        var line = ResolveGroup(
+            summary.ExposedPersonnel, summary.ContactEvents, profile, seed);
+        return new TacticalPersonnelEffectResult(
+            Target: summary.Target,
+            ExposedPersonnel: line.Personnel,
+            ContactEvents: line.ContactEvents,
+            DistinctStruck: line.DistinctStruck,
+            Killed: line.Killed,
+            WoundedUnavailable: line.WoundedUnavailable,
+            NoLastingIncapacity: line.NoLastingIncapacity)
+        {
+            Sheltered = ResolveGroup(summary.Sheltered.Personnel,
+                summary.Sheltered.ContactEvents, profile, seed ^ 0x589965CC75374CC3UL),
+            Reserve = ResolveGroup(summary.Reserve.Personnel,
+                summary.Reserve.ContactEvents, profile, seed ^ 0x1D8E4E27C47D124FUL)
+        };
+    }
+
+    private static TacticalPersonnelGroupEffect ResolveGroup(
+        int personnel, long contacts, TacticalPersonnelEffectProfile profile, ulong seed)
+    {
+        int distinct = SampleDistinct(personnel, contacts, seed ^ 0xA0761D6478BD642FUL);
 
         // Premiere categorie : tues.
         int killed = checked((int)
@@ -141,14 +161,12 @@ internal static class TacticalPersonnelEffectResolver
                 remaining,
                 conditionalWounded,
                 seed ^ 0x8EBC6AF09C88C6E3UL));
-
         int noLastingIncapacity =
             distinct - killed - wounded;
 
-        return new TacticalPersonnelEffectResult(
-            Target: summary.Target,
-            ExposedPersonnel: summary.ExposedPersonnel,
-            ContactEvents: summary.ContactEvents,
+        return new TacticalPersonnelGroupEffect(
+            Personnel: personnel,
+            ContactEvents: contacts,
             DistinctStruck: distinct,
             Killed: killed,
             WoundedUnavailable: wounded,

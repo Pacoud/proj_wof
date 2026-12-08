@@ -1,12 +1,12 @@
 # WoF — État du projet et passation
 
-## Reprise au 7 décembre 2026 — Complément d’exposition, blocs vérifiés en copie
+## Reprise au 7 décembre 2026 — Ligne de feu, abri et profondeur
 
 **À lire avant de reprendre :** `CLAUDE.md` (rôle), `AGENTS.md` (invariants), puis `CONCEPTION_CHAMP_DE_BATAILLE.md` (règles validées, sections 6 à 9) et cette page. Le détail des itérations jusqu'à 3d.3, avec leurs résultats de vérification, est dans `archive/ETAT_PROJET_archive.md`.
 
 ### Dépôt
 
-- Branche `Combat_Refonte_Universel`, dernier commit `87fdc85f7742d442341429296b432d2d92474717` (admission et attente des renforts). Le rangement et le versionnement des documents ont été commités dans `f1912ba`.
+- Branche `Combat_Refonte_Universel`, dernier commit `51d746061823125ab4efe9394f3475d8ce6717a5` (complément horaire au quart). Le rangement et le versionnement des documents ont été commités dans `f1912ba`.
 - **Documents (4 décembre).** Les documents de pilotage sont versionnés dans `docs/`. `AGENTS.md` et `CLAUDE.md` sont versionnés à la racine. `docs/passation/` reste hors Git.
 - **Preuve sur le commit 3e.1b.** Le 3 décembre, dans une archive de `c2da69a` sous Debian WSL (SDK 10.0.401, Release), le build de la solution a donné 0 avertissement et 0 erreur. La suite a réussi **985 tests sur 985**, aucun ignoré. Les 22 mutations détectées lors de la préparation de 3e.1b portaient sur la copie précédente.
 
@@ -52,7 +52,7 @@
 - **Vérification des blocs.** Archive de `0fff8bd` sous Debian WSL, SDK 10.0.401. Le build Release donne **0 avertissement et 0 erreur**. Les **31 tests de rattachement** (13 nouveaux) et la suite de **1 037 tests** passent, aucun ignoré. Les **23 mutations** sont détectées. Après restauration, le build et les 1 037 tests réussissent de nouveau.
 - **Vérification du commit.** Archive de `87fdc85` sous Debian WSL, SDK 10.0.401, avec restauration depuis le cache NuGet local. Le build Release donne **0 avertissement et 0 erreur**. Le filtre `FullyQualifiedName~EngagementBattleAttachmentTests` passe **31 cas sur 31** et la suite passe **1 037 tests sur 1 037**, aucun ignoré. Les **23 mutations** sont détectées sur les sources saisies. Après restauration, le build et les 1 037 tests réussissent de nouveau.
 
-### Complément horaire d’exposition — Blocs prêts à saisir
+### Complément horaire au quart — Préalable intégré
 
 - **Périmètre.** Le créateur a explicitement validé un seul lot de **huit fichiers**, documents et journal compris, par exception à la limite habituelle de six.
 - **Guide.** `WoF-complement-exposition.txt` contient les blocs commentés de `TacticalPersonnelExposure.cs`, `EngagementBattleBuilder.cs`, `TacticalHourlyCombatOrchestrator.cs`, `TacticalHourlyCombatOrchestratorTests.cs` et l’entrée du journal. Les trois documents de conception et de reprise sont actualisés localement.
@@ -60,6 +60,16 @@
 - **Vérification des blocs.** Archive de `87fdc85` sous Debian WSL, SDK 10.0.401 et cache NuGet local. Build Release à **0 avertissement et 0 erreur**, **98 cas ciblés sur 98** dans les tests de l’orchestrateur et de la construction, et **1 056 tests sur 1 056**, aucun ignoré. Les **19 cas ajoutés** comprennent une usure partielle de 24 hommes et une arrivée réelle de mouvement à 10 % complétée jusqu’au quart.
 - **Mutations jetables.** **21 sur 21** détectées. Le déplacement avant l’arrivée laisse 10 exposés au lieu de 25 et fait échouer le témoin. Après restauration, les 1 056 tests passent de nouveau. La permutation avec la préparation du contact mobile est classée équivalente pour une répartition déjà enregistrée. Un contact qui rend explicite une ancienne répartition implicite peut changer l’éligibilité au complément. Ce cas est hors matrice.
 - **Vérification fonctionnelle.** `tactical-density 500` sur les blocs conserve les compteurs du commit de référence aux 14 passages (3 échauffements et 11 mesures), dont 361 rapports, 89 salves, 2 670 coups et 1 tué. Chaque passage crée une bataille neuve et joue uniquement la première heure. Relancer le benchmark sur le commit réellement saisi.
+- **Vérification de la saisie.** Copie exacte de l’index des huit fichiers sur `87fdc85`, Debian WSL, SDK 10.0.401 et cache NuGet local. Le build Release donne **0 avertissement et 0 erreur**, et les **1 056 tests sur 1 056** passent, aucun ignoré. Le commit `51d7460` contient exactement les fichiers indexés qui ont été vérifiés.
+
+### Ligne de feu, abri et profondeur sous protection partielle — Blocs prêts à saisir
+
+- **Périmètre.** Le créateur a explicitement validé un seul lot de quatorze fichiers, par exception à la limite habituelle de six. Sept fichiers de production, trois de tests, trois documents et le journal. Le guide de saisie contient les blocs commentés et l’entrée du journal, qui rappelle cette décision.
+- **Règle.** Seule la ligne de feu sert les armes. Les hommes à l’abri partagent son emprise et une bande distincte représente la réserve en profondeur. Les deux groupes restent vulnérables sous protection partielle. Les pertes sont calculées et imputées par groupe. Le complément au quart puise dans la réserve survivante.
+- **Vérification en copie.** Sur une archive de `51d7460` sous Debian WSL, les blocs compilent en Release avec **0 avertissement et 0 erreur**, et **1 081 tests sur 1 081** passent, aucun ignoré. À 300 m, avec 33 hommes par groupe et les réglages par défaut, les probabilités par coup valent environ 0,0287938 % en ligne, 0,00287855 % à l'abri et 0,00287847 % en réserve. Le témoin vérifie aussi que la probabilité conditionnelle de l'abri vaut 10 % de celle de la ligne. Le témoin décentré vérifie l'effet de la part latérale sur la réserve.
+- **Mutations jetables.** Les tests ciblés détectent les **27 mutations sur 27**. Le guide de saisie contient le détail des témoins, dont l'ordre des tirages, la protection des groupes, le débit physique unique et le complément limité à la réserve survivante.
+- **Adaptations de tests validées, à saisir avec les blocs.** Le montage à zéro exposé du rapport sans pertes observe une perte à l'abri. Lui donner une létalité et une indisponibilité nulles conserve l'exigence d'un rapport applicable à zéro perte. Renommer le test d'absence de contact en ligne à zéro exposé, puis vérifier séparément que l'abri et la réserve peuvent être touchés. Le test d'application des pertes garde son bilan historique de 13 tués et 20 blessés en ligne. Ses 60 coups sont consommés en ligne. Ajouter un témoin distinct pour la somme des pertes entre groupes. Les cas du complément conservent 24 tués puis 19 exposés et 25 tués puis 18 exposés. Le montage avec zéro homme à l'abri part de 75 réservistes et en garde 57 au tir suivant.
+- **Compteurs en copie.** Les 14 passages de `tactical-density 500` donnent les mêmes compteurs avant et après, avec 361 rapports, 89 ordres et 89 salves, 2 670 coups, 1 tué, 510 prises par occupation et 0 par encerclement. Une bataille conservée pendant 12 heures, à graine identique, donne les mêmes compteurs à chaque heure dans les deux copies. Le cumul est de 19 293 coups, 1 tué et 1 blessé, tous deux en ligne. L’abri et la réserve n’enregistrent aucune perte dans ce scénario. Leur vulnérabilité est vérifiée par des témoins dédiés.
 
 ### Itérations de l'étape 3, avec leur commit
 
@@ -83,6 +93,7 @@
 | 3e.2c | `2ce8604` | Contrôle horaire des secteurs après le combat |
 | 3e.4a | `0fff8bd` | Préparation du placement des renforts et correctif d'évaluation des compagnies vides |
 | 3e.4b | `87fdc85` | Admission et attente des renforts en province et sur liaison |
+| Complément horaire | `51d7460` | Reconstitution de la ligne de feu au quart à partir de la réserve de compagnie |
 
 Un appel explicite à `AttachPreparedTacticalBattle` rattache la bataille à l'`EngagementSystem`. Le tick existant exécute ensuite l'orchestrateur enregistré. La détection continue à créer les engagements en mode Legacy.
 
@@ -90,7 +101,7 @@ Un appel explicite à `AttachPreparedTacticalBattle` rattache la bataille à l'`
 
 L'ordre prévu est 3e.5a, 3e.5b, puis la fin d'engagement et l'attribution de la province (à placer), 3e.6a et 3e.6b. Le contenu de chaque itération est dans `CONCEPTION_CHAMP_DE_BATAILLE.md`, section 8.
 
-- **Point de reprise.** Saisir le complément d’exposition, puis vérifier les fichiers réellement saisis. Les autres préalables de la section 8 restent à trancher avant de proposer le raccordement automatique de 3e.5a. La section 9 demande aussi de reprendre les signatures de mouvement et la dissimulation. La section 10 laisse ouverte la source des relèvements entre provinces.
+- **Point de reprise.** Après la saisie des blocs de ligne de feu, abri et profondeur, compiler en Release, lancer la suite et les mutations, puis rejouer `tactical-density 500` et la comparaison sur plusieurs heures. Les autres préalables de la section 8 restent à trancher avant de proposer le raccordement automatique de 3e.5a. La section 9 demande aussi de reprendre les signatures de mouvement et la dissimulation. La section 10 laisse ouverte la source des relèvements entre provinces.
 - **Échec tardif d'un tick.** Si une bataille termine le combat et le contrôle à H, puis qu'une autre échoue avant l'avance de l'horloge, la première a déjà consommé H. Sa garde d'heure refuse alors une relance au même H. La reprise après cet échec est hors du périmètre de 3e.2c.
 - **Avant 3e.4.** Deux diagnostics ciblés sur une archive de `2ce8604` confirment deux cas. Un tick complet réussit après que toutes les compagnies d'une division déjà déployée sont tombées à zéro et que leur exposition a été synchronisée. Si une compagnie est à zéro dès la préparation d'un bataillon mixte, elle n'est pas déployée et le premier tick est refusé avec « Battalion is only partially deployed. ». L'orchestrateur et `ValidateTacticalHour` refusent aussi une division engagée dépourvue de déploiement.
 - **Arrivée d'un renfort avant 3e.4.** Deux diagnostics Release sur une archive de `2ce8604` ont exercé une arrivée en province et un contact sur liaison. Dans les deux cas, la division rejoint l'engagement à l'heure 2 avec sa provenance enregistrée et aucun déploiement. À l'heure suivante, `ValidateCanRun` refuse la division non représentée et l'horloge reste à 2.
@@ -103,7 +114,7 @@ L'ordre prévu est 3e.5a, 3e.5b, puis la fin d'engagement et l'attribution de la
 
 - **Renfort en attente sur liaison.** La division en attente reste exclue de la création de nouvelles rencontres. Une colonne ennemie peut donc franchir le point d'attente sans déclencher de rencontre avec elle. La colonne reste soumise aux règles de contact du combat déjà présent.
 - **Pause de trajet après une rencontre.** À la clôture, le moteur appelle `ResumeTransitAfterEngagement` pour les participants non brisés. Si leur trajet existe encore, il reprend même si le joueur l'avait mis en pause avant l'admission. La conservation de la pause en 3e.4b concerne l'attente avant admission. La reprise des trajets après combat reste à traiter séparément.
-- Au commit `87fdc85`, une compagnie dont tous les exposés sont mis hors de combat ne subit plus de perte de personnel par tir direct. Le complément horaire approuvé traite ce cas pour les compagnies éligibles. Sa saisie reste à confirmer.
+- La ligne de feu est la seule population touchable dans le modèle de contact précédant l’itération à trois groupes. Le complément au quart reconstitue la ligne des compagnies éligibles à partir de leur réserve interne.
 - Signatures immobiles et sans dissimulation ; déploiement sans prise en compte du terrain ; orientation vers la zone du front adverse, pas vers les positions réelles.
 - `TacticalCommandSystem` contient une doctrine provisoire des rôles ; son sort est à trancher en 3e.6a. Aucune mission n'est enregistrée pour les engagements sans rôles.
 

@@ -331,8 +331,32 @@ internal sealed class TacticalDirectFireSystem
 
 
 
+    private readonly record struct TargetGroupContacts(
+        TacticalPersonnelGroupSummary FrontLine,
+        TacticalPersonnelGroupSummary Sheltered,
+        TacticalPersonnelGroupSummary Reserve)
+    {
+        internal static TargetGroupContacts From(TacticalPersonnelContactEvent contact) =>
+            new(new(contact.ExposedPersonnel, contact.ContactEvents),
+                new(contact.Sheltered.Personnel, contact.Sheltered.ContactEvents),
+                new(contact.Reserve.Personnel, contact.Reserve.ContactEvents));
+
+        internal TargetGroupContacts Add(TargetGroupContacts next) =>
+            new(Merge(FrontLine, next.FrontLine),
+                Merge(Sheltered, next.Sheltered), Merge(Reserve, next.Reserve));
+
+        private static TacticalPersonnelGroupSummary Merge(
+            TacticalPersonnelGroupSummary current, TacticalPersonnelGroupSummary next)
+        {
+            if (current.Personnel != next.Personnel)
+                throw new InvalidOperationException("Inconsistent target exposure within one phase.");
+
+            return new(current.Personnel, checked(current.ContactEvents + next.ContactEvents));
+        }
+    }
+
     /// <summary>
-    /// Resout les contacts avec la population exposee.
+    /// Résout et agrège les contacts de la ligne, de l'abri et de la réserve.
     /// Ne modifie ni les hommes ni les munitions.
     /// Une seule resolution de population par phase.
     /// </summary>
@@ -368,10 +392,8 @@ internal sealed class TacticalDirectFireSystem
         // Ne jamais utiliser le secteur comme identite
         // militaire : une compagnie couvre plusieurs
         // secteurs sans etre dupliquee.
-        var totals = new Dictionary<
-            CompanyDeployment,
-            (int Exposed, long Contacts)>(
-                ReferenceEqualityComparer.Instance);
+        var totals = new Dictionary<CompanyDeployment, TargetGroupContacts>(
+            ReferenceEqualityComparer.Instance);
 
         for (int i = 0; i < _lastSnapshots.Length; i++)
         {
@@ -388,29 +410,10 @@ internal sealed class TacticalDirectFireSystem
 
             events[i] = contact;
 
-            if (totals.TryGetValue(
-                contact.RealTarget,
-                out var current))
-            {
-                if (current.Exposed != contact.ExposedPersonnel)
-                {
-                    throw new InvalidOperationException(
-                        "Inconsistent target exposure within one phase.");
-                }
-
-                totals[contact.RealTarget] = (
-                    current.Exposed,
-                    checked(current.Contacts + contact.ContactEvents));
-            }
-            else
-            {
-                totals.Add(
-                    contact.RealTarget,
-                    (
-                        contact.ExposedPersonnel,
-                        contact.ContactEvents
-                    ));
-            }
+            var salvo = TargetGroupContacts.From(contact);
+            totals[contact.RealTarget] = totals.TryGetValue(contact.RealTarget, out var current)
+                ? current.Add(salvo)
+                : salvo;
         }
 
         // Evaluation des personnes distinctes sur
@@ -422,14 +425,19 @@ internal sealed class TacticalDirectFireSystem
 
         foreach (var entry in totals)
         {
+            var frontLine = entry.Value.FrontLine;
             targets.Add(new TacticalPersonnelTargetSummary(
                 Target: entry.Key,
-                ExposedPersonnel: entry.Value.Exposed,
-                ContactEvents: entry.Value.Contacts,
+                ExposedPersonnel: frontLine.Personnel,
+                ContactEvents: frontLine.ContactEvents,
                 ExpectedDistinctPersonnel:
                     TacticalPersonnelContactResolver.ExpectedDistinct(
-                        entry.Value.Exposed,
-                        entry.Value.Contacts)));
+                        frontLine.Personnel,
+                        frontLine.ContactEvents))
+            {
+                Sheltered = entry.Value.Sheltered,
+                Reserve = entry.Value.Reserve
+            });
         }
 
         var result = new TacticalPersonnelContactPhaseResult(
@@ -563,13 +571,10 @@ internal sealed class TacticalDirectFireSystem
                 "Fire snapshots do not match the current phase.");
         }
 
-        // Reconstruire les effectifs au moment du tir
-        // a partir des instantanes deja captures.
-        //
-        // Une compagnie attaquee par plusieurs tireurs
-        // n'a qu'un seul effectif d'origine.
+        // Conserver la répartition complète de l'instantané. Deux salves
+        // sur la même compagnie doivent s'appuyer sur la même répartition.
         var availableAtFire =
-            new Dictionary<CompanyDeployment, int>(
+            new Dictionary<CompanyDeployment, TacticalPersonnelExposure>(
                 ReferenceEqualityComparer.Instance);
 
         for (int i = 0; i < _lastSnapshots.Length; i++)
@@ -593,16 +598,14 @@ internal sealed class TacticalDirectFireSystem
                     "Snapshot target is outside this battle.");
             }
 
-            int original =
-                snapshot.TargetPersonnel.Total;
+            var original = snapshot.TargetPersonnel;
 
-            if (availableAtFire.TryGetValue(
-                target, out int existing))
+            if (availableAtFire.TryGetValue(target, out var existing))
             {
                 if (existing != original)
                 {
                     throw new InvalidOperationException(
-                        "Inconsistent original manpower for target.");
+                        "Inconsistent original personnel distribution for target.");
                 }
             }
             else

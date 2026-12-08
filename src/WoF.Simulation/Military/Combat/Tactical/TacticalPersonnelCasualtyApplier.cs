@@ -11,7 +11,13 @@ internal sealed record TacticalCompanyCasualtyApplication(
     CompanyDeployment Target,
     PersonnelCasualtyReport Casualties,
     int AvailableBefore,
-    int AvailableAfter);
+    int AvailableAfter)
+{
+    // Le total physique est porté par Casualties. Ces décomptes indiquent
+    // quelle part de ce total doit être retirée de chaque groupe protégé.
+    internal int ShelteredLosses { get; init; }
+    internal int ReserveLosses { get; init; }
+}
 
 /// <summary>
 /// Compte rendu d'une phase de pertes appliquees.
@@ -36,12 +42,12 @@ internal static class TacticalPersonnelCasualtyApplier
     internal static TacticalCasualtyPhaseResult Apply(
         TacticalBattle battle,
         TacticalPersonnelEffectsPhaseResult effects,
-        IReadOnlyDictionary<CompanyDeployment, int>
-            availableAtFire)
+        IReadOnlyDictionary<CompanyDeployment, TacticalPersonnelExposure>
+            exposureAtFire)
     {
         ArgumentNullException.ThrowIfNull(battle);
         ArgumentNullException.ThrowIfNull(effects);
-        ArgumentNullException.ThrowIfNull(availableAtFire);
+        ArgumentNullException.ThrowIfNull(exposureAtFire);
         ArgumentNullException.ThrowIfNull(effects.Targets);
 
         if (effects.Hour < battle.Engagement.StartHour)
@@ -75,8 +81,7 @@ internal static class TacticalPersonnelCasualtyApplier
                     "Duplicate company casualty report.");
             }
 
-            if (!availableAtFire.TryGetValue(
-                target, out int originalManpower))
+            if (!exposureAtFire.TryGetValue(target, out var original))
             {
                 throw new InvalidOperationException(
                     "No firing snapshot for casualty target.");
@@ -84,10 +89,12 @@ internal static class TacticalPersonnelCasualtyApplier
 
             ValidateEffect(effect);
 
-            if (effect.ExposedPersonnel > originalManpower)
+            if (effect.ExposedPersonnel != original.Exposed
+                || effect.Sheltered.Personnel != original.Sheltered
+                || effect.Reserve.Personnel != original.Reserve)
             {
                 throw new InvalidOperationException(
-                    "Exposed personnel exceed original manpower.");
+                    "Effect populations do not match the firing snapshot.");
             }
 
             PersonnelPool pool =
@@ -96,19 +103,31 @@ internal static class TacticalPersonnelCasualtyApplier
             // Si une autre source a modifie les hommes
             // depuis le tir, nous refusons d'appliquer
             // aveuglement des pertes supplementaires.
-            if (pool.Current != originalManpower)
+            if (pool.Current != original.Total)
             {
                 throw new InvalidOperationException(
                     "Company manpower changed since the fire phase.");
             }
 
+            // Même à effectif total constant, un transfert entre groupes
+            // rendrait impossible d'imputer les pertes au groupe qui a été touché.
+            var current = battle.PersonnelExposure.Get(target);
+            if (current.Exposed != original.Exposed
+                || current.Sheltered != original.Sheltered
+                || current.Reserve != original.Reserve)
+            {
+                throw new InvalidOperationException(
+                    "Company personnel were redistributed since the fire phase.");
+            }
+
             var casualties = new PersonnelCasualtyReport(
-                KilledInAction: effect.Killed,
-                WoundedInAction: effect.WoundedUnavailable,
+                KilledInAction: checked(effect.Killed + effect.Sheltered.Killed
+                    + effect.Reserve.Killed),
+                WoundedInAction: checked(effect.WoundedUnavailable
+                    + effect.Sheltered.WoundedUnavailable + effect.Reserve.WoundedUnavailable),
                 MissingOrCaptured: 0);
 
-            int total = checked(
-                effect.Killed + effect.WoundedUnavailable);
+            int total = effect.TotalOperationalCasualties;
 
             if (total > pool.Current)
             {
@@ -122,7 +141,11 @@ internal static class TacticalPersonnelCasualtyApplier
                     Target: target,
                     Casualties: casualties,
                     AvailableBefore: pool.Current,
-                    AvailableAfter: pool.Current - total)));
+                    AvailableAfter: pool.Current - total)
+                {
+                    ShelteredLosses = effect.Sheltered.TotalOperationalCasualties,
+                    ReserveLosses = effect.Reserve.TotalOperationalCasualties
+                }));
         }
 
         // Preparer un resultat immuable avant toute
@@ -139,6 +162,7 @@ internal static class TacticalPersonnelCasualtyApplier
         {
             if (item.Report.Casualties.Total > 0)
             {
+                // Un seul débit physique pour les trois groupes.
                 item.Pool.ApplyCasualties(
                     item.Report.Casualties);
             }
@@ -146,11 +170,19 @@ internal static class TacticalPersonnelCasualtyApplier
 
         return result;
     }
-
     private static void ValidateEffect(
         TacticalPersonnelEffectResult effect)
     {
-        if (effect.ExposedPersonnel < 0
+        ValidateGroup(new TacticalPersonnelGroupEffect(
+            effect.ExposedPersonnel, effect.ContactEvents, effect.DistinctStruck,
+            effect.Killed, effect.WoundedUnavailable, effect.NoLastingIncapacity));
+        ValidateGroup(effect.Sheltered);
+        ValidateGroup(effect.Reserve);
+    }
+
+    private static void ValidateGroup(TacticalPersonnelGroupEffect effect)
+    {
+        if (effect.Personnel < 0
             || effect.ContactEvents < 0
             || effect.DistinctStruck < 0
             || effect.Killed < 0
@@ -161,11 +193,17 @@ internal static class TacticalPersonnelCasualtyApplier
                 "Negative personnel effect value.");
         }
 
-        if (effect.DistinctStruck > effect.ExposedPersonnel
+        if (effect.Personnel == 0 && effect.ContactEvents > 0)
+        {
+            throw new InvalidOperationException(
+                "Contacts cannot exist in an empty personnel group.");
+        }
+
+        if (effect.DistinctStruck > effect.Personnel
             || effect.DistinctStruck > effect.ContactEvents)
         {
             throw new InvalidOperationException(
-                "Distinct struck exceed contacts or exposure.");
+                "Distinct struck exceed contacts or group personnel.");
         }
 
         long categorized =

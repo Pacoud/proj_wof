@@ -1,5 +1,16 @@
-
 namespace WoF.Simulation.Military.Combat.Tactical;
+
+internal readonly record struct TacticalPersonnelGroupEffect(
+    int Personnel,
+    long ContactEvents,
+    int DistinctStruck,
+    int Killed,
+    int WoundedUnavailable,
+    int NoLastingIncapacity)
+{
+    internal int TotalOperationalCasualties =>
+        checked(Killed + WoundedUnavailable);
+}
 
 /// <summary>
 /// Consequences simulees sur UNE compagnie cible.
@@ -15,13 +26,18 @@ internal readonly record struct TacticalPersonnelEffectResult(
     int WoundedUnavailable,
     int NoLastingIncapacity)
 {
+    // Les champs historiques restent ceux de la ligne de feu.
+    internal TacticalPersonnelGroupEffect Sheltered { get; init; }
+    internal TacticalPersonnelGroupEffect Reserve { get; init; }
+
     internal int TotalOperationalCasualties =>
-        checked(Killed + WoundedUnavailable);
+        checked(Killed + WoundedUnavailable
+            + Sheltered.TotalOperationalCasualties
+            + Reserve.TotalOperationalCasualties);
 }
 
 /// <summary>
 /// Consequences d'une phase de contacts.
-/// Les ressources militaires ne sont pas modifiees.
 /// </summary>
 internal sealed record TacticalPersonnelEffectsPhaseResult(
     long Hour,

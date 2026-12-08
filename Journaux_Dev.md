@@ -8902,3 +8902,28 @@ Les compagnies qui tiennent la première ligne peuvent remplacer des exposés av
 | `ExposureCompletionUsesOnlyReserveAndDoesNotLowerExposure` (4 cas) | Vérifier la réserve insuffisante ou vide, les cas à la cible et au-dessus, ainsi que l’abri, la profondeur et l’effectif physique. |
 | `ExposureCompletionRequiresAnEligibleFrontLineCompany` (4 cas) | Écarter séparément le soutien, la réserve, le transit et la déroute. |
 | `ExposureComplementAppliesAfterMovementArrival` | Vérifier qu’une arrivée réelle réglée à dix exposés débouche sur vingt-cinq exposés dans le même cycle. |
+
+# COMMIT #
+### Champ de bataille — Ligne de feu, abri et profondeur sous protection partielle
+
+Une compagnie peut puiser dans sa réserve pour reconstituer sa ligne de feu au quart de son effectif courant. Le tir direct distingue désormais les hommes en ligne, à l’abri et en réserve. Le créateur a approuvé ce changement en un seul lot de quatorze fichiers, par exception explicite à la limite habituelle de six.
+
+**Règle et modifications**
+
+- Seule la ligne de feu sert les armes. Elle garde sa probabilité et sa graine de tirage historiques. Se protéger ne réduit pas le nombre d’armes que le tireur engage.
+- L’abri partage l’emprise de la ligne. Le moteur calcule son occupation, puis lui applique l’interception. La réserve occupe une bande arrière sur le même front. Sa probabilité dépend de la part de coups qui reste dans le front, de la probabilité d’avoir échappé aux contacts des deux premiers groupes, de son occupation et du défilement.
+- Les trois tirages binomiaux successifs utilisent des graines distinctes et au plus un contact par coup. L’interception et le défilement admettent zéro et excluent un. Les facteurs de posture sont strictement positifs. Les valeurs d’abri et de profondeur sont provisoires.
+- Le moteur calcule les pertes par groupe, valide le lot à partir des répartitions au tir, débite l’effectif physique une seule fois et réconcilie chaque groupe avec ses propres pertes. Le complément suivant puise dans la réserve restante.
+
+**Tests ajoutés et raison d’être**
+
+| Témoin | Raison d’être |
+| --- | --- |
+| Bornes de défense et circonstances de tir identiques | Vérifier qu’un couvert à 90 % divise la probabilité en ligne par dix et qu’un tireur protégé engage autant d’armes. |
+| Abri et réserve sans ligne de feu | Vérifier séparément que ces deux groupes restent touchables. |
+| Profondeur à 300 m et cible décentrée | Vérifier que la réserve reste accessible dans les conditions ordinaires du jeu et que le modèle applique la proportion latérale. |
+| 33 hommes par groupe, réglages par défaut | Vérifier les probabilités d’abri et de réserve et le risque supérieur en ligne. |
+| Défilement renforcé et tir à la graine 42 | Vérifier l’effet du défilement, l’ordre des tirages, l’invariance de la ligne et la limite d’un contact par coup. |
+| Bilan des trois groupes et graine fixe | Vérifier le déterminisme des effets, le débit physique unique et l’imputation à chaque groupe. |
+| Répartition modifiée après le tir ou bilan invalide | Vérifier que le moteur rejette le lot de pertes avant tout débit. |
+| Complément horaire après des pertes en réserve | Vérifier que le complément utilise les seuls réservistes survivants. Les témoins d’usure partielle et totale isolent les pertes en ligne. |
