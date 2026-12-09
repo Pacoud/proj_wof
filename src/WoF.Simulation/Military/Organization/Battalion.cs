@@ -17,8 +17,11 @@ public sealed class Battalion
 
     public BattalionType Type { get; }
 
-    public Division? ParentDivision { get; private set; }
+    private Division? _directParentDivision;
 
+    public Regiment? ParentRegiment { get; private set; }
+
+    public Division? ParentDivision => ParentRegiment?.ParentDivision ?? _directParentDivision;
     public IReadOnlyList<Company> Companies =>
         _companiesView;
 
@@ -73,14 +76,22 @@ public sealed class Battalion
     internal void AttachTo(Division division)
     {
         ArgumentNullException.ThrowIfNull(division);
+        EnsureUnattached();
+        _directParentDivision = division;
+    }
 
-        if (ParentDivision != null)
-        {
-            throw new InvalidOperationException(
-                "Battalion already belongs to a division.");
-        }
+    internal void AttachTo(Regiment regiment)
+    {
+        ArgumentNullException.ThrowIfNull(regiment);
+        EnsureUnattached();
+        ParentRegiment = regiment;
+    }
 
-        ParentDivision = division;
+    private void EnsureUnattached()
+    {
+        // Un régiment en assemblage compte déjà comme parent direct.
+        if (_directParentDivision is not null || ParentRegiment is not null)
+            throw new InvalidOperationException("Battalion already belongs to a formation.");
     }
 
 

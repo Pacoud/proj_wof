@@ -14,7 +14,12 @@ public sealed class Division
 
     public DivisionComposition Composition { get; }
 
+    private readonly List<Regiment> _regiments = new();
+
+    // Vue aplatie de tous les bataillons, dans l'ordre de rattachement à la division.
     private readonly List<Battalion> _battalions = new();
+
+    public IReadOnlyList<Regiment> Regiments { get; }
 
     public IReadOnlyList<Battalion> Battalions { get; }
 
@@ -120,7 +125,8 @@ public sealed class Division
         );
 
         Battalions = _battalions.AsReadOnly();
-    }
+        Regiments = _regiments.AsReadOnly();
+            }
 
     
     public void AddBattalion(Battalion battalion)
@@ -151,6 +157,31 @@ public sealed class Division
         _battalions.Add(battalion);
     }
 
+    public void AddRegiment(Regiment regiment)
+    {
+        ArgumentNullException.ThrowIfNull(regiment);
+
+        if (ResourceMode == DivisionResourceMode.Hierarchical)
+            throw new InvalidOperationException("Cannot alter an active hierarchical organization.");
+
+        if (regiment.ParentDivision is not null)
+            throw new InvalidOperationException("Regiment already belongs to a division.");
+
+        if (regiment.Battalions.Count == 0)
+            throw new InvalidOperationException("Regiment has no battalions.");
+
+        if (_regiments.Any(existing => existing.Id == regiment.Id))
+            throw new InvalidOperationException("Regiment ID already exists in this division.");
+
+        // La liste propre au régiment garantit déjà l'unicité de ses identifiants.
+        var existingBattalionIds = _battalions.Select(battalion => battalion.Id).ToHashSet();
+        if (regiment.Battalions.Any(battalion => existingBattalionIds.Contains(battalion.Id)))
+            throw new InvalidOperationException("Battalion ID already exists in this division.");
+
+        regiment.AttachTo(this);
+        _regiments.Add(regiment);
+        _battalions.AddRange(regiment.Battalions);
+    }
 
     public bool TryStartMovement(
         Province destination,

@@ -8928,7 +8928,7 @@ Une compagnie peut puiser dans sa réserve pour reconstituer sa ligne de feu au 
 | Répartition modifiée après le tir ou bilan invalide | Vérifier que le moteur rejette le lot de pertes avant tout débit. |
 | Complément horaire après des pertes en réserve | Vérifier que le complément utilise les seuls réservistes survivants. Les témoins d’usure partielle et totale isolent les pertes en ligne. |
 
-# COMMIT #
+# COMMIT 1aa5be72c166e32c0cc80f49cf079310f468e3cd #
 ### Champ de bataille — Engagement d’une compagnie de réserve du bataillon
 
 Une bataille tactique préparée peut activer l’engagement d’une compagnie de réserve en fournissant un profil de mouvement lors de son rattachement. Le scénario indique le secteur à tenir. Le bataillon peut alors faire partir une compagnie de sa propre réserve et le moteur la suit jusqu’à son arrivée.
@@ -8944,3 +8944,24 @@ Une bataille tactique préparée peut activer l’engagement d’une compagnie d
 | --- | --- |
 | `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (sans profil) | Observer la demande réelle et vérifier que le déploiement reste en réserve, dans son secteur d’origine. |
 | `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (avec profil) | Vérifier que le tick approuve la demande pour la réserve du même bataillon, puis fait arriver le même déploiement en première ligne au tick suivant. |
+
+# COMMIT #
+### Organisation des troupes — Rattachement des régiments
+
+Une division peut recevoir un régiment assemblé avec ses bataillons. Le cas de référence reprend les trois bataillons du régiment d’infanterie américain de 1944. Le scénario définit la composition du régiment.
+
+**Règle et modifications**
+
+- `Regiment` relie ses bataillons. Son rattachement à une division fixe sa liste de bataillons.
+- La division valide le régiment et tous les identifiants avant de le rattacher. Elle expose une vue en lecture seule de l’ensemble de ses bataillons, directs ou régimentaires, dans l’ordre des rattachements.
+- Chaque bataillon remonte vers son régiment et vers sa division selon son rattachement. Les compagnies et leurs inventaires restent les objets utilisés par les totaux et l’index des pertes.
+
+**Tests ajoutés et raison d’être**
+
+| Témoin | Raison d’être |
+| --- | --- |
+| Construction et trois bataillons de référence | Vérifier les métadonnées, les parents par référence et l’ordre de la vue divisionnaire. |
+| Parents exclusifs et identifiants | Refuser le double rattachement et les doublons à l’échelle prévue. |
+| Rattachement d’un lot contenant une collision | Vérifier le refus atomique face à un bataillon direct ou régimentaire et la possibilité de rattacher ensuite le régiment ailleurs. |
+| Assemblage et activation | Refuser un régiment vide, figer le régiment une fois rattaché et préserver le gel après activation des ressources hiérarchiques. |
+| Ressources et pertes | Vérifier le parcours des mêmes compagnies, avec et sans régiment, dans les deux modes de ressources. |
