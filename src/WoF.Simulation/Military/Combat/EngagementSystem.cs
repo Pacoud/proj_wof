@@ -1720,17 +1720,19 @@ public sealed class EngagementSystem
     }
 
     /// <summary>
-    /// Construit et rattache une bataille sur demande, à partir de sa préparation.
+    /// Construit et rattache la bataille préparée.
+    /// Le scénario peut activer les renforts du bataillon avec un profil de mouvement.
     /// </summary>
     internal EngagementBattleBuildResult AttachPreparedTacticalBattle(
-        EngagementBattlePreparation preparation)
+        EngagementBattlePreparation preparation,
+        TacticalReactionMovementProfile? battalionReserveMovement = null)
     {
         var built = EngagementBattleBuilder.BuildPrepared(preparation);
         var battle = built.Battle;
         ulong baseSeed = TacticalHourlyCombatSettings.CombatSeed(
             built.Layout.Grid.Descriptor.ProvinceSeed,
             battle.Engagement.StartHour);
-        var settings = TacticalHourlyCombatSettings.CreateDefault(baseSeed);
+        var settings = TacticalHourlyCombatSettings.CreateDefault(baseSeed, battalionReserveMovement);
         var perception = new TacticalPerceptionState(battle);
 
         // Le cycle horaire utilise la diplomatie courante de ce système.

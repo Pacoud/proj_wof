@@ -43,8 +43,13 @@ internal sealed class TacticalHourlyCombatSettings
     internal static ulong CombatSeed(ulong provinceSeed, long startHour) =>
         DeterministicRandom.Hash(provinceSeed, CombatSeedDomain, startHour);
 
-    /// <summary>Réglages provisoires du benchmark de densité, avec la graine choisie par l'appelant.</summary>
-    internal static TacticalHourlyCombatSettings CreateDefault(ulong baseSeed)
+    /// <summary>
+    /// Réglages provisoires issus du benchmark de densité.
+    /// Le profil facultatif active les renforts du bataillon.
+    /// </summary>
+    internal static TacticalHourlyCombatSettings CreateDefault(
+        ulong baseSeed,
+        TacticalReactionMovementProfile? battalionReserveMovement = null)
     {
         return new TacticalHourlyCombatSettings(
             detection: new TacticalDetectionProfile(
@@ -72,8 +77,11 @@ internal sealed class TacticalHourlyCombatSettings
                 priorityFrontMultiplier: 2, holdThreshold: 60, riskThreshold: 30),
             battalionReactions: new TacticalBattalionReactionProfile(
                 criticalConfirmationHours: 2, recoveryConfirmationHours: 2, recoveryMargin: 10),
-            // La référence de densité utilise des compagnies immobiles.
-            reactionMovement: null, enableMobileCombat: false, enableAutomaticReinforcements: false);
+
+            // Un scénario peut fournir le profil qui active les renforts du bataillon.
+            reactionMovement: battalionReserveMovement,
+            enableMobileCombat: false,
+            enableAutomaticReinforcements: battalionReserveMovement is not null);
     }
 
     internal TacticalHourlyCombatSettings(

@@ -77,6 +77,91 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(built.Layout.CellIndices.Count, control.BattlefieldGauge.TotalWeight);
     }
 
+        [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled(bool enableReserveMovement)
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        var preparation = Prepare(scenario);
+        var built = enableReserveMovement
+            ? scenario.System.AttachPreparedTacticalBattle(
+                preparation, new TacticalReactionMovementProfile(metersPerHour: 1_000_000))
+            : scenario.System.AttachPreparedTacticalBattle(preparation);
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        var battalion = scenario.First.Battalions[0];
+        var deployments = battle.GetBattalionDeployments(battalion);
+        var destination = deployments
+            .Where(deployment => deployment.Role == CompanyDeploymentRole.FrontLine)
+            .OrderBy(deployment => deployment.Company.Id)
+            .First().Sector;
+        var reserve = Assert.Single(deployments,
+            deployment => deployment.Role == CompanyDeploymentRole.Reserve);
+        var origin = reserve.Sector;
+        var company = reserve.Company;
+        int personnel = company.Composition!.Manpower.Current;
+        Assert.NotSame(origin, destination);
+
+        // Le scénario fournit sa mission et fixe l'état initial des compagnies de ce secteur.
+        battle.BattalionAssessments.SetPrioritySector(battalion, destination);
+        foreach (var deployment in deployments.Where(deployment =>
+            ReferenceEquals(deployment.Sector, destination)
+            && deployment.Role == CompanyDeploymentRole.FrontLine))
+        {
+            deployment.Company.Cohesion = 0;
+        }
+
+        engine.Tick();
+        Assert.DoesNotContain(orchestrator.LastBattalionReactionPhase!.Requests,
+            request => request.Type == TacticalBattalionReactionType.Reinforce);
+        Assert.False(reserve.IsInTransit);
+
+        engine.Tick();
+        var request = Assert.Single(orchestrator.LastBattalionReactionPhase!.Requests,
+            request => request.Type == TacticalBattalionReactionType.Reinforce);
+        Assert.Same(battalion, request.Battalion);
+        Assert.Same(destination, request.Sector);
+        Assert.Same(reserve, Assert.Single(request.ReserveCandidates));
+        Assert.Same(origin, reserve.Sector);
+        Assert.Equal(CompanyDeploymentRole.Reserve, reserve.Role);
+
+        if (!enableReserveMovement)
+        {
+            Assert.Null(orchestrator.ReactionExecution);
+            Assert.Null(orchestrator.LastAutomaticReinforcementPhase);
+            Assert.False(reserve.IsInTransit);
+            return;
+        }
+
+        // L'approbation enregistre l'ordre sur le déploiement déjà présent.
+        var phase = Assert.IsType<TacticalAutomaticReinforcementPhaseResult>(
+            orchestrator.LastAutomaticReinforcementPhase);
+        var decision = Assert.Single(phase.Decisions);
+        Assert.Equal(TacticalAutomaticReinforcementStatus.Approved, decision.Status);
+        Assert.Same(request, decision.Request);
+        var order = Assert.IsType<TacticalSectorMovementOrder>(decision.Movement);
+        Assert.Equal(request.Hour, order.IssuedHour);
+        Assert.Equal(order.IssuedHour + 1, order.ArrivalHour);
+        Assert.Same(reserve, order.Company);
+        Assert.Same(origin, order.Origin);
+        Assert.Same(destination, order.Destination);
+        Assert.True(reserve.IsInTransit);
+
+        // Au tick suivant, la compagnie conserve son identité et prend le rôle de première ligne.
+        engine.Tick();
+        var completion = Assert.Single(orchestrator.LastMovementPhase!.Completed);
+        Assert.Same(order, completion.Order);
+        Assert.Equal(TacticalMovementOutcome.Arrived, completion.Outcome);
+        Assert.Same(reserve, battle.FindDeployment(company));
+        Assert.Same(battalion, company.ParentBattalion);
+        Assert.Same(destination, reserve.Sector);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, reserve.Role);
+        Assert.False(reserve.IsInTransit);
+        Assert.Equal(personnel, company.Composition!.Manpower.Current);
+    }
+
     [Fact]
     public void StalePreparationDoesNotSwitchCombatMode()
     {

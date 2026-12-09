@@ -8881,7 +8881,7 @@ Un renfort qui arrive en province ou au contact sur liaison peut rejoindre une b
 | `TacticalAttachmentWithoutPlacementContextKeepsReinforcementWaiting` (deux modes) | Vérifier l’attente avec un rattachement manuel ou un orchestrateur enregistré seul. |
 | `PerceptionAcceptsDeploymentAddedByAdmission` (deux rôles) | Vérifier la perception de H+1 et, dans le témoin en première ligne, une localisation qui désigne exactement le nouveau déploiement. |
 
-# COMMIT #
+# COMMIT 51d746061823125ab4efe9394f3475d8ce6717a5 #
 ### Champ de bataille — Complément horaire d’exposition
 
 Les compagnies qui tiennent la première ligne peuvent remplacer des exposés avant le tir suivant en puisant dans leur réserve interne. En un seul lot de huit fichiers, documents et journal compris, par exception à la limite habituelle de six.
@@ -8903,7 +8903,7 @@ Les compagnies qui tiennent la première ligne peuvent remplacer des exposés av
 | `ExposureCompletionRequiresAnEligibleFrontLineCompany` (4 cas) | Écarter séparément le soutien, la réserve, le transit et la déroute. |
 | `ExposureComplementAppliesAfterMovementArrival` | Vérifier qu’une arrivée réelle réglée à dix exposés débouche sur vingt-cinq exposés dans le même cycle. |
 
-# COMMIT #
+# COMMIT 3937ddd0d6e9ba8b87f8e205e2417edc9e724b54 #
 ### Champ de bataille — Ligne de feu, abri et profondeur sous protection partielle
 
 Une compagnie peut puiser dans sa réserve pour reconstituer sa ligne de feu au quart de son effectif courant. Le tir direct distingue désormais les hommes en ligne, à l’abri et en réserve. Le créateur a approuvé ce changement en un seul lot de quatorze fichiers, par exception explicite à la limite habituelle de six.
@@ -8927,3 +8927,20 @@ Une compagnie peut puiser dans sa réserve pour reconstituer sa ligne de feu au 
 | Bilan des trois groupes et graine fixe | Vérifier le déterminisme des effets, le débit physique unique et l’imputation à chaque groupe. |
 | Répartition modifiée après le tir ou bilan invalide | Vérifier que le moteur rejette le lot de pertes avant tout débit. |
 | Complément horaire après des pertes en réserve | Vérifier que le complément utilise les seuls réservistes survivants. Les témoins d’usure partielle et totale isolent les pertes en ligne. |
+
+# COMMIT #
+### Champ de bataille — Engagement d’une compagnie de réserve du bataillon
+
+Une bataille tactique préparée peut activer l’engagement d’une compagnie de réserve en fournissant un profil de mouvement lors de son rattachement. Le scénario indique le secteur à tenir. Le bataillon peut alors faire partir une compagnie de sa propre réserve et le moteur la suit jusqu’à son arrivée.
+
+**Règle et modifications**
+
+- Le profil facultatif passe de `AttachPreparedTacticalBattle` aux réglages de l’orchestrateur enregistré. Sa présence active le mouvement de réaction et l’approbation automatique des renforts. Les appels sans profil conservent les réglages habituels.
+- Le cycle horaire utilise la demande, l’approbation et le mouvement existants. La compagnie approuvée conserve son déploiement et son bataillon. Elle passe en première ligne à l’arrivée dans le secteur demandé.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (sans profil) | Observer la demande réelle et vérifier que le déploiement reste en réserve, dans son secteur d’origine. |
+| `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (avec profil) | Vérifier que le tick approuve la demande pour la réserve du même bataillon, puis fait arriver le même déploiement en première ligne au tick suivant. |

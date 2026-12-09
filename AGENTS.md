@@ -5,7 +5,7 @@ WoF est un prototype de jeu de simulation militaire, développé par itérations
 ## Reprendre le travail
 
 1. Lire la section « Reprise », en tête de [docs/ETAT_PROJET.md](docs/ETAT_PROJET.md). Le reste du fichier est une archive.
-2. Vérifier `git log` et `git status --short` : la synthèse peut avoir vieilli.
+2. Vérifier `git log` et `git status --short` : la synthèse peut avoir vieilli. Ouvrir [le guide de saisie](docs/ITERATION_EN_COURS.md) au besoin, si la Reprise indique que le lot est en cours de saisie ou de vérification.
 3. Pour une tâche de conception ou d'implémentation, lire [docs/CONCEPTION_WOF.md](docs/CONCEPTION_WOF.md), en commençant par « Décisions des 21–22 novembre 2026 », qui prévaut sur le reste. Pour le terrain tactique, lire aussi les sections 6 à 9 de [docs/CONCEPTION_CHAMP_DE_BATAILLE.md](docs/CONCEPTION_CHAMP_DE_BATAILLE.md), puis les autres sections utiles.
 4. Au besoin seulement : [docs/CHRONOLOGIE_DECISIONS.md](docs/CHRONOLOGIE_DECISIONS.md) (origine des choix), la section 16 de `docs/CONCEPTION_WOF.md` (écarts connus entre conception et code), les sections utiles de [Journaux_Dev.md](Journaux_Dev.md) (jamais tout le journal), `docs/passation/` (transcriptions sources, pour vérifier un point précis). `docs/archive/` garde les anciens points de reprise : n'y chercher qu'un point précis.
 5. Avant toute mesure de performance, lire [docs/MESURES.md](docs/MESURES.md).
@@ -28,8 +28,10 @@ Le code et les résultats d'exécution prouvent ce qui existe et fonctionne. Une
 Méthode du 22 novembre 2026 (§13 de `docs/CONCEPTION_WOF.md`). Une itération couvre un seul concept et 3 à 6 fichiers, documentation comprise. Préférer la solution la plus simple ; pas d'optimisation ni de mise à jour ciblée sans mesure qui la justifie.
 
 1. L'agent propose le périmètre et attend l'accord. Il ne lance jamais l'itération suivante de lui-même.
-2. Il fournit les blocs de code commentés, avec leur emplacement, et l'entrée du journal. Le créateur les saisit.
+2. Après l'accord, il écrit les blocs commentés, leurs emplacements et l'entrée du journal dans [`docs/ITERATION_EN_COURS.md`](docs/ITERATION_EN_COURS.md). Il précise le commit de départ et relie le guide depuis la Reprise. Le créateur saisit le code, les tests et le journal.
 3. Après la saisie, l'agent compile en Release, lance les tests, puis vérifie par mutations jetables : chaque règle nouvelle doit faire échouer au moins un test. Il rapporte le nombre de mutations et celles qui survivent.
+
+Le guide compte parmi les fichiers du lot. Le créateur le commite avec l'itération. Le guide reste disponible jusqu'à l'accord sur le lot suivant, puis l'agent remplace son contenu. Les versions précédentes restent dans l'historique Git.
 
 ### Contenu d'une proposition
 
@@ -58,7 +60,7 @@ Une correction apportée après le build, les tests ou un audit s'intègre à l'
 
 ## Droits et limites
 
-- **Sans demander :** mettre à jour les documents de conception (`docs/CONCEPTION_WOF.md`, `docs/CONCEPTION_CHAMP_DE_BATAILLE.md`) pour consigner les décisions validées, et tenir `docs/ETAT_PROJET.md` à jour (autorisation permanente du 3 décembre 2026). Lancer les compilations et tests nécessaires sans redemander pour chaque commande, en respectant les approbations techniques de l'environnement.
+- **Sans demander :** mettre à jour les documents de conception (`docs/CONCEPTION_WOF.md`, `docs/CONCEPTION_CHAMP_DE_BATAILLE.md`) pour consigner les décisions validées, et tenir `docs/ETAT_PROJET.md` à jour (autorisation permanente du 3 décembre 2026). Après accord sur le lot, écrire et mettre à jour son guide dans `docs/ITERATION_EN_COURS.md`. Lancer les compilations et tests nécessaires sans redemander pour chaque commande, en respectant les approbations techniques de l'environnement.
 - **Avec autorisation explicite pour la tâche :** modifier directement `src/`, `tests/` ou `Journaux_Dev.md` ; effacer des changements, changer de branche, committer ou pousser. Un nom de commit peut être suggéré, en une phrase simple en français.
 - **Audit en lecture seule :** ne modifier aucun fichier et ne pas appliquer les corrections ; présenter constats, preuves et limites des vérifications.
 - Préserver les modifications locales. Éviter refactorings annexes, changements de dépendances et reformatages massifs.
