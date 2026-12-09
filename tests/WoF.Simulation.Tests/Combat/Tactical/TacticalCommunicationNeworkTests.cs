@@ -35,7 +35,8 @@ public sealed class TacticalCommunicationNetworkTests
         string name,
         Country country,
         Province province,
-        int battalions)
+        int battalions,
+        bool regimental = false)
     {
         var division = new Division(
             name,
@@ -48,6 +49,8 @@ public sealed class TacticalCommunicationNetworkTests
                 infantryEquipment: 0,
                 artillery: 0,
                 tanks: 0));
+
+        var regiment = regimental ? new Regiment(1, "Régiment 1") : null;
 
         for (int i = 1; i <= battalions; i++)
         {
@@ -62,24 +65,30 @@ public sealed class TacticalCommunicationNetworkTests
                 CompanyType.Infantry,
                 new CompanyComposition(manpower: 100)));
 
-            division.AddBattalion(battalion);
+            if (regiment is null)
+                division.AddBattalion(battalion);
+            else
+                regiment.AddBattalion(battalion);
         }
+
+        if (regiment is not null)
+            division.AddRegiment(regiment);
 
         division.EnableHierarchicalResources();
         return division;
     }
 
-    private static Scenario CreateScenario()
+    private static Scenario CreateScenario(bool regimental = false)
     {
         var france = new Country(1, "France");
         var germany = new Country(2, "Germany");
         var province = new Province(1, "Battle");
 
         var french = MakeDivision(
-            "France", france, province, 2);
+            "France", france, province, 2, regimental);
 
         var german = MakeDivision(
-            "Germany", germany, province, 1);
+            "Germany", germany, province, 1, regimental);
 
         var diplomacy = new DiplomacySystem();
         diplomacy.DeclareWar(france, germany);
@@ -237,6 +246,185 @@ public sealed class TacticalCommunicationNetworkTests
         Assert.Equal(40L, alternative.TotalMinutes);
         Assert.Same(s.Courier, Assert.Single(alternative.Hops));
         Assert.Equal(searches + 1, s.Router.SearchCount);
+    }
+
+    private static TacticalCommunicationLink ConnectRegiment(
+        Scenario scenario, Regiment regiment, int ingressDelayMinutes = 7)
+    {
+        var node = scenario.Network.ForRegiment(regiment);
+        var ingress = scenario.Network.AddDirectedLink(
+            scenario.BattalionNode, node, TacticalCommunicationMedium.Courier, ingressDelayMinutes);
+        scenario.Network.AddDirectedLink(
+            node, scenario.DivisionNode, TacticalCommunicationMedium.FieldTelephone, delayMinutes: 10);
+        return ingress;
+    }
+
+    [Fact]
+    public void RegimentalReportReachesEachRecipientAtItsOwnMinute()
+    {
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var ingress = ConnectRegiment(s, regiment);
+
+        // Le trajet direct existe et arriverait à la division à la minute 75.
+        var directRoute = Assert.IsType<TacticalCommunicationRoute>(
+            s.Router.FindRoute(s.BattalionNode, s.DivisionNode));
+        Assert.Same(s.DivisionNode, Assert.Single(directRoute.Hops).To);
+        Assert.Equal(10L, directRoute.TotalMinutes);
+        Assert.Equal(TacticalCommunicationNodeKind.Regiment, ingress.To.Kind);
+
+        var observed = Observe(s, hour: 1);
+        Assert.True(s.Relay.Publish(s.Source, observed, currentMinute: 60));
+        s.Relay.Step(64);
+        Assert.Empty(s.Relay.GetBattalionReports(s.BattalionA));
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+
+        s.Relay.Step(65);
+        var battalionReport = Assert.Single(s.Relay.GetBattalionReports(s.BattalionA));
+        Assert.Equal(65L, battalionReport.ReceivedMinute);
+        Assert.Equal(s.BattalionA.Id, battalionReport.SourceBattalionId);
+        Assert.Equal(s.Source.Company.Id, battalionReport.SourceCompanyId);
+        Assert.Equal(observed with
+        {
+            IsCurrentlyObserved = false,
+            CurrentObservationLevel = null,
+            CurrentObservedSectorId = null
+        }, battalionReport.Contact);
+
+        s.Relay.Step(71);
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        s.Relay.Step(72);
+        Assert.Equal(battalionReport with { ReceivedMinute = 72 },
+            Assert.Single(s.Relay.GetRegimentReports(regiment)));
+        Assert.Empty(s.Relay.GetRegimentReports(s.Enemy.Company.ParentBattalion!.ParentRegiment!));
+
+        s.Relay.Step(81);
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        s.Relay.Step(82);
+        Assert.Equal(battalionReport with { ReceivedMinute = 82 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(3L, s.Relay.DeliveredHopCount);
+        Assert.Equal(0, s.Relay.PendingMessageCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RegimentalLinkFailureDoesNotUseTheDirectDivisionLink(bool interruptedInFlight)
+    {
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var ingress = ConnectRegiment(s, regiment);
+        var observed = Observe(s, hour: 1);
+        Assert.True(s.Relay.Publish(s.Source, observed, currentMinute: 60));
+
+        if (interruptedInFlight)
+            s.Relay.Step(65);
+
+        s.Network.SetOperational(ingress, false);
+        s.Relay.Step(100);
+
+        Assert.Equal(65L, Assert.Single(s.Relay.GetBattalionReports(s.BattalionA)).ReceivedMinute);
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        Assert.Equal(interruptedInFlight ? 1L : 0L, s.Relay.DroppedHopCount);
+        Assert.Equal(interruptedInFlight ? 0L : 1L, s.Relay.RoutingFailureCount);
+        Assert.Equal(0, s.Relay.PendingMessageCount);
+    }
+
+    [Fact]
+    public void TransitThroughDivisionDoesNotDeliverTheRegimentalPacket()
+    {
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var node = s.Network.ForRegiment(regiment);
+
+        // Pour joindre le régiment, le premier paquet peut emprunter le nœud divisionnaire.
+        s.Network.AddDirectedLink(s.DivisionNode, node,
+            TacticalCommunicationMedium.Courier, delayMinutes: 50);
+        s.Network.AddDirectedLink(node, s.DivisionNode,
+            TacticalCommunicationMedium.FieldTelephone, delayMinutes: 10);
+        Assert.True(s.Relay.Publish(s.Source, Observe(s, hour: 1), currentMinute: 60));
+
+        s.Relay.Step(75);
+        Assert.Equal(2L, s.Relay.DeliveredHopCount);
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+
+        s.Relay.Step(125);
+        var regimentalReport = Assert.Single(s.Relay.GetRegimentReports(regiment));
+        Assert.Equal(125L, regimentalReport.ReceivedMinute);
+        Assert.Equal(1L, regimentalReport.Contact.LastObservedHour);
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+
+        s.Relay.Step(135);
+        Assert.Equal(regimentalReport with { ReceivedMinute = 135 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(4L, s.Relay.DeliveredHopCount);
+    }
+
+    [Fact]
+    public void OlderPacketCannotReplaceOrLeaveTheRegimentAfterNewerReception()
+    {
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var slow = ConnectRegiment(s, regiment, ingressDelayMinutes: 80);
+        var first = Observe(s, hour: 1);
+        Assert.True(s.Relay.Publish(s.Source, first, currentMinute: 60));
+        s.Relay.Step(65);
+
+        // Ce lien plus rapide sert au deuxième paquet. Le premier reste en transit.
+        s.Network.AddDirectedLink(s.BattalionNode, slow.To,
+            TacticalCommunicationMedium.FieldTelephone, delayMinutes: 2);
+        var second = Observe(s, hour: 2);
+        Assert.Equal(first.TrackId, second.TrackId);
+        Assert.True(s.Relay.Publish(s.Source, second, currentMinute: 120));
+
+        s.Relay.Step(137);
+        var newer = Assert.Single(s.Relay.GetRegimentReports(regiment));
+        Assert.Equal(127L, newer.ReceivedMinute);
+        Assert.Equal(2L, newer.Contact.LastObservedHour);
+        Assert.Equal(newer with { ReceivedMinute = 137 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(1, s.Relay.PendingMessageCount);
+
+        s.Relay.Step(145);
+        Assert.Equal(newer, Assert.Single(s.Relay.GetRegimentReports(regiment)));
+        Assert.Equal(newer with { ReceivedMinute = 137 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(5L, s.Relay.DeliveredHopCount);
+        Assert.Equal(0, s.Relay.PendingMessageCount);
+    }
+
+    [Fact]
+    public void RegimentNodeRequiresTheExactRegimentRepresentedInThisBattle()
+    {
+        var s = CreateScenario(regimental: true);
+        var friendly = s.BattalionA.ParentRegiment!;
+        var opposing = s.Enemy.Company.ParentBattalion!.ParentRegiment!;
+        Assert.Equal(friendly.Id, opposing.Id);
+
+        var friendlyNode = s.Network.ForRegiment(friendly);
+        Assert.Same(friendlyNode, s.Network.ForRegiment(friendly));
+        Assert.NotSame(friendlyNode, s.Network.ForRegiment(opposing));
+        Assert.Throws<InvalidOperationException>(() => s.Network.AddDirectedLink(
+            friendlyNode, s.Network.ForDivision(s.German),
+            TacticalCommunicationMedium.Courier, delayMinutes: 7));
+
+        // Les deux divisions participent. Seul le régiment ami a ici un déploiement.
+        var partialBattle = new TacticalBattle(s.Battle.Engagement, s.Battle.Battlefield);
+        partialBattle.DeployCompany(s.Source.Company, s.Source.Sector, CompanyDeploymentRole.FrontLine);
+        var partialNetwork = new TacticalCommunicationNetwork(partialBattle);
+        Assert.Equal(TacticalCommunicationNodeKind.Regiment, partialNetwork.ForRegiment(friendly).Kind);
+        Assert.Throws<InvalidOperationException>(() => partialNetwork.ForRegiment(opposing));
+
+        var foreignScenario = CreateScenario(regimental: true);
+        var foreign = foreignScenario.BattalionA.ParentRegiment!;
+        Assert.Equal(friendly.Id, foreign.Id);
+        Assert.Throws<InvalidOperationException>(() => s.Network.ForRegiment(foreign));
+        Assert.Throws<InvalidOperationException>(() => s.Relay.GetRegimentReports(foreign));
     }
 
     [Fact]

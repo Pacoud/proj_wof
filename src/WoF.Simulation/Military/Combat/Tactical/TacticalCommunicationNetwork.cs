@@ -15,7 +15,8 @@ public enum TacticalCommunicationNodeKind
 {
     Company,
     Battalion,
-    Division
+    Division,
+    Regiment
 }
 
 public sealed class TacticalCommunicationNode
@@ -126,6 +127,21 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
             TacticalCommunicationNodeKind.Battalion);
     }
 
+    public TacticalCommunicationNode ForRegiment(
+        Regiment regiment)
+    {
+        ArgumentNullException.ThrowIfNull(regiment);
+
+        if (regiment.ParentDivision is null
+            || !_battle.Engagement.Participants.Contains(regiment.ParentDivision)
+            || !_battle.Deployments.Any(deployment => ReferenceEquals(
+                deployment.Company.ParentBattalion?.ParentRegiment, regiment)))
+        {
+            throw new InvalidOperationException("Regiment is outside this battle.");
+        }
+
+        return GetOrCreate(regiment, TacticalCommunicationNodeKind.Regiment);
+    }
     public TacticalCommunicationNode ForDivision(
         Division division)
     {
@@ -271,6 +287,9 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
 
             TacticalCommunicationNodeKind.Division =>
                 (Division)node.Formation,
+
+            TacticalCommunicationNodeKind.Regiment =>
+                ((Regiment)node.Formation).ParentDivision!,
 
             _ => throw new InvalidOperationException(
                 "Unsupported communication node.")

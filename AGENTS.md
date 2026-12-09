@@ -56,6 +56,10 @@ Toute affirmation sur le code existant cite son emplacement `fichier:ligne`, rel
 
 Chaque itération principale a une entrée dans `Journaux_Dev.md` : un court paragraphe d'introduction, « Règle et modifications », puis un tableau « Tests ajoutés et raison d'être ». Pas de rubrique « Validation ». Laisser la ligne `# COMMIT #` vide ; le hash est reporté à la saisie suivante.
 
+Dans « Règle et modifications », expliquer ce qui change et comment le code le réalise. Nommer les classes et méthodes utiles pour suivre l’exécution, et préciser comment elles collaborent, par exemple quelle interface une classe implémente, à quel service elle délègue ou quelle structure de données elle utilise. Indiquer l’invariant ou le résultat que ce choix permet d’obtenir. Appliquer le même niveau de détail aux correctifs.
+
+Adapter la longueur à la complexité. Quelques phrases peuvent suffire. Une quinzaine à une vingtaine de lignes d’explication technique est acceptable quand cela aide à comprendre le mécanisme. Développer davantage un changement structurant si sa compréhension le demande.
+
 Une correction apportée après le build, les tests ou un audit s'intègre à l'entrée de l'itération concernée, sous le titre exact **Correctifs Post build et tests** : raisons, objectifs, modifications réellement effectuées, tests ajoutés avec leur rôle en une phrase. Pas d'entrée principale séparée pour une sous-itération corrective.
 
 ## Droits et limites

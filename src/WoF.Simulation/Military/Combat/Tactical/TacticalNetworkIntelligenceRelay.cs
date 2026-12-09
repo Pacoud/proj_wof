@@ -20,6 +20,7 @@ public sealed class TacticalNetworkIntelligenceRelay
     private enum DeliveryKind
     {
         OriginBattalion,
+        OriginRegiment,
         OriginDivision,
         SharedBattalion
     }
@@ -64,6 +65,14 @@ public sealed class TacticalNetworkIntelligenceRelay
             (CompanyDeployment Source, int TrackId),
             TacticalNetworkReport>>
         _divisionReports =
+            new(ReferenceEqualityComparer.Instance);
+
+    private readonly Dictionary<
+        Regiment,
+        Dictionary<
+            (CompanyDeployment Source, int TrackId),
+            TacticalNetworkReport>>
+        _regimentReports =
             new(ReferenceEqualityComparer.Instance);
 
     private long _sequence;
@@ -295,97 +304,75 @@ public sealed class TacticalNetworkIntelligenceRelay
     {
         if (packet.Kind == DeliveryKind.OriginDivision)
         {
-            StoreDivision(
-                packet.OriginDivision,
-                packet,
-                minute);
+            StoreReport(_divisionReports, packet.OriginDivision, packet, minute);
             return;
         }
 
-        var battalion =
-            (Battalion)packet.Destination.Formation;
-
-        bool accepted = StoreBattalion(
-            battalion, packet, minute);
-
-        if (!accepted
-            || packet.Kind != DeliveryKind.OriginBattalion)
+        if (packet.Kind == DeliveryKind.OriginRegiment)
         {
+            var regiment = (Regiment)packet.Destination.Formation;
+            if (StoreReport(_regimentReports, regiment, packet, minute))
+                DispatchToDivision(packet, _network.ForRegiment(regiment), minute);
             return;
         }
 
-        // La division ne peut recevoir ce rapport
-        // qu'APRES sa reception par le bataillon.
-        var nextPacket = packet with
-        {
-            Destination = _network.ForDivision(
-                packet.OriginDivision),
-            Kind = DeliveryKind.OriginDivision
-        };
+        var battalion = (Battalion)packet.Destination.Formation;
+        bool accepted = StoreReport(_battalionReports, battalion, packet, minute);
 
-        Dispatch(
-            nextPacket,
-            _network.ForBattalion(battalion),
-            minute);
+        // Le partage explicite vers un voisin s'arrête à sa réception.
+        if (!accepted || packet.Kind != DeliveryKind.OriginBattalion)
+            return;
+
+        var from = _network.ForBattalion(battalion);
+        if (battalion.ParentRegiment is Regiment parentRegiment)
+        {
+            // Le régiment est le prochain destinataire de ce rapport.
+            var regimentalPacket = packet with
+            {
+                Destination = _network.ForRegiment(parentRegiment),
+                Kind = DeliveryKind.OriginRegiment
+            };
+            Dispatch(regimentalPacket, from, minute);
+            return;
+        }
+
+        DispatchToDivision(packet, from, minute);
     }
 
-    private bool StoreBattalion(
-        Battalion battalion,
+    private void DispatchToDivision(
+        Packet packet, TacticalCommunicationNode from, long minute)
+    {
+        var nextPacket = packet with
+        {
+            Destination = _network.ForDivision(packet.OriginDivision),
+            Kind = DeliveryKind.OriginDivision
+        };
+        Dispatch(nextPacket, from, minute);
+    }
+
+    private static bool StoreReport<TFormation>(
+        Dictionary<TFormation, Dictionary<(CompanyDeployment Source, int TrackId), TacticalNetworkReport>>
+            reportsByFormation,
+        TFormation formation,
         Packet packet,
         long minute)
+        where TFormation : class
     {
-        if (!_battalionReports.TryGetValue(
-            battalion, out var reports))
+        if (!reportsByFormation.TryGetValue(formation, out var reports))
         {
-            reports = new Dictionary<
-                (CompanyDeployment Source, int TrackId),
-                TacticalNetworkReport>();
-
-            _battalionReports.Add(battalion, reports);
+            reports = new();
+            reportsByFormation.Add(formation, reports);
         }
 
-        var key = (
-            Source: packet.Source,
-            TrackId: packet.Contact.TrackId);
-
+        var key = (Source: packet.Source, TrackId: packet.Contact.TrackId);
         if (reports.TryGetValue(key, out var old)
-            && old.Contact.LastObservedHour
-                >= packet.Contact.LastObservedHour)
+            && old.Contact.LastObservedHour >= packet.Contact.LastObservedHour)
         {
             return false;
         }
 
         reports[key] = CreateReport(packet, minute);
         return true;
-    }
-
-    private void StoreDivision(
-        Division division,
-        Packet packet,
-        long minute)
-    {
-        if (!_divisionReports.TryGetValue(
-            division, out var reports))
-        {
-            reports = new Dictionary<
-                (CompanyDeployment Source, int TrackId),
-                TacticalNetworkReport>();
-
-            _divisionReports.Add(division, reports);
-        }
-
-        var key = (
-            Source: packet.Source,
-            TrackId: packet.Contact.TrackId);
-
-        if (reports.TryGetValue(key, out var old)
-            && old.Contact.LastObservedHour
-                >= packet.Contact.LastObservedHour)
-        {
-            return;
-        }
-
-        reports[key] = CreateReport(packet, minute);
     }
 
     private static TacticalNetworkReport CreateReport(
@@ -398,43 +385,38 @@ public sealed class TacticalNetworkIntelligenceRelay
             minute);
     }
 
-    public IReadOnlyList<TacticalNetworkReport>
-        GetBattalionReports(Battalion battalion)
+    public IReadOnlyList<TacticalNetworkReport> GetBattalionReports(Battalion battalion)
     {
-        ArgumentNullException.ThrowIfNull(battalion);
         _network.ForBattalion(battalion);
-
-        if (!_battalionReports.TryGetValue(
-            battalion, out var reports))
-        {
-            return Array.Empty<TacticalNetworkReport>();
-        }
-
-        return Array.AsReadOnly(
-            reports.Values
-                .OrderBy(r => r.SourceBattalionId)
-                .ThenBy(r => r.SourceCompanyId)
-                .ThenBy(r => r.Contact.TrackId)
-                .ToArray());
+        return GetReports(_battalionReports, battalion);
     }
 
-    public IReadOnlyList<TacticalNetworkReport>
-        GetDivisionReports(Division division)
+    public IReadOnlyList<TacticalNetworkReport> GetRegimentReports(Regiment regiment)
     {
-        ArgumentNullException.ThrowIfNull(division);
-        _network.ForDivision(division);
+        _network.ForRegiment(regiment);
+        return GetReports(_regimentReports, regiment);
+    }
 
-        if (!_divisionReports.TryGetValue(
-            division, out var reports))
-        {
+    public IReadOnlyList<TacticalNetworkReport> GetDivisionReports(Division division)
+    {
+        _network.ForDivision(division);
+        return GetReports(_divisionReports, division);
+    }
+
+    private static IReadOnlyList<TacticalNetworkReport> GetReports<TFormation>(
+        Dictionary<TFormation, Dictionary<(CompanyDeployment Source, int TrackId), TacticalNetworkReport>>
+            reportsByFormation,
+        TFormation formation)
+        where TFormation : class
+    {
+        if (!reportsByFormation.TryGetValue(formation, out var reports))
             return Array.Empty<TacticalNetworkReport>();
-        }
 
         return Array.AsReadOnly(
             reports.Values
-                .OrderBy(r => r.SourceBattalionId)
-                .ThenBy(r => r.SourceCompanyId)
-                .ThenBy(r => r.Contact.TrackId)
+                .OrderBy(report => report.SourceBattalionId)
+                .ThenBy(report => report.SourceCompanyId)
+                .ThenBy(report => report.Contact.TrackId)
                 .ToArray());
     }
 

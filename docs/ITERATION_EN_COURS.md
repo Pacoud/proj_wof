@@ -1,583 +1,781 @@
-# WoF — Rattachement des régiments
+# WoF — Relais du renseignement par le régiment
 
-**Base de saisie** · `1aa5be72c166e32c0cc80f49cf079310f468e3cd`. Voir la [Reprise](ETAT_PROJET.md).
+**Base de saisie** · `f0af384eda75b8728265ff483d19aacf807b801a`. Voir la [Reprise](ETAT_PROJET.md).
 
-Le lot rend constructible la chaîne **Division → Régiment → Bataillon → Compagnie**. On ajoute les bataillons au régiment avant de le rattacher à la division. Le rattachement fixe sa liste de bataillons. Une division peut aussi recevoir des bataillons directs avec l’API utilisée par les scénarios existants.
+Un rapport de contact publié par une compagnie passe par son bataillon. Si ce bataillon appartient à un régiment, le régiment reçoit le rapport à son tour, puis l’achemine vers la division. Pour un bataillon directement rattaché à la division, le trajet reste le même. Les dates proviennent des liaisons configurées dans le scénario.
 
-**Repère historique.** Le régiment d’infanterie américain décrit dans la table du 26 février 1944 compte **trois bataillons d’infanterie**. Le test de référence construit ce trio. Dans WoF, le scénario définit le nombre de bataillons. `Division.AddRegiment` exige que le régiment ait au moins un bataillon avant son rattachement. L’organisation des unités propres au régiment relève d’un lot séparé. [War Department, T/O&E 7-11 du 26 février 1944, p. 1](https://www.militaryresearch.org/7-11%2026Feb44.pdf#page=1)
+Dans le témoin principal, l’émission à la minute 60 donne les réceptions aux minutes 65, 72 et 82. Les nouveaux tronçons du scénario utilisent le messager et le téléphone de campagne. Ce lot couvre le relais utilisé explicitement par un scénario. L’affectation des opérateurs radio du régiment, le raccordement au tick du jeu et les rapports d’état ami relèvent de lots distincts.
 
-Le créateur a approuvé l’exception de sept fichiers. Les trois sources, le test et le journal sont à saisir ci-dessous. Le guide et la Reprise sont déjà mis à jour. Les numéros de ligne se rapportent à la base de saisie. Dans chaque fichier, suivre les blocs de bas en haut.
+Le lot compte six fichiers. Les deux sources, les tests et l’entrée du journal sont à saisir ci-dessous. Le guide et la Reprise sont déjà mis à jour. Les numéros de ligne désignent les emplacements dans le commit de départ. Dans chaque fichier, suivre les blocs de bas en haut.
 
-## 1. Régiment
+## 1. Nœud de communication du régiment
 
-Créer `src/WoF.Simulation/Military/Organization/Regiment.cs` avec le contenu suivant. La collection expose les mêmes bataillons avant et après le rattachement.
+`src/WoF.Simulation/Military/Combat/Tactical/TacticalCommunicationNetwork.cs`
+
+Le nœud représente le régiment physique déjà rattaché à une division participante. La présence d’un déploiement rattaché à ce régiment est vérifiée par référence. La règle existante sur les liaisons entre pays s’applique à sa division.
+
+### Bloc 1.1 — résolution de la division, lignes 272 à 273
+
+À remplacer
 
 ```csharp
-namespace WoF.Simulation.Military.Organization;
+            TacticalCommunicationNodeKind.Division =>
+                (Division)node.Formation,
+```
 
-public sealed class Regiment
+À saisir
+
+```csharp
+            TacticalCommunicationNodeKind.Division =>
+                (Division)node.Formation,
+
+            TacticalCommunicationNodeKind.Regiment =>
+                ((Regiment)node.Formation).ParentDivision!,
+```
+
+### Bloc 1.2 — insérer avant la méthode de la ligne 129
+
+À remplacer
+
+```csharp
+    public TacticalCommunicationNode ForDivision(
+```
+
+À saisir
+
+```csharp
+    public TacticalCommunicationNode ForRegiment(
+        Regiment regiment)
+    {
+        ArgumentNullException.ThrowIfNull(regiment);
+
+        if (regiment.ParentDivision is null
+            || !_battle.Engagement.Participants.Contains(regiment.ParentDivision)
+            || !_battle.Deployments.Any(deployment => ReferenceEquals(
+                deployment.Company.ParentBattalion?.ParentRegiment, regiment)))
+        {
+            throw new InvalidOperationException("Regiment is outside this battle.");
+        }
+
+        return GetOrCreate(regiment, TacticalCommunicationNodeKind.Regiment);
+    }
+
+    public TacticalCommunicationNode ForDivision(
+```
+
+### Bloc 1.3 — types de nœuds, lignes 14 à 19
+
+À remplacer
+
+```csharp
+public enum TacticalCommunicationNodeKind
 {
-    private readonly List<Battalion> _battalions = new();
-
-    public int Id { get; }
-    public string Name { get; }
-    public Division? ParentDivision { get; private set; }
-    public IReadOnlyList<Battalion> Battalions { get; }
-
-    public Regiment(int id, string name)
-    {
-        if (id <= 0)
-            throw new ArgumentOutOfRangeException(nameof(id));
-
-        if (string.IsNullOrWhiteSpace(name))
-            throw new ArgumentException("Regiment name cannot be empty.", nameof(name));
-
-        Id = id;
-        Name = name;
-        Battalions = _battalions.AsReadOnly();
-    }
-
-    public void AddBattalion(Battalion battalion)
-    {
-        ArgumentNullException.ThrowIfNull(battalion);
-
-        // Le rattachement fixe l'ordre et la composition du régiment.
-        if (ParentDivision is not null)
-            throw new InvalidOperationException("Cannot add battalions to an attached regiment.");
-
-        if (_battalions.Any(existing => existing.Id == battalion.Id))
-            throw new InvalidOperationException("Battalion ID already exists in this regiment.");
-
-        battalion.AttachTo(this);
-        _battalions.Add(battalion);
-    }
-
-    // Division.AddRegiment valide tout le lot avant cet appel.
-    internal void AttachTo(Division division) => ParentDivision = division;
+    Company,
+    Battalion,
+    Division
 }
 ```
 
-## 2. Parents du bataillon
+À saisir
 
-`src/WoF.Simulation/Military/Organization/Battalion.cs`
+```csharp
+public enum TacticalCommunicationNodeKind
+{
+    Company,
+    Battalion,
+    Division,
+    Regiment
+}
+```
 
-Les deux méthodes de rattachement partagent le contrôle de parent unique. Un bataillon peut déjà appartenir à un régiment avant que celui-ci ait une division.
+## 2. Réception et relais
 
-### Bloc 2.1 — lignes 73 à 84
+`src/WoF.Simulation/Military/Combat/Tactical/TacticalNetworkIntelligenceRelay.cs`
+
+La remise à chaque échelon repose sur la destination du paquet. Un paquet peut transiter par le nœud divisionnaire avant d’arriver au régiment. La remise à la division résulte ensuite du trajet depuis le régiment. Les trois échelons partagent la règle qui compare les dates d’observation pour une même source et une même piste.
+
+### Bloc 2.1 — lecture des rapports, lignes 401 à 439
 
 À remplacer
 
 ```csharp
-    internal void AttachTo(Division division)
+    public IReadOnlyList<TacticalNetworkReport>
+        GetBattalionReports(Battalion battalion)
     {
-        ArgumentNullException.ThrowIfNull(division);
+        ArgumentNullException.ThrowIfNull(battalion);
+        _network.ForBattalion(battalion);
 
-        if (ParentDivision != null)
+        if (!_battalionReports.TryGetValue(
+            battalion, out var reports))
         {
-            throw new InvalidOperationException(
-                "Battalion already belongs to a division.");
+            return Array.Empty<TacticalNetworkReport>();
         }
 
-        ParentDivision = division;
+        return Array.AsReadOnly(
+            reports.Values
+                .OrderBy(r => r.SourceBattalionId)
+                .ThenBy(r => r.SourceCompanyId)
+                .ThenBy(r => r.Contact.TrackId)
+                .ToArray());
     }
-```
 
-À saisir
-
-```csharp
-    internal void AttachTo(Division division)
+    public IReadOnlyList<TacticalNetworkReport>
+        GetDivisionReports(Division division)
     {
         ArgumentNullException.ThrowIfNull(division);
-        EnsureUnattached();
-        _directParentDivision = division;
-    }
+        _network.ForDivision(division);
 
-    internal void AttachTo(Regiment regiment)
-    {
-        ArgumentNullException.ThrowIfNull(regiment);
-        EnsureUnattached();
-        ParentRegiment = regiment;
-    }
-
-    private void EnsureUnattached()
-    {
-        // Un régiment en assemblage compte déjà comme parent direct.
-        if (_directParentDivision is not null || ParentRegiment is not null)
-            throw new InvalidOperationException("Battalion already belongs to a formation.");
-    }
-```
-
-
-### Bloc 2.2 — ligne 20
-
-À remplacer
-
-```csharp
-    public Division? ParentDivision { get; private set; }
-```
-
-À saisir
-
-```csharp
-    private Division? _directParentDivision;
-
-    public Regiment? ParentRegiment { get; private set; }
-
-    public Division? ParentDivision => ParentRegiment?.ParentDivision ?? _directParentDivision;
-```
-
-
-## 3. Rattachement dans la division
-
-`src/WoF.Simulation/Military/Division.cs`
-
-Valider le régiment et les conflits avec les bataillons de la division avant de poser le premier lien. `Division.Battalions` reste la vue aplatie des mêmes objets. Le calcul des totaux et les index de pertes continuent à parcourir cette vue.
-
-### Bloc 3.1 — insérer avant la méthode de la ligne 155
-
-À remplacer
-
-```csharp
-    public bool TryStartMovement(
-```
-
-À saisir
-
-```csharp
-    public void AddRegiment(Regiment regiment)
-    {
-        ArgumentNullException.ThrowIfNull(regiment);
-
-        if (ResourceMode == DivisionResourceMode.Hierarchical)
-            throw new InvalidOperationException("Cannot alter an active hierarchical organization.");
-
-        if (regiment.ParentDivision is not null)
-            throw new InvalidOperationException("Regiment already belongs to a division.");
-
-        if (regiment.Battalions.Count == 0)
-            throw new InvalidOperationException("Regiment has no battalions.");
-
-        if (_regiments.Any(existing => existing.Id == regiment.Id))
-            throw new InvalidOperationException("Regiment ID already exists in this division.");
-
-        // La liste propre au régiment garantit déjà l'unicité de ses identifiants.
-        var existingBattalionIds = _battalions.Select(battalion => battalion.Id).ToHashSet();
-        if (regiment.Battalions.Any(battalion => existingBattalionIds.Contains(battalion.Id)))
-            throw new InvalidOperationException("Battalion ID already exists in this division.");
-
-        regiment.AttachTo(this);
-        _regiments.Add(regiment);
-        _battalions.AddRange(regiment.Battalions);
-    }
-
-    public bool TryStartMovement(
-```
-
-
-### Bloc 3.2 — ligne 122
-
-À remplacer
-
-```csharp
-        Battalions = _battalions.AsReadOnly();
-```
-
-À saisir
-
-```csharp
-        Battalions = _battalions.AsReadOnly();
-        Regiments = _regiments.AsReadOnly();
-```
-
-
-### Bloc 3.3 — lignes 17 à 19
-
-À remplacer
-
-```csharp
-    private readonly List<Battalion> _battalions = new();
-
-    public IReadOnlyList<Battalion> Battalions { get; }
-```
-
-À saisir
-
-```csharp
-    private readonly List<Regiment> _regiments = new();
-
-    // Vue aplatie de tous les bataillons, dans l'ordre de rattachement à la division.
-    private readonly List<Battalion> _battalions = new();
-
-    public IReadOnlyList<Regiment> Regiments { get; }
-    public IReadOnlyList<Battalion> Battalions { get; }
-```
-
-
-## 4. Tests de hiérarchie
-
-`tests/WoF.Simulation.Tests/Military/Organization/MilitaryHierarchyTests.cs`
-
-### Bloc 4.1 — insérer avant le test de la ligne 130
-
-À remplacer
-
-```csharp
-    [Fact]
-    public void LargeHierarchy_CanBeConstructed()
-```
-
-À saisir
-
-```csharp
-    private static Battalion CreateBattalion(int id) =>
-        new Battalion(id, $"Battalion {id}", BattalionType.Infantry);
-
-    [Theory]
-    [InlineData(0, "Infantry Regiment", typeof(ArgumentOutOfRangeException))]
-    [InlineData(1, " ", typeof(ArgumentException))]
-    public void RegimentRequiresPositiveIdAndNonblankName(int id, string name, Type expected)
-    {
-        Assert.Throws(expected, () => { _ = new Regiment(id, name); });
-    }
-
-    [Fact]
-    public void DivisionProjectsThreeRegimentalBattalionsInAdditionOrder()
-    {
-        var division = CreateDivision();
-        var battalionView = division.Battalions;
-        var regimentView = division.Regiments;
-        var directBefore = CreateBattalion(8);
-        var directAfter = CreateBattalion(4);
-        var third = CreateBattalion(3);
-        var first = CreateBattalion(1);
-        var second = CreateBattalion(2);
-        var company = new Company(1, "A", CompanyType.Infantry);
-        first.AddCompany(company);
-
-        // Le régiment de référence américain de 1944 compte trois bataillons.
-        // L'ordre choisi pour ce test permet de repérer un tri accidentel.
-        var regiment = new Regiment(1, "Infantry Regiment");
-        regiment.AddBattalion(third);
-        regiment.AddBattalion(first);
-        regiment.AddBattalion(second);
-        Assert.Null(regiment.ParentDivision);
-        Assert.Same(regiment, first.ParentRegiment);
-        Assert.Null(first.ParentDivision);
-
-        division.AddBattalion(directBefore);
-        division.AddRegiment(regiment);
-        division.AddBattalion(directAfter);
-
-        Assert.False(regimentView is IList<Regiment> { IsReadOnly: false });
-        Assert.False(regiment.Battalions is IList<Battalion> { IsReadOnly: false });
-        Assert.Same(regiment, Assert.Single(regimentView));
-        Assert.Same(division, regiment.ParentDivision);
-        Assert.Collection(regiment.Battalions,
-            battalion => Assert.Same(third, battalion),
-            battalion => Assert.Same(first, battalion),
-            battalion => Assert.Same(second, battalion));
-        Assert.Collection(battalionView,
-            battalion => Assert.Same(directBefore, battalion),
-            battalion => Assert.Same(third, battalion),
-            battalion => Assert.Same(first, battalion),
-            battalion => Assert.Same(second, battalion),
-            battalion => Assert.Same(directAfter, battalion));
-        Assert.All(regiment.Battalions, battalion =>
+        if (!_divisionReports.TryGetValue(
+            division, out var reports))
         {
-            Assert.Same(regiment, battalion.ParentRegiment);
-            Assert.Same(division, battalion.ParentDivision);
-        });
-        Assert.Null(directBefore.ParentRegiment);
-        Assert.Same(division, directBefore.ParentDivision);
-        Assert.Same(first, company.ParentBattalion);
+            return Array.Empty<TacticalNetworkReport>();
+        }
+
+        return Array.AsReadOnly(
+            reports.Values
+                .OrderBy(r => r.SourceBattalionId)
+                .ThenBy(r => r.SourceCompanyId)
+                .ThenBy(r => r.Contact.TrackId)
+                .ToArray());
+    }
+```
+
+À saisir
+
+```csharp
+    public IReadOnlyList<TacticalNetworkReport> GetBattalionReports(Battalion battalion)
+    {
+        _network.ForBattalion(battalion);
+        return GetReports(_battalionReports, battalion);
+    }
+
+    public IReadOnlyList<TacticalNetworkReport> GetRegimentReports(Regiment regiment)
+    {
+        _network.ForRegiment(regiment);
+        return GetReports(_regimentReports, regiment);
+    }
+
+    public IReadOnlyList<TacticalNetworkReport> GetDivisionReports(Division division)
+    {
+        _network.ForDivision(division);
+        return GetReports(_divisionReports, division);
+    }
+
+    private static IReadOnlyList<TacticalNetworkReport> GetReports<TFormation>(
+        Dictionary<TFormation, Dictionary<(CompanyDeployment Source, int TrackId), TacticalNetworkReport>>
+            reportsByFormation,
+        TFormation formation)
+        where TFormation : class
+    {
+        if (!reportsByFormation.TryGetValue(formation, out var reports))
+            return Array.Empty<TacticalNetworkReport>();
+
+        return Array.AsReadOnly(
+            reports.Values
+                .OrderBy(report => report.SourceBattalionId)
+                .ThenBy(report => report.SourceCompanyId)
+                .ThenBy(report => report.Contact.TrackId)
+                .ToArray());
+    }
+```
+
+### Bloc 2.2 — remise et stockage, lignes 294 à 389
+
+À remplacer
+
+```csharp
+    private void Deliver(Packet packet, long minute)
+    {
+        if (packet.Kind == DeliveryKind.OriginDivision)
+        {
+            StoreDivision(
+                packet.OriginDivision,
+                packet,
+                minute);
+            return;
+        }
+
+        var battalion =
+            (Battalion)packet.Destination.Formation;
+
+        bool accepted = StoreBattalion(
+            battalion, packet, minute);
+
+        if (!accepted
+            || packet.Kind != DeliveryKind.OriginBattalion)
+        {
+            return;
+        }
+
+        // La division ne peut recevoir ce rapport
+        // qu'APRES sa reception par le bataillon.
+        var nextPacket = packet with
+        {
+            Destination = _network.ForDivision(
+                packet.OriginDivision),
+            Kind = DeliveryKind.OriginDivision
+        };
+
+        Dispatch(
+            nextPacket,
+            _network.ForBattalion(battalion),
+            minute);
+    }
+
+    private bool StoreBattalion(
+        Battalion battalion,
+        Packet packet,
+        long minute)
+    {
+        if (!_battalionReports.TryGetValue(
+            battalion, out var reports))
+        {
+            reports = new Dictionary<
+                (CompanyDeployment Source, int TrackId),
+                TacticalNetworkReport>();
+
+            _battalionReports.Add(battalion, reports);
+        }
+
+        var key = (
+            Source: packet.Source,
+            TrackId: packet.Contact.TrackId);
+
+        if (reports.TryGetValue(key, out var old)
+            && old.Contact.LastObservedHour
+                >= packet.Contact.LastObservedHour)
+        {
+            return false;
+        }
+
+        reports[key] = CreateReport(packet, minute);
+        return true;
+    }
+
+    private void StoreDivision(
+        Division division,
+        Packet packet,
+        long minute)
+    {
+        if (!_divisionReports.TryGetValue(
+            division, out var reports))
+        {
+            reports = new Dictionary<
+                (CompanyDeployment Source, int TrackId),
+                TacticalNetworkReport>();
+
+            _divisionReports.Add(division, reports);
+        }
+
+        var key = (
+            Source: packet.Source,
+            TrackId: packet.Contact.TrackId);
+
+        if (reports.TryGetValue(key, out var old)
+            && old.Contact.LastObservedHour
+                >= packet.Contact.LastObservedHour)
+        {
+            return;
+        }
+
+        reports[key] = CreateReport(packet, minute);
+    }
+```
+
+À saisir
+
+```csharp
+    private void Deliver(Packet packet, long minute)
+    {
+        if (packet.Kind == DeliveryKind.OriginDivision)
+        {
+            StoreReport(_divisionReports, packet.OriginDivision, packet, minute);
+            return;
+        }
+
+        if (packet.Kind == DeliveryKind.OriginRegiment)
+        {
+            var regiment = (Regiment)packet.Destination.Formation;
+            if (StoreReport(_regimentReports, regiment, packet, minute))
+                DispatchToDivision(packet, _network.ForRegiment(regiment), minute);
+            return;
+        }
+
+        var battalion = (Battalion)packet.Destination.Formation;
+        bool accepted = StoreReport(_battalionReports, battalion, packet, minute);
+
+        // Le partage explicite vers un voisin s'arrête à sa réception.
+        if (!accepted || packet.Kind != DeliveryKind.OriginBattalion)
+            return;
+
+        var from = _network.ForBattalion(battalion);
+        if (battalion.ParentRegiment is Regiment parentRegiment)
+        {
+            // Le régiment est le prochain destinataire de ce rapport.
+            var regimentalPacket = packet with
+            {
+                Destination = _network.ForRegiment(parentRegiment),
+                Kind = DeliveryKind.OriginRegiment
+            };
+            Dispatch(regimentalPacket, from, minute);
+            return;
+        }
+
+        DispatchToDivision(packet, from, minute);
+    }
+
+    private void DispatchToDivision(
+        Packet packet, TacticalCommunicationNode from, long minute)
+    {
+        var nextPacket = packet with
+        {
+            Destination = _network.ForDivision(packet.OriginDivision),
+            Kind = DeliveryKind.OriginDivision
+        };
+        Dispatch(nextPacket, from, minute);
+    }
+
+    private static bool StoreReport<TFormation>(
+        Dictionary<TFormation, Dictionary<(CompanyDeployment Source, int TrackId), TacticalNetworkReport>>
+            reportsByFormation,
+        TFormation formation,
+        Packet packet,
+        long minute)
+        where TFormation : class
+    {
+        if (!reportsByFormation.TryGetValue(formation, out var reports))
+        {
+            reports = new();
+            reportsByFormation.Add(formation, reports);
+        }
+
+        var key = (Source: packet.Source, TrackId: packet.Contact.TrackId);
+        if (reports.TryGetValue(key, out var old)
+            && old.Contact.LastObservedHour >= packet.Contact.LastObservedHour)
+        {
+            return false;
+        }
+
+        reports[key] = CreateReport(packet, minute);
+        return true;
+    }
+```
+
+### Bloc 2.3 — stockage par régiment, insérer avant la ligne 69
+
+À remplacer
+
+```csharp
+    private long _sequence;
+```
+
+À saisir
+
+```csharp
+    private readonly Dictionary<
+        Regiment,
+        Dictionary<
+            (CompanyDeployment Source, int TrackId),
+            TacticalNetworkReport>>
+        _regimentReports =
+            new(ReferenceEqualityComparer.Instance);
+
+    private long _sequence;
+```
+
+### Bloc 2.4 — destinations des paquets, lignes 20 à 25
+
+À remplacer
+
+```csharp
+    private enum DeliveryKind
+    {
+        OriginBattalion,
+        OriginDivision,
+        SharedBattalion
+    }
+```
+
+À saisir
+
+```csharp
+    private enum DeliveryKind
+    {
+        OriginBattalion,
+        OriginRegiment,
+        OriginDivision,
+        SharedBattalion
+    }
+```
+
+## 3. Tests du relais
+
+`tests/WoF.Simulation.Tests/Combat/Tactical/TacticalCommunicationNeworkTests.cs`
+
+Le fichier conserve son nom actuel. Le filtre ci-dessous utilise le nom de la classe, `TacticalCommunicationNetworkTests`. Les scénarios régimentaires sont des montages réduits qui exercent le réseau. Les scénarios existants continuent d’assembler leurs bataillons directement.
+
+### Bloc 3.1 — insérer avant le test de la ligne 242
+
+À remplacer
+
+```csharp
+    [Fact]
+    public void Message_ArrivesAtBattalionBeforeDivision()
+```
+
+À saisir
+
+```csharp
+    private static TacticalCommunicationLink ConnectRegiment(
+        Scenario scenario, Regiment regiment, int ingressDelayMinutes = 7)
+    {
+        var node = scenario.Network.ForRegiment(regiment);
+        var ingress = scenario.Network.AddDirectedLink(
+            scenario.BattalionNode, node, TacticalCommunicationMedium.Courier, ingressDelayMinutes);
+        scenario.Network.AddDirectedLink(
+            node, scenario.DivisionNode, TacticalCommunicationMedium.FieldTelephone, delayMinutes: 10);
+        return ingress;
     }
 
     [Fact]
-    public void PhysicalParentsAreExclusiveEvenBeforeDivisionAttachment()
+    public void RegimentalReportReachesEachRecipientAtItsOwnMinute()
     {
-        var firstDivision = CreateDivision("First");
-        var secondDivision = CreateDivision("Second");
-        var firstRegiment = new Regiment(1, "First");
-        var secondRegiment = new Regiment(2, "Second");
-        var nested = CreateBattalion(1);
-        var direct = CreateBattalion(2);
-        firstRegiment.AddBattalion(nested);
-        firstDivision.AddBattalion(direct);
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var ingress = ConnectRegiment(s, regiment);
 
-        Assert.Throws<InvalidOperationException>(() => secondRegiment.AddBattalion(nested));
-        Assert.Throws<InvalidOperationException>(() => firstDivision.AddBattalion(nested));
-        Assert.Throws<InvalidOperationException>(() => secondRegiment.AddBattalion(direct));
-        Assert.Empty(secondRegiment.Battalions);
-        Assert.Same(direct, Assert.Single(firstDivision.Battalions));
-        Assert.Same(firstRegiment, nested.ParentRegiment);
-        Assert.Null(nested.ParentDivision);
-        Assert.Null(direct.ParentRegiment);
+        // Le trajet direct existe et arriverait à la division à la minute 75.
+        var directRoute = Assert.IsType<TacticalCommunicationRoute>(
+            s.Router.FindRoute(s.BattalionNode, s.DivisionNode));
+        Assert.Same(s.DivisionNode, Assert.Single(directRoute.Hops).To);
+        Assert.Equal(10L, directRoute.TotalMinutes);
+        Assert.Equal(TacticalCommunicationNodeKind.Regiment, ingress.To.Kind);
 
-        firstDivision.AddRegiment(firstRegiment);
-        Assert.Throws<InvalidOperationException>(() => secondDivision.AddRegiment(firstRegiment));
-        Assert.Same(firstDivision, firstRegiment.ParentDivision);
-        Assert.Same(firstDivision, nested.ParentDivision);
-        Assert.Empty(secondDivision.Regiments);
-        Assert.Empty(secondDivision.Battalions);
+        var observed = Observe(s, hour: 1);
+        Assert.True(s.Relay.Publish(s.Source, observed, currentMinute: 60));
+        s.Relay.Step(64);
+        Assert.Empty(s.Relay.GetBattalionReports(s.BattalionA));
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+
+        s.Relay.Step(65);
+        var battalionReport = Assert.Single(s.Relay.GetBattalionReports(s.BattalionA));
+        Assert.Equal(65L, battalionReport.ReceivedMinute);
+        Assert.Equal(s.BattalionA.Id, battalionReport.SourceBattalionId);
+        Assert.Equal(s.Source.Company.Id, battalionReport.SourceCompanyId);
+        Assert.Equal(observed with
+        {
+            IsCurrentlyObserved = false,
+            CurrentObservationLevel = null,
+            CurrentObservedSectorId = null
+        }, battalionReport.Contact);
+
+        s.Relay.Step(71);
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        s.Relay.Step(72);
+        Assert.Equal(battalionReport with { ReceivedMinute = 72 },
+            Assert.Single(s.Relay.GetRegimentReports(regiment)));
+        Assert.Empty(s.Relay.GetRegimentReports(s.Enemy.Company.ParentBattalion!.ParentRegiment!));
+
+        s.Relay.Step(81);
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        s.Relay.Step(82);
+        Assert.Equal(battalionReport with { ReceivedMinute = 82 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(3L, s.Relay.DeliveredHopCount);
+        Assert.Equal(0, s.Relay.PendingMessageCount);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void RegimentAttachmentValidatesAllBattalionIdsBeforeMutation(bool existingIsRegimental)
+    public void RegimentalLinkFailureDoesNotUseTheDirectDivisionLink(bool interruptedInFlight)
     {
-        var division = CreateDivision();
-        var existing = CreateBattalion(1);
-        if (existingIsRegimental)
-        {
-            var owner = new Regiment(1, "Existing");
-            owner.AddBattalion(existing);
-            division.AddRegiment(owner);
-        }
-        else
-        {
-            division.AddBattalion(existing);
-        }
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var ingress = ConnectRegiment(s, regiment);
+        var observed = Observe(s, hour: 1);
+        Assert.True(s.Relay.Publish(s.Source, observed, currentMinute: 60));
 
-        // L'identifiant en conflit arrive après un bataillon admissible.
-        var initialRegiments = division.Regiments.ToArray();
-        var candidate = new Regiment(2, "Candidate");
-        var first = CreateBattalion(2);
-        var collision = CreateBattalion(1);
-        candidate.AddBattalion(first);
-        candidate.AddBattalion(collision);
+        if (interruptedInFlight)
+            s.Relay.Step(65);
 
-        Assert.Throws<InvalidOperationException>(() => division.AddRegiment(candidate));
-        Assert.Equal(initialRegiments, division.Regiments.ToArray());
-        Assert.Same(existing, Assert.Single(division.Battalions));
-        Assert.Null(candidate.ParentDivision);
-        Assert.All(candidate.Battalions, battalion =>
-        {
-            Assert.Same(candidate, battalion.ParentRegiment);
-            Assert.Null(battalion.ParentDivision);
-        });
+        s.Network.SetOperational(ingress, false);
+        s.Relay.Step(100);
 
-        var addedAfterFailure = CreateBattalion(3);
-        candidate.AddBattalion(addedAfterFailure);
-        var other = CreateDivision("Other");
-        other.AddRegiment(candidate);
-        Assert.Same(other, collision.ParentDivision);
-        Assert.Same(other, first.ParentDivision);
-        Assert.Same(other, addedAfterFailure.ParentDivision);
+        Assert.Equal(65L, Assert.Single(s.Relay.GetBattalionReports(s.BattalionA)).ReceivedMinute);
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        Assert.Equal(interruptedInFlight ? 1L : 0L, s.Relay.DroppedHopCount);
+        Assert.Equal(interruptedInFlight ? 0L : 1L, s.Relay.RoutingFailureCount);
+        Assert.Equal(0, s.Relay.PendingMessageCount);
     }
 
     [Fact]
-    public void BattalionIdsAreUniqueWithinRegimentAndAcrossDivision()
+    public void TransitThroughDivisionDoesNotDeliverTheRegimentalPacket()
     {
-        var division = CreateDivision();
-        var regiment = new Regiment(1, "Infantry Regiment");
-        var existing = CreateBattalion(1);
-        var duplicate = CreateBattalion(1);
-        regiment.AddBattalion(existing);
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var node = s.Network.ForRegiment(regiment);
 
-        Assert.Throws<InvalidOperationException>(() => regiment.AddBattalion(duplicate));
-        Assert.Same(existing, Assert.Single(regiment.Battalions));
-        Assert.Null(duplicate.ParentRegiment);
+        // Pour joindre le régiment, le premier paquet peut emprunter le nœud divisionnaire.
+        s.Network.AddDirectedLink(s.DivisionNode, node,
+            TacticalCommunicationMedium.Courier, delayMinutes: 50);
+        s.Network.AddDirectedLink(node, s.DivisionNode,
+            TacticalCommunicationMedium.FieldTelephone, delayMinutes: 10);
+        Assert.True(s.Relay.Publish(s.Source, Observe(s, hour: 1), currentMinute: 60));
 
-        division.AddRegiment(regiment);
-        Assert.Throws<InvalidOperationException>(() => division.AddBattalion(duplicate));
-        Assert.Same(existing, Assert.Single(division.Battalions));
-        Assert.Null(duplicate.ParentDivision);
+        s.Relay.Step(75);
+        Assert.Equal(2L, s.Relay.DeliveredHopCount);
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+        Assert.Empty(s.Relay.GetRegimentReports(regiment));
+
+        s.Relay.Step(125);
+        var regimentalReport = Assert.Single(s.Relay.GetRegimentReports(regiment));
+        Assert.Equal(125L, regimentalReport.ReceivedMinute);
+        Assert.Equal(1L, regimentalReport.Contact.LastObservedHour);
+        Assert.Empty(s.Relay.GetDivisionReports(s.French));
+
+        s.Relay.Step(135);
+        Assert.Equal(regimentalReport with { ReceivedMinute = 135 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(4L, s.Relay.DeliveredHopCount);
     }
 
     [Fact]
-    public void RegimentIdsAreUniqueWithinEachDivision()
+    public void OlderPacketCannotReplaceOrLeaveTheRegimentAfterNewerReception()
     {
-        var division = CreateDivision();
-        var other = CreateDivision("Other");
-        var existing = new Regiment(1, "Existing");
-        var candidate = new Regiment(1, "Candidate");
-        existing.AddBattalion(CreateBattalion(1));
-        candidate.AddBattalion(CreateBattalion(2));
-        division.AddRegiment(existing);
+        var s = CreateScenario(regimental: true);
+        var regiment = s.BattalionA.ParentRegiment!;
+        var slow = ConnectRegiment(s, regiment, ingressDelayMinutes: 80);
+        var first = Observe(s, hour: 1);
+        Assert.True(s.Relay.Publish(s.Source, first, currentMinute: 60));
+        s.Relay.Step(65);
 
-        Assert.Throws<InvalidOperationException>(() => division.AddRegiment(candidate));
-        Assert.Same(existing, Assert.Single(division.Regiments));
-        Assert.Single(division.Battalions);
-        Assert.Null(candidate.ParentDivision);
+        // Ce lien plus rapide sert au deuxième paquet. Le premier reste en transit.
+        s.Network.AddDirectedLink(s.BattalionNode, slow.To,
+            TacticalCommunicationMedium.FieldTelephone, delayMinutes: 2);
+        var second = Observe(s, hour: 2);
+        Assert.Equal(first.TrackId, second.TrackId);
+        Assert.True(s.Relay.Publish(s.Source, second, currentMinute: 120));
 
-        other.AddRegiment(candidate);
-        Assert.Same(candidate, Assert.Single(other.Regiments));
-        Assert.Same(other, candidate.ParentDivision);
+        s.Relay.Step(137);
+        var newer = Assert.Single(s.Relay.GetRegimentReports(regiment));
+        Assert.Equal(127L, newer.ReceivedMinute);
+        Assert.Equal(2L, newer.Contact.LastObservedHour);
+        Assert.Equal(newer with { ReceivedMinute = 137 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(1, s.Relay.PendingMessageCount);
+
+        s.Relay.Step(145);
+        Assert.Equal(newer, Assert.Single(s.Relay.GetRegimentReports(regiment)));
+        Assert.Equal(newer with { ReceivedMinute = 137 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        Assert.Equal(5L, s.Relay.DeliveredHopCount);
+        Assert.Equal(0, s.Relay.PendingMessageCount);
     }
 
     [Fact]
-    public void EmptyRegimentMustBeAssembledBeforeAttachment()
+    public void RegimentNodeRequiresTheExactRegimentRepresentedInThisBattle()
     {
-        var division = CreateDivision();
-        var regiment = new Regiment(1, "Infantry Regiment");
+        var s = CreateScenario(regimental: true);
+        var friendly = s.BattalionA.ParentRegiment!;
+        var opposing = s.Enemy.Company.ParentBattalion!.ParentRegiment!;
+        Assert.Equal(friendly.Id, opposing.Id);
 
-        Assert.Throws<InvalidOperationException>(() => division.AddRegiment(regiment));
-        Assert.Empty(division.Regiments);
-        Assert.Empty(division.Battalions);
-        Assert.Null(regiment.ParentDivision);
+        var friendlyNode = s.Network.ForRegiment(friendly);
+        Assert.Same(friendlyNode, s.Network.ForRegiment(friendly));
+        Assert.NotSame(friendlyNode, s.Network.ForRegiment(opposing));
+        Assert.Throws<InvalidOperationException>(() => s.Network.AddDirectedLink(
+            friendlyNode, s.Network.ForDivision(s.German),
+            TacticalCommunicationMedium.Courier, delayMinutes: 7));
 
-        regiment.AddBattalion(CreateBattalion(1));
-        division.AddRegiment(regiment);
-        Assert.Same(division, regiment.ParentDivision);
+        // Les deux divisions participent. Seul le régiment ami a ici un déploiement.
+        var partialBattle = new TacticalBattle(s.Battle.Engagement, s.Battle.Battlefield);
+        partialBattle.DeployCompany(s.Source.Company, s.Source.Sector, CompanyDeploymentRole.FrontLine);
+        var partialNetwork = new TacticalCommunicationNetwork(partialBattle);
+        Assert.Equal(TacticalCommunicationNodeKind.Regiment, partialNetwork.ForRegiment(friendly).Kind);
+        Assert.Throws<InvalidOperationException>(() => partialNetwork.ForRegiment(opposing));
+
+        var foreignScenario = CreateScenario(regimental: true);
+        var foreign = foreignScenario.BattalionA.ParentRegiment!;
+        Assert.Equal(friendly.Id, foreign.Id);
+        Assert.Throws<InvalidOperationException>(() => s.Network.ForRegiment(foreign));
+        Assert.Throws<InvalidOperationException>(() => s.Relay.GetRegimentReports(foreign));
     }
 
     [Fact]
-    public void AttachedRegimentCannotGainBattalionsInLegacyMode()
-    {
-        var division = CreateDivision();
-        var regiment = new Regiment(1, "Infantry Regiment");
-        var existing = CreateBattalion(1);
-        var late = CreateBattalion(2);
-        regiment.AddBattalion(existing);
-        division.AddRegiment(regiment);
-
-        Assert.Equal(DivisionResourceMode.Legacy, division.ResourceMode);
-        Assert.Throws<InvalidOperationException>(() => regiment.AddBattalion(late));
-        Assert.Same(existing, Assert.Single(regiment.Battalions));
-        Assert.Same(existing, Assert.Single(division.Battalions));
-        Assert.Null(late.ParentRegiment);
-        Assert.Null(late.ParentDivision);
-    }
-
-    [Fact]
-    public void RegimentalBattalionsShareDivisionResourceAndLossAccounting()
-    {
-        var division = new Division("Division", new Province(1, "Test Province"),
-            fuel: 100, ammunition: 100,
-            composition: new DivisionComposition(manpower: 40, infantryEquipment: 0, artillery: 0, tanks: 0));
-        var regiment = new Regiment(1, "Infantry Regiment");
-        var third = CreateBattalion(3);
-        var first = CreateBattalion(1);
-        var second = CreateBattalion(2);
-        var direct = CreateBattalion(4);
-        foreach (var battalion in new[] { third, first, second, direct })
-        {
-            battalion.AddCompany(new Company(1, "A", CompanyType.Infantry,
-                new CompanyComposition(manpower: 10)));
-        }
-        regiment.AddBattalion(third);
-        regiment.AddBattalion(first);
-        regiment.AddBattalion(second);
-
-        var legacy = division.GetCurrentResourceTotals();
-        division.AddRegiment(regiment);
-        Assert.Equal(legacy, division.GetCurrentResourceTotals());
-        Assert.Equal(30, division.GetHierarchicalResourceTotals().Personnel.Available);
-        division.AddBattalion(direct);
-        division.EnableHierarchicalResources();
-        Assert.Equal(legacy, division.GetCurrentResourceTotals());
-
-        division.ApplyPersonnelCasualties(new PersonnelCasualtyReport(5, 0, 0));
-
-        // Le test utilise quatre pools égaux. Le départage existant suit les identifiants.
-        Assert.Equal(8, first.Companies[0].Composition!.Manpower.Current);
-        Assert.Equal(9, second.Companies[0].Composition!.Manpower.Current);
-        Assert.Equal(9, third.Companies[0].Composition!.Manpower.Current);
-        Assert.Equal(9, direct.Companies[0].Composition!.Manpower.Current);
-        Assert.Equal(legacy, FormationResourceTotals.Capture(division.Composition));
-        var personnel = division.GetCurrentResourceTotals().Personnel;
-        Assert.Equal(40, personnel.Authorized);
-        Assert.Equal(35, personnel.Available);
-        Assert.Equal(5, personnel.KilledInAction);
-    }
-
-    [Fact]
-    public void HierarchicalActivationProtectsRegimentsAndTheirBattalions()
-    {
-        var division = new Division("Division", new Province(1, "Test Province"),
-            fuel: 100, ammunition: 100,
-            composition: new DivisionComposition(manpower: 1, infantryEquipment: 0, artillery: 0, tanks: 0));
-        var regiment = new Regiment(1, "Existing");
-        var battalion = CreateBattalion(1);
-        battalion.AddCompany(new Company(1, "A", CompanyType.Infantry, new CompanyComposition(manpower: 1)));
-        regiment.AddBattalion(battalion);
-        division.AddRegiment(regiment);
-        division.EnableHierarchicalResources();
-
-        var extra = new Regiment(2, "Late");
-        var extraBattalion = CreateBattalion(2);
-        extra.AddBattalion(extraBattalion);
-        var extraCompany = new Company(2, "B", CompanyType.Infantry, new CompanyComposition(manpower: 1));
-        Assert.Throws<InvalidOperationException>(() => division.AddRegiment(extra));
-        Assert.Throws<InvalidOperationException>(() => battalion.AddCompany(extraCompany));
-        Assert.Same(regiment, Assert.Single(division.Regiments));
-        Assert.Same(battalion, Assert.Single(division.Battalions));
-        Assert.Single(battalion.Companies);
-        Assert.Null(extra.ParentDivision);
-        Assert.Null(extraBattalion.ParentDivision);
-        Assert.Null(extraCompany.ParentBattalion);
-    }
-
-    [Fact]
-    public void LargeHierarchy_CanBeConstructed()
+    public void Message_ArrivesAtBattalionBeforeDivision()
 ```
 
-
-### Bloc 4.2 — ligne 2
+### Bloc 3.2 — montage des scénarios, lignes 34 à 82
 
 À remplacer
 
 ```csharp
-using WoF.Simulation.Military;
+    private static Division MakeDivision(
+        string name,
+        Country country,
+        Province province,
+        int battalions)
+    {
+        var division = new Division(
+            name,
+            province,
+            fuel: 100,
+            ammunition: 100,
+            country: country,
+            composition: new DivisionComposition(
+                manpower: battalions * 100,
+                infantryEquipment: 0,
+                artillery: 0,
+                tanks: 0));
+
+        for (int i = 1; i <= battalions; i++)
+        {
+            var battalion = new Battalion(
+                i,
+                $"Bataillon {i}",
+                BattalionType.Infantry);
+
+            battalion.AddCompany(new Company(
+                1,
+                "Compagnie",
+                CompanyType.Infantry,
+                new CompanyComposition(manpower: 100)));
+
+            division.AddBattalion(battalion);
+        }
+
+        division.EnableHierarchicalResources();
+        return division;
+    }
+
+    private static Scenario CreateScenario()
+    {
+        var france = new Country(1, "France");
+        var germany = new Country(2, "Germany");
+        var province = new Province(1, "Battle");
+
+        var french = MakeDivision(
+            "France", france, province, 2);
+
+        var german = MakeDivision(
+            "Germany", germany, province, 1);
 ```
 
 À saisir
 
 ```csharp
-using WoF.Simulation.Military;
-using WoF.Simulation.Military.Combat.Losses;
-using WoF.Simulation.Military.Composition;
+    private static Division MakeDivision(
+        string name,
+        Country country,
+        Province province,
+        int battalions,
+        bool regimental = false)
+    {
+        var division = new Division(
+            name,
+            province,
+            fuel: 100,
+            ammunition: 100,
+            country: country,
+            composition: new DivisionComposition(
+                manpower: battalions * 100,
+                infantryEquipment: 0,
+                artillery: 0,
+                tanks: 0));
+
+        var regiment = regimental ? new Regiment(1, "Régiment 1") : null;
+
+        for (int i = 1; i <= battalions; i++)
+        {
+            var battalion = new Battalion(
+                i,
+                $"Bataillon {i}",
+                BattalionType.Infantry);
+
+            battalion.AddCompany(new Company(
+                1,
+                "Compagnie",
+                CompanyType.Infantry,
+                new CompanyComposition(manpower: 100)));
+
+            if (regiment is null)
+                division.AddBattalion(battalion);
+            else
+                regiment.AddBattalion(battalion);
+        }
+
+        if (regiment is not null)
+            division.AddRegiment(regiment);
+
+        division.EnableHierarchicalResources();
+        return division;
+    }
+
+    private static Scenario CreateScenario(bool regimental = false)
+    {
+        var france = new Country(1, "France");
+        var germany = new Country(2, "Germany");
+        var province = new Province(1, "Battle");
+
+        var french = MakeDivision(
+            "France", france, province, 2, regimental);
+
+        var german = MakeDivision(
+            "Germany", germany, province, 1, regimental);
 ```
 
+## 4. Entrée du journal
 
-## 5. Entrée du journal
+`Journaux_Dev.md`. Reporter `f0af384eda75b8728265ff483d19aacf807b801a` dans le repère `# COMMIT #` précédant « Organisation des troupes — Rattachement des régiments » (ligne 8948 à la base). Ajouter l’entrée ci-dessous à la fin, avec son propre repère vide.
 
-`Journaux_Dev.md`. Conserver le hash `1aa5be7` déjà reporté dans l’entrée précédente. Ajouter l’entrée ci-dessous à la fin, avec son propre repère de commit vide.
+Si l’entrée du relais est déjà saisie, reprendre le passage « Règle et modifications » ci-dessous.
 
 ```markdown
 # COMMIT #
-### Organisation des troupes — Rattachement des régiments
+### Renseignement — Relais des rapports de contact par le régiment
 
-Une division peut recevoir un régiment assemblé avec ses bataillons. Le cas de référence reprend les trois bataillons du régiment d’infanterie américain de 1944. Le scénario définit la composition du régiment.
+Le relais tactique peut acheminer un rapport de contact de la compagnie à son bataillon, puis au régiment et à la division. Chaque échelon enregistre sa propre date de réception. Le scénario fournit les liaisons et leurs délais.
 
 **Règle et modifications**
 
-- `Regiment` relie ses bataillons. Son rattachement à une division fixe sa liste de bataillons.
-- La division valide le régiment et tous les identifiants avant de le rattacher. Elle expose une vue en lecture seule de l’ensemble de ses bataillons, directs ou régimentaires, dans l’ordre des rattachements.
-- Chaque bataillon remonte vers son régiment et vers sa division selon son rattachement. Les compagnies et leurs inventaires restent les objets utilisés par les totaux et l’index des pertes.
+- `TacticalCommunicationNetwork.ForRegiment` vérifie que la division participe à la bataille et qu’un déploiement appartient à ce régiment. `GetOrCreate` utilise la référence de l’objet `Regiment` comme clé du nœud, ce qui distingue les régiments portant le même identifiant dans des divisions différentes.
+- `TacticalNetworkIntelligenceRelay` délègue le choix du trajet à `TacticalMessageRouter`. `Dispatch` inscrit le prochain tronçon dans une `PriorityQueue<InFlight, (long Due, long Sequence)>`, ordonnée par minute d’arrivée puis par numéro de séquence à égalité. `Step` utilise la minute prévue du tronçon pour faire avancer le paquet, et le remet à son destinataire quand le trajet est terminé.
+- À réception au bataillon, `Deliver` crée un paquet `OriginRegiment` si le bataillon appartient à un régiment. Une fois le rapport accepté au régiment, `DispatchToDivision` lance le trajet vers la division. Pour un bataillon directement rattaché à la division, cette étape part du bataillon.
+- Les trois échelons utilisent `StoreReport`, qui indexe les rapports par déploiement source et identifiant de piste et compare `LastObservedHour` pour écarter les versions anciennes. `CreateReport` conserve le contact et sa provenance dans un `TacticalNetworkReport` et fixe `ReceivedMinute` à la réception par l’échelon.
 
 **Tests ajoutés et raison d’être**
 
-| Témoin | Raison d’être |
+| Test | Raison d’être |
 | --- | --- |
-| Construction et trois bataillons de référence | Vérifier les métadonnées, les parents par référence et l’ordre de la vue divisionnaire. |
-| Parents exclusifs et identifiants | Refuser le double rattachement et les doublons à l’échelle prévue. |
-| Rattachement d’un lot contenant une collision | Vérifier le refus atomique face à un bataillon direct ou régimentaire et la possibilité de rattacher ensuite le régiment ailleurs. |
-| Assemblage et activation | Refuser un régiment vide, figer le régiment une fois rattaché et préserver le gel après activation des ressources hiérarchiques. |
-| Ressources et pertes | Vérifier le parcours des mêmes compagnies, avec et sans régiment, dans les deux modes de ressources. |
+| `RegimentalReportReachesEachRecipientAtItsOwnMinute` | Vérifier les dates des trois réceptions et la provenance, malgré la présence d’une liaison directe plus rapide vers la division. |
+| `RegimentalLinkFailureDoesNotUseTheDirectDivisionLink` (deux cas) | Vérifier la coupure du tronçon vers le régiment avant planification et en transit. La copie du bataillon reste disponible. |
+| `TransitThroughDivisionDoesNotDeliverTheRegimentalPacket` | Distinguer le passage d’un paquet par la division de sa réception et conserver la date d’observation au-delà d’un changement d’heure. |
+| `OlderPacketCannotReplaceOrLeaveTheRegimentAfterNewerReception` | Vérifier qu’une observation retardée ne remplace pas la plus récente et ne déclenche pas une retransmission. |
+| `RegimentNodeRequiresTheExactRegimentRepresentedInThisBattle` | Vérifier les références de régiment, l’appartenance à la bataille et le contrôle de pays des liaisons. |
 ```
 
-## 6. Vérification après la saisie
+## 5. Vérification après la saisie
 
-Depuis la racine du dépôt sous Debian WSL, compiler en Release, lancer les tests de hiérarchie puis la suite.
+Depuis la racine du dépôt sous Debian WSL, compiler en Release, lancer les tests du réseau puis la suite.
 
 ```bash
 dotnet build PrototypeWoF.slnx -c Release
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter FullyQualifiedName~MilitaryHierarchyTests
+dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter FullyQualifiedName~TacticalCommunicationNetworkTests
 dotnet test PrototypeWoF.slnx -c Release --no-build
 ```
 
-Appliquer séparément les mutations dans une copie jetable. Reconstruire et lancer le filtre après chaque changement, puis restaurer les blocs.
+Appliquer les mutations séparément dans une copie jetable. Reconstruire et lancer le filtre après chaque changement, puis restaurer les blocs.
 
 | Règle vérifiée | Mutations prévues |
 | --- | --- |
-| Métadonnées du régiment | Accepter un identifiant nul ou un nom blanc, séparément. |
-| Liens et parent unique | Omettre le lien du bataillon à son régiment. Omettre la résolution de sa division via le régiment. Supprimer séparément les gardes du parent régimentaire, du parent direct et du rattachement d’un régiment déjà attaché. |
-| Vues de la hiérarchie | Rendre modifiable chacune des deux nouvelles collections. Omettre le régiment de sa vue. Inverser les bataillons dans la vue aplatie. Omettre ou doubler leur ajout, séparément. |
-| Identifiants et atomicité | Supprimer successivement les gardes des IDs de bataillon dans le régiment, des IDs de régiment dans la division et des IDs de bataillon dans l’ensemble de la division. Attacher le régiment avant le dernier contrôle. |
-| Assemblage et gel | Accepter un régiment vide. Accepter un bataillon ajouté après le rattachement. Accepter un régiment après l’activation des ressources hiérarchiques. |
+| Réceptions successives et chemin direct existant | Adresser d’emblée le rapport régimentaire à la division. Supprimer la remontée des bataillons directs. |
+| Coupure | Utiliser le lien direct si la route vers le régiment est indisponible. |
+| Transit et dates | Enregistrer un rapport à la division lors d’un simple transit. Livrer à la minute du pas plutôt qu’à celle de la réception. Réécrire la date d’observation à la réception. |
+| Rapport ancien | Accepter un rapport ancien dans la boîte régimentaire. Retransmettre un rapport que cette boîte vient de refuser. |
+| Identité et appartenance | Comparer les identifiants de régiment au lieu des références. Utiliser la division comme identité du nœud régimentaire. |
 
-Les blocs livrés ont été appliqués à une archive de `1aa5be7` sous Debian WSL avec le SDK 10.0.401 et le cache NuGet local. Le build Release a réussi sans avertissement ni erreur. Les 18 cas de hiérarchie, dont 12 nouveaux, et les 1 095 tests de la suite ont réussi, aucun ignoré. Les 20 mutations ont été détectées. Après restauration des blocs, le build et les 1 095 tests ont réussi à nouveau.
-
-L’adoption par les scénarios du jeu, les transferts de bataillons, les réserves régimentaires et le relais du renseignement relèvent de lots distincts.
+Les blocs livrés ont été appliqués à une archive de `f0af384` sous Debian WSL avec le SDK 10.0.401 et le cache NuGet local. Le build Release a réussi sans avertissement ni erreur. Les 17 cas du réseau, dont 6 nouveaux, et les 1 101 tests de la suite ont réussi, aucun ignoré. Les 10 mutations ont été détectées. Après restauration des blocs, le build et les 1 101 tests ont réussi à nouveau.

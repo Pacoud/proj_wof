@@ -8965,3 +8965,25 @@ Une division peut recevoir un régiment assemblé avec ses bataillons. Le cas de
 | Rattachement d’un lot contenant une collision | Vérifier le refus atomique face à un bataillon direct ou régimentaire et la possibilité de rattacher ensuite le régiment ailleurs. |
 | Assemblage et activation | Refuser un régiment vide, figer le régiment une fois rattaché et préserver le gel après activation des ressources hiérarchiques. |
 | Ressources et pertes | Vérifier le parcours des mêmes compagnies, avec et sans régiment, dans les deux modes de ressources. |
+
+# COMMIT #
+### Renseignement — Relais des rapports de contact par le régiment
+
+Le relais tactique peut acheminer un rapport de contact de la compagnie à son bataillon, puis au régiment et à la division. Chaque échelon enregistre sa propre date de réception. Le scénario fournit les liaisons et leurs délais.
+
+**Règle et modifications**
+
+- `TacticalCommunicationNetwork.ForRegiment` vérifie que la division participe à la bataille et qu’un déploiement appartient à ce régiment. `GetOrCreate` utilise la référence de l’objet `Regiment` comme clé du nœud, ce qui distingue les régiments portant le même identifiant dans des divisions différentes.
+- `TacticalNetworkIntelligenceRelay` délègue le choix du trajet à `TacticalMessageRouter`. `Dispatch` inscrit le prochain tronçon dans une `PriorityQueue<InFlight, (long Due, long Sequence)>`, ordonnée par minute d’arrivée puis par numéro de séquence à égalité. `Step` utilise la minute prévue du tronçon pour faire avancer le paquet, et le remet à son destinataire quand le trajet est terminé.
+- À réception au bataillon, `Deliver` crée un paquet `OriginRegiment` si le bataillon appartient à un régiment. Une fois le rapport accepté au régiment, `DispatchToDivision` lance le trajet vers la division. Pour un bataillon directement rattaché à la division, cette étape part du bataillon.
+- Les trois échelons utilisent `StoreReport`, qui indexe les rapports par déploiement source et identifiant de piste et compare `LastObservedHour` pour écarter les versions anciennes. `CreateReport` conserve le contact et sa provenance dans un `TacticalNetworkReport` et fixe `ReceivedMinute` à la réception par l’échelon.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `RegimentalReportReachesEachRecipientAtItsOwnMinute` | Vérifier les dates des trois réceptions et la provenance, malgré la présence d’une liaison directe plus rapide vers la division. |
+| `RegimentalLinkFailureDoesNotUseTheDirectDivisionLink` (deux cas) | Vérifier la coupure du tronçon vers le régiment avant planification et en transit. La copie du bataillon reste disponible. |
+| `TransitThroughDivisionDoesNotDeliverTheRegimentalPacket` | Distinguer le passage d’un paquet par la division de sa réception et conserver la date d’observation au-delà d’un changement d’heure. |
+| `OlderPacketCannotReplaceOrLeaveTheRegimentAfterNewerReception` | Vérifier qu’une observation retardée ne remplace pas la plus récente et ne déclenche pas une retransmission. |
+| `RegimentNodeRequiresTheExactRegimentRepresentedInThisBattle` | Vérifier les références de régiment, l’appartenance à la bataille et le contrôle de pays des liaisons. |
