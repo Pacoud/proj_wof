@@ -126,6 +126,10 @@ public sealed partial class TacticalCommunicationNetwork
                     parentBattalion,
                     parentDivision),
 
+            TacticalCommunicationNodeKind.Regiment =>
+                ReferenceEquals(node.Formation, parentBattalion.ParentRegiment)
+                && radioOperator.Type is CompanyType.Signals or CompanyType.Headquarters,
+                
             TacticalCommunicationNodeKind.Division =>
                 ReferenceEquals(
                     node.Formation, parentDivision)

@@ -27,14 +27,24 @@ public sealed class TacticalRadioReadinessTests
         TacticalCommunicationNode BattalionNode,
         TacticalCommunicationNode DivisionNode,
         TacticalCommunicationLink CompanyRadio,
-        TacticalCommunicationLink BattalionRadio);
+        TacticalCommunicationLink BattalionRadio,
+        RegimentalOperators? Regimental);
 
-    private static Scenario CreateScenario(
-        bool enablePhysicalChecks = true)
+    private sealed record RegimentalOperators(
+        Regiment Regiment,
+        Company Operator,
+        Company OtherRegimentOperator);
+
+   private static Scenario CreateScenario(
+        bool enablePhysicalChecks = true,
+        CompanyType? regimentalOperatorType = null)
     {
         var france = new Country(1, "France");
         var germany = new Country(2, "Germany");
         var province = new Province(1, "Champ de bataille");
+        const int supportPersonnel = 10;
+        const int supportRadios = 2;
+        int supportCompanies = regimentalOperatorType.HasValue ? 2 : 0;
 
         var french = new Division(
             "Division française",
@@ -43,11 +53,11 @@ public sealed class TacticalRadioReadinessTests
             ammunition: 100,
             country: france,
             composition: new DivisionComposition(
-                manpower: 130,
+                manpower: 130 + supportCompanies * supportPersonnel,
                 infantryEquipment: 0,
                 artillery: 0,
                 tanks: 0,
-                radios: 4));
+                radios: 4 + supportCompanies * supportRadios));
 
         var german = new Division(
             "Division allemande",
@@ -83,7 +93,34 @@ public sealed class TacticalRadioReadinessTests
 
         battalion.AddCompany(infantry);
         battalion.AddCompany(signals);
-        french.AddBattalion(battalion);
+        RegimentalOperators? regimentalOperators = null;
+
+        if (regimentalOperatorType is CompanyType operatorType)
+        {
+            // Le régiment utilise un opérateur distinct de ceux du bataillon et de la division.
+            var regiment = new Regiment(1, "Régiment source");
+            var support = new Battalion(2, "Soutien du régiment", BattalionType.Support);
+            var radioOperator = new Company(1, "Opérateur régimentaire", operatorType,
+                new CompanyComposition(manpower: supportPersonnel, radios: supportRadios));
+            support.AddCompany(radioOperator);
+            regiment.AddBattalion(battalion);
+            regiment.AddBattalion(support);
+            french.AddRegiment(regiment);
+
+            var otherRegiment = new Regiment(2, "Autre régiment");
+            var otherSupport = new Battalion(3, "Soutien de l’autre régiment", BattalionType.Support);
+            var otherOperator = new Company(1, "Autre opérateur", CompanyType.Signals,
+                new CompanyComposition(manpower: supportPersonnel, radios: supportRadios));
+            otherSupport.AddCompany(otherOperator);
+            otherRegiment.AddBattalion(otherSupport);
+            french.AddRegiment(otherRegiment);
+            regimentalOperators = new RegimentalOperators(regiment, radioOperator, otherOperator);
+        }
+        else
+        {
+            french.AddBattalion(battalion);
+        }
+
         french.EnableHierarchicalResources();
 
         var germanBattalion = new Battalion(
@@ -193,7 +230,8 @@ public sealed class TacticalRadioReadinessTests
             battalionNode,
             divisionNode,
             companyRadio,
-            battalionRadio);
+            battalionRadio,
+            regimentalOperators);
     }
 
     private static TacticalEnemyContactReport Observe(
@@ -214,6 +252,145 @@ public sealed class TacticalRadioReadinessTests
         return Assert.Single(
             s.Perception.GetReports(s.Source));
     }
+    private static TacticalCommunicationLink ConnectRegimentRadio(Scenario s, Regiment regiment)
+    {
+        var node = s.Network.ForRegiment(regiment);
+        var radio = s.Network.AddDirectedLink(s.BattalionNode, node,
+            TacticalCommunicationMedium.Radio, delayMinutes: 7);
+        s.Network.AddDirectedLink(s.BattalionNode, node,
+            TacticalCommunicationMedium.Courier, delayMinutes: 40);
+        s.Network.AddDirectedLink(node, s.DivisionNode,
+            TacticalCommunicationMedium.FieldTelephone, delayMinutes: 10);
+        return radio;
+    }
+
+    [Theory]
+    [InlineData(CompanyType.Signals)]
+    [InlineData(CompanyType.Headquarters)]
+    public void RegimentalRadioUsesAnOperatorFromAnotherBattalionOfItsRegiment(CompanyType operatorType)
+    {
+        var s = CreateScenario(regimentalOperatorType: operatorType);
+        var regimental = Assert.IsType<RegimentalOperators>(s.Regimental);
+        var radio = ConnectRegimentRadio(s, regimental.Regiment);
+        Assert.NotSame(s.Infantry.ParentBattalion, regimental.Operator.ParentBattalion);
+        Assert.Same(regimental.Regiment, regimental.Operator.ParentBattalion!.ParentRegiment);
+        Assert.False(s.Network.CanUse(radio));
+        var before = s.French.GetCurrentResourceTotals();
+        long version = s.Network.Version;
+
+        s.Network.BindRadioOperator(radio.To, regimental.Operator);
+
+        Assert.True(s.Network.CanUse(radio));
+        Assert.Equal(version + 1, s.Network.Version);
+        Assert.Equal(before, s.French.GetCurrentResourceTotals());
+    }
+
+    [Fact]
+    public void InvalidRegimentalOperatorsDoNotReplaceAnExistingBinding()
+    {
+        var s = CreateScenario(regimentalOperatorType: CompanyType.Signals);
+        var regimental = Assert.IsType<RegimentalOperators>(s.Regimental);
+        var radio = ConnectRegimentRadio(s, regimental.Regiment);
+        var foreignScenario = CreateScenario(regimentalOperatorType: CompanyType.Headquarters);
+        var foreign = Assert.IsType<RegimentalOperators>(foreignScenario.Regimental);
+        Assert.Same(s.French, regimental.OtherRegimentOperator.ParentBattalion!.ParentDivision);
+        Assert.NotSame(regimental.Regiment, regimental.OtherRegimentOperator.ParentBattalion.ParentRegiment);
+        Assert.Equal(regimental.Regiment.Id, foreign.Regiment.Id);
+        Assert.NotSame(regimental.Regiment, foreign.Regiment);
+
+        s.Network.BindRadioOperator(radio.To, regimental.Operator);
+        var before = s.French.GetCurrentResourceTotals();
+        long version = s.Network.Version;
+
+        Assert.Throws<InvalidOperationException>(() => s.Network.BindRadioOperator(radio.To, s.Infantry));
+        Assert.Throws<InvalidOperationException>(() => s.Network.BindRadioOperator(radio.To,
+            regimental.OtherRegimentOperator));
+        Assert.Throws<InvalidOperationException>(() => s.Network.BindRadioOperator(radio.To, foreign.Operator));
+
+        Assert.True(s.Network.CanUse(radio));
+        Assert.Equal(version, s.Network.Version);
+        Assert.Equal(before, s.French.GetCurrentResourceTotals());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LosingRegimentalRadioOrOperatorsShiftsLaterReportsToTheCourier(bool loseOperators)
+    {
+        var s = CreateScenario(regimentalOperatorType: CompanyType.Signals);
+        var regimental = Assert.IsType<RegimentalOperators>(s.Regimental);
+        var radio = ConnectRegimentRadio(s, regimental.Regiment);
+        s.Network.BindRadioOperator(radio.To, regimental.Operator);
+        var first = Observe(s, hour: 1);
+        Assert.True(s.Relay.Publish(s.Source, first, currentMinute: 60));
+        s.Relay.Step(82);
+        var firstAtRegiment = Assert.Single(s.Relay.GetRegimentReports(regimental.Regiment));
+        Assert.Equal(72L, firstAtRegiment.ReceivedMinute);
+        Assert.Equal(firstAtRegiment with { ReceivedMinute = 82 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+
+        var composition = regimental.Operator.Composition!;
+        var before = s.French.GetCurrentResourceTotals();
+        var legacyBefore = FormationResourceTotals.Capture(s.French.Composition);
+        long version = s.Network.Version;
+        var fastRoute = Assert.IsType<TacticalCommunicationRoute>(
+            s.Router.FindRoute(s.BattalionNode, radio.To));
+        Assert.Same(radio, Assert.Single(fastRoute.Hops));
+
+        if (loseOperators)
+        {
+            composition.Manpower.ApplyCasualties(new PersonnelCasualtyReport(0, 10, 0));
+        }
+        else
+        {
+            // Le réseau garde le chemin en cache tant qu’il reste une radio utilisable.
+            Assert.Equal(1, composition.Radios.ApplyLoss(1));
+            Assert.Equal(version, s.Network.Version);
+            Assert.Same(fastRoute, s.Router.FindRoute(s.BattalionNode, radio.To));
+            Assert.Equal(1, composition.Radios.ApplyLoss(1));
+        }
+
+        Assert.Equal(version + 1, s.Network.Version);
+        Assert.False(s.Network.CanUse(radio));
+        Assert.True(s.Network.CanUse(s.CompanyRadio));
+        Assert.True(s.Network.CanUse(s.BattalionRadio));
+        var fallback = Assert.IsType<TacticalCommunicationRoute>(
+            s.Router.FindRoute(s.BattalionNode, radio.To));
+        Assert.Equal(40L, fallback.TotalMinutes);
+        Assert.Equal(TacticalCommunicationMedium.Courier, Assert.Single(fallback.Hops).Medium);
+        var after = s.French.GetCurrentResourceTotals();
+        Assert.Equal(before.Radios.Available - (loseOperators ? 0 : 2), after.Radios.Available);
+        Assert.Equal(before.Personnel.Available - (loseOperators ? 10 : 0), after.Personnel.Available);
+        Assert.Equal(legacyBefore, FormationResourceTotals.Capture(s.French.Composition));
+
+        var second = Observe(s, hour: 2);
+        Assert.True(s.Relay.Publish(s.Source, second, currentMinute: 120));
+        s.Relay.Step(164);
+        Assert.Equal(firstAtRegiment, Assert.Single(s.Relay.GetRegimentReports(regimental.Regiment)));
+        s.Relay.Step(165);
+        var secondAtRegiment = Assert.Single(s.Relay.GetRegimentReports(regimental.Regiment));
+        Assert.Equal(2L, secondAtRegiment.Contact.LastObservedHour);
+        Assert.Equal(165L, secondAtRegiment.ReceivedMinute);
+        s.Relay.Step(174);
+        Assert.Equal(firstAtRegiment with { ReceivedMinute = 82 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+        s.Relay.Step(175);
+        Assert.Equal(secondAtRegiment with { ReceivedMinute = 175 },
+            Assert.Single(s.Relay.GetDivisionReports(s.French)));
+
+        if (loseOperators)
+            Assert.Equal(1, composition.Manpower.ReturnWoundedToDuty(1));
+        else
+            Assert.Equal(1, composition.Radios.Reinforce(1));
+
+        Assert.Equal(version + 2, s.Network.Version);
+        Assert.True(s.Network.CanUse(radio));
+        var restored = Assert.IsType<TacticalCommunicationRoute>(
+            s.Router.FindRoute(s.BattalionNode, radio.To));
+        Assert.Same(radio, Assert.Single(restored.Hops));
+        Assert.Equal(7L, restored.TotalMinutes);
+    }
+
 
     [Fact]
     public void RadioRequiresBoundOperationalEquipment()

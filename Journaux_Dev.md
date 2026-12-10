@@ -8966,7 +8966,7 @@ Une division peut recevoir un régiment assemblé avec ses bataillons. Le cas de
 | Assemblage et activation | Refuser un régiment vide, figer le régiment une fois rattaché et préserver le gel après activation des ressources hiérarchiques. |
 | Ressources et pertes | Vérifier le parcours des mêmes compagnies, avec et sans régiment, dans les deux modes de ressources. |
 
-# COMMIT #
+# COMMIT feb55be94aa5ea8f2d5ea46dd7e92cd1135fdbc2 #
 ### Renseignement — Relais des rapports de contact par le régiment
 
 Le relais tactique peut acheminer un rapport de contact de la compagnie à son bataillon, puis au régiment et à la division. Chaque échelon enregistre sa propre date de réception. Le scénario fournit les liaisons et leurs délais.
@@ -8987,3 +8987,23 @@ Le relais tactique peut acheminer un rapport de contact de la compagnie à son b
 | `TransitThroughDivisionDoesNotDeliverTheRegimentalPacket` | Distinguer le passage d’un paquet par la division de sa réception et conserver la date d’observation au-delà d’un changement d’heure. |
 | `OlderPacketCannotReplaceOrLeaveTheRegimentAfterNewerReception` | Vérifier qu’une observation retardée ne remplace pas la plus récente et ne déclenche pas une retransmission. |
 | `RegimentNodeRequiresTheExactRegimentRepresentedInThisBattle` | Vérifier les références de régiment, l’appartenance à la bataille et le contrôle de pays des liaisons. |
+
+# COMMIT #
+### Renseignement — Affectation d’un opérateur radio au régiment
+
+Un scénario peut affecter au nœud du régiment une compagnie de transmissions ou de quartier général issue de ce régiment. Quand le contrôle physique est actif, la radio du régiment dépend des ressources de cette compagnie.
+
+**Règle et modifications**
+
+- Dans `TacticalCommunicationNetwork.ValidateAssignment`, le cas `Regiment` compare par référence le `ParentRegiment` du bataillon de l’opérateur au régiment du nœud. Les types admis sont `Signals` et `Headquarters`. Le contrôle précède le remplacement d’une affectation déjà enregistrée.
+- `BindRadioOperator` enregistre la compagnie physique dans le dictionnaire `_radioOperators`. `Attach` réutilise la surveillance de ses pools de personnel et de radios dans `_radioWatches`. Ainsi, plusieurs nœuds liés à une même compagnie observent les mêmes ressources.
+- Avec le contrôle physique actif, `IsPhysicallyAvailable` demande deux extrémités prêtes pour une liaison radio. `HasUsableRadio` lit les effectifs et les radios disponibles. Quand l’un de ces stocks passe à zéro ou redevient positif et change la disponibilité, `OnOperatorResourcesChanged` incrémente `Version`.
+- `TacticalMessageRouter` utilise cette version pour actualiser son cache de trajets. Dans le scénario de test, le routeur retient la liaison par messager vers le même nœud régimentaire après la perte du service radio. Le rapport suivant garde donc son destinataire et arrive selon le délai de cette liaison.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `RegimentalRadioUsesAnOperatorFromAnotherBattalionOfItsRegiment` (deux cas) | Vérifier les deux types admis, l’activation explicite du service et l’intégrité des stocks lors de l’affectation. |
+| `InvalidRegimentalOperatorsDoNotReplaceAnExistingBinding` | Vérifier le refus de l’infanterie du régiment, d’une compagnie d’un autre régiment de la même division et d’un régiment étranger au même identifiant. |
+| `LosingRegimentalRadioOrOperatorsShiftsLaterReportsToTheCourier` (deux cas) | Vérifier le premier trajet par radio, les effets des pertes sur les stocks et le cache, l’arrivée du rapport suivant par messager et le retour de la radio après rétablissement du service. |
