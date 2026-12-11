@@ -6,6 +6,8 @@ using WoF.Simulation.Military.Combat.Tactical;
 using WoF.Simulation.Military.Composition;
 using WoF.Simulation.Military.Organization;
 using WoF.Simulation.World;
+using WoF.Simulation.World.Terrain;
+using static WoF.Simulation.Tests.Combat.Tactical.TacticalGridTestFactory;
 
 namespace WoF.Simulation.Tests.Combat.Tactical;
 
@@ -967,6 +969,205 @@ public sealed class TacticalDetectionTests
         Assert.Empty(
             s.Perception.GetReports(s.Observer));
     }
+
+    public sealed class TacticalWoodlandDetectionTests
+    {
+    // Rangée paire, centres à x = 200 × colonne, lisières est/ouest à ±100 m.
+    private const int Row = 4;
+
+    private static GridBattle Field(Func<double, bool> woods,
+        Func<double, double>? elevation = null)
+    {
+        return CreateBattle(CreateGrid(9, 9,
+            (x, _) => elevation?.Invoke(x) ?? 0,
+            (x, _) => woods(x) ? TerrainCellFeature.Woods : TerrainCellFeature.None));
+    }
+
+    private static TacticalPerceptionState Observe(GridBattle field, CompanyDeployment target,
+        TacticalActivity activity = TacticalActivity.Stationary,
+        TacticalPerceptionState? perception = null, long hour = 1, TacticalDetectionProfile? profile = null)
+    {
+        var signatures = new TacticalSignatureFrame(field.Battle);
+        signatures.Set(target, new TacticalUnitSignature(activity, TacticalConcealment.None));
+        perception ??= new TacticalPerceptionState(field.Battle);
+        TacticalDetectionSystem.Update(field.Battle, field.Map, field.Diplomacy, perception,
+            signatures, hour, profile ?? new TacticalDetectionProfile(1000, 1000, 360));
+        return perception;
+    }
+
+    [Fact]
+    public void SameTarget_IsLocatedOnlyFromTheNearWoodlandEdge()
+    {
+        var field = Field(x => x == 800);
+        var west = Place(field, field.French, 0, 3, Row, dx: -90);
+        var east = Place(field, field.French, 1, 5, Row, dx: -90);
+        var target = Place(field, field.German, 0, 4, Row, dx: -90);
+
+        // Même cible en x = 710, même distance de 200 m. Les deux regards
+        // traversent respectivement 10 m et 190 m dans sa case boisée.
+        var state = Observe(field, target);
+        Assert.Equal(TacticalKnowledgeLevel.Located,
+            Assert.Single(state.GetReports(west)).CurrentObservationLevel);
+        Assert.Empty(state.GetReports(east));
+    }
+
+    [Fact]
+    public void VisibleFrontEnd_ReportsTheClearingSector()
+    {
+        var field = Field(x => x == 800);
+        var observer = Place(field, field.French, 0, 2, Row);
+        var target = Place(field, field.German, 0, 4, Row,
+            facingDegrees: 0, frontageMeters: 250);
+
+        // Centre en x = 800, extrémité ouest en x = 675 dans la clairière.
+        var report = Assert.Single(Observe(field, target).GetReports(observer));
+        var clearing = field.Layout.GetSector(Cell(field.Grid, 3, Row));
+        Assert.Equal(TacticalKnowledgeLevel.Located, report.CurrentObservationLevel);
+        Assert.Equal(clearing.Id, report.CurrentObservedSectorId);
+    }
+
+    [Theory]
+    [InlineData(30, true)]
+    [InlineData(31, false)]
+    public void SameWoodedCell_CountsOnlyTheDistanceBetweenTheUnits(int distance, bool visible)
+    {
+        var field = Field(x => x == 800);
+        var observer = Place(field, field.French, 0, 4, Row);
+        var target = Place(field, field.German, 0, 4, Row, dx: distance);
+
+        var reports = Observe(field, target).GetReports(observer);
+        if (visible)
+            Assert.Equal(TacticalKnowledgeLevel.Located, Assert.Single(reports).CurrentObservationLevel);
+        else
+            Assert.Empty(reports);
+    }
+
+    [Theory]
+    [InlineData(true, false, true, 4)]
+    [InlineData(false, true, true, 4)]
+    [InlineData(true, true, false, 4)]
+    [InlineData(true, true, false, 5)]
+    public void DistinctEndCells_AddTheirWoodedLengths(bool westWood, bool eastWood,
+        bool visible, int eastColumn)
+    {
+        var field = Field(x => (westWood && x == 600) || (eastWood && x == 200 * eastColumn));
+        var observer = Place(field, field.French, 0, 3, Row, dx: 80);
+        var target = Place(field, field.German, 0, eastColumn, Row, dx: -80);
+
+        // Deux portions de 20 m, contiguës ou séparées par une case ouverte.
+        var reports = Observe(field, target).GetReports(observer);
+        if (visible)
+            Assert.Equal(TacticalKnowledgeLevel.Located, Assert.Single(reports).CurrentObservationLevel);
+        else
+            Assert.Empty(reports);
+    }
+
+    [Fact]
+    public void MovingOutOfTheWood_ChangesTheNextObservation()
+    {
+        var field = Field(x => x == 800);
+        var observer = Place(field, field.French, 0, 2, Row);
+        var target = Place(field, field.German, 0, 4, Row);
+        var state = Observe(field, target);
+        Assert.Empty(state.GetReports(observer));
+
+        var clearing = field.Layout.GetSector(Cell(field.Grid, 3, Row));
+        field.Map.RelocateCompany(target, clearing, field.Layout.GetCellCenter(clearing));
+        target.ApplyMovementArrival(clearing, target.Role);
+        Observe(field, target, perception: state, hour: 2);
+        var report = Assert.Single(state.GetReports(observer));
+        Assert.Equal(TacticalKnowledgeLevel.Located, report.CurrentObservationLevel);
+        Assert.Equal(clearing.Id, report.CurrentObservedSectorId);
+    }
+
+    [Fact]
+    public void FiringInsideTheWood_IsHeardWithoutAVisualLocation()
+    {
+        var field = Field(x => x == 800);
+        var observer = Place(field, field.French, 0, 3, Row);
+        var target = Place(field, field.German, 0, 4, Row);
+        var report = Assert.Single(Observe(field, target, TacticalActivity.Firing).GetReports(observer));
+
+        Assert.Equal(TacticalKnowledgeLevel.Suspected, report.CurrentObservationLevel);
+        Assert.Null(report.LastKnownPosition);
+    }
+
+    [Theory]
+    [InlineData(0, 0, true, false)]
+    [InlineData(120, 0, true, false)]
+    [InlineData(172, 0, true, false)]
+    [InlineData(240, 0, true, true)]
+    [InlineData(240, 250, true, false)]
+    [InlineData(240, 250, false, false)]
+    public void WoodedSlope_AccountsForBothCanopyAndTerrain(
+        double observerPlateau, double ridgeHeight, bool wooded, bool visible)
+    {
+        // Observateur en x = 400, cible en x = 800. La case boisée de la
+        // cible commence en x = 700. Du plateau à 120 m, le regard traverse
+        // environ 44 m sous la canopée ; à 240 m, environ 22 m.
+        var field = Field(x => wooded && x == 800, x => x <= 400 ? observerPlateau :
+            x == 600 ? ridgeHeight : 0);
+        var observer = Place(field, field.French, 0, 2, Row);
+        var target = Place(field, field.German, 0, 4, Row);
+        var sight = TacticalSightEvaluator.Evaluate(field.Map, observer, target);
+
+        Assert.Equal(ridgeHeight > 0 ? TacticalSightStatus.BlockedByTerrain :
+            TacticalSightStatus.ClearOfKnownObstacles, sight.Status);
+        var reports = Observe(field, target).GetReports(observer);
+        if (visible)
+            Assert.Equal(TacticalKnowledgeLevel.Located, Assert.Single(reports).CurrentObservationLevel);
+        else
+            Assert.Empty(reports);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void InvalidWoodDepthIsRejected(double depth)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TacticalDetectionProfile(1000, 0, 360, 50, depth));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(40, true)]
+    public void ScenarioCanSetTheVisibleWoodDepth(double depth, bool visible)
+    {
+        var field = Field(x => x == 800);
+        var observer = Place(field, field.French, 0, 4, Row);
+        var target = Place(field, field.German, 0, 4, Row, dx: 40);
+        var profile = new TacticalDetectionProfile(1000, 0, 360, 50, depth);
+
+        var reports = Observe(field, target, profile: profile).GetReports(observer);
+        Assert.Equal(visible, reports.Any(r => r.CurrentObservationLevel == TacticalKnowledgeLevel.Located));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void ObliqueEdge_UsesTheActualSideOfTheHexagon(int direction)
+    {
+        var field = Field(x => x == 800);
+        var grid = field.Grid;
+        int cell = Cell(grid, 4, Row);
+        int near = grid.GetNeighborIndex(cell, direction);
+        int far = grid.GetNeighborIndex(cell, HexCoord.Opposite(direction));
+        var nearObserver = Place(field, field.French, 0, grid.GetColumn(near), grid.GetRow(near));
+        var farObserver = Place(field, field.French, 1, grid.GetColumn(far), grid.GetRow(far));
+
+        // Le point visé est à 80 m du centre vers le côté oblique choisi.
+        var target = Place(field, field.German, 0, 4, Row, frontageMeters: 1,
+            dx: 0.4 * (grid.GetCenterXMeters(near) - grid.GetCenterXMeters(cell)),
+            dy: 0.4 * (grid.GetCenterYMeters(near) - grid.GetCenterYMeters(cell)));
+        var state = Observe(field, target);
+        Assert.Equal(TacticalKnowledgeLevel.Located,
+            Assert.Single(state.GetReports(nearObserver)).CurrentObservationLevel);
+        Assert.Empty(state.GetReports(farObserver));
+    }
+}
 
 
 }

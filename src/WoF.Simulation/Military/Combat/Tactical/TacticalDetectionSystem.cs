@@ -1,5 +1,6 @@
 
 using WoF.Simulation.Diplomacy;
+using WoF.Simulation.World.Terrain;
 
 namespace WoF.Simulation.Military.Combat.Tactical;
 
@@ -14,13 +15,31 @@ public sealed class TacticalDetectionProfile
     public double MaxAcousticRangeMeters { get; }
     public double FieldOfViewDegrees { get; }
     public double LocalizationCellMeters { get; }
+    public double MaxVisibleWoodDepthMeters { get; }
 
+    // Valeur de jeu provisoire. Les appels existants gardent leur signature.
     public TacticalDetectionProfile(
         double maxVisualRangeMeters,
         double maxAcousticRangeMeters,
         double fieldOfViewDegrees,
         double localizationCellMeters = 50)
+        : this(maxVisualRangeMeters, maxAcousticRangeMeters, fieldOfViewDegrees,
+            localizationCellMeters, maxVisibleWoodDepthMeters: 30)
     {
+    }
+
+    public TacticalDetectionProfile(
+        double maxVisualRangeMeters,
+        double maxAcousticRangeMeters,
+        double fieldOfViewDegrees,
+        double localizationCellMeters,
+        double maxVisibleWoodDepthMeters)
+    {
+        if (!double.IsFinite(maxVisibleWoodDepthMeters) || maxVisibleWoodDepthMeters < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxVisibleWoodDepthMeters));
+
+        MaxVisibleWoodDepthMeters = maxVisibleWoodDepthMeters;
+
         if (!double.IsFinite(maxVisualRangeMeters)
             || maxVisualRangeMeters <= 0)
         {
@@ -304,8 +323,7 @@ public static class TacticalDetectionSystem
             if (distance <= 0
                 || distance > targetEntry.VisualRangeMeters
                 || !IsInFieldOfView(observerPosition, point, profile)
-                || !HasClearSight(geometry, eye, point, distance))
-            {
+                || !HasClearSight(geometry, eye, point, distance, profile.MaxVisibleWoodDepthMeters))            {
                 continue;
             }
 
@@ -383,7 +401,8 @@ public static class TacticalDetectionSystem
         TacticalGeometryMap geometry,
         TacticalPoint eye,
         TacticalPoint point,
-        double distance)
+        double distance,
+        double maxWoodDepth)
     {
         // Ni obstacle ni relief : pas d'intersection a calculer,
         // pas d'objet TacticalSightResult a allouer.
@@ -398,11 +417,99 @@ public static class TacticalDetectionSystem
 
         // Obstacles tracés ou relief : l'evaluateur complet,
         // comme pour le tir.
-        return TacticalSightEvaluator.EvaluatePoints(
-                geometry,
-                eye,
-                point).Status
-            == TacticalSightStatus.ClearOfKnownObstacles;
+        // La même hauteur définit le rayon pour le relief et pour la canopée.
+        const double eyeHeight = 1.7;
+        if (TacticalSightEvaluator.EvaluatePoints(geometry, eye, point, eyeHeight, eyeHeight)
+            .Status != TacticalSightStatus.ClearOfKnownObstacles)
+            return false;
+
+        if (geometry.Terrain is not { } terrain)
+            return true;
+
+        int startCell = terrain.FindCell(eye.XMeters, eye.YMeters);
+        int endCell = terrain.FindCell(point.XMeters, point.YMeters);
+        double startEnd = WoodedEndFraction(terrain.Grid, startCell, eye, point);
+        double endStart = startCell == endCell ? 1 :
+            1 - WoodedEndFraction(terrain.Grid, endCell, point, eye);
+
+        // Réunion des portions boisées. Un regard dans une seule case ou
+        // longeant une arête commune compte chaque mètre une seule fois.
+        double depth = startEnd >= endStart
+            ? DepthBelowCanopy(terrain, eye, point, distance, eyeHeight, 0, 1)
+            : DepthBelowCanopy(terrain, eye, point, distance, eyeHeight, 0, startEnd)
+                + DepthBelowCanopy(terrain, eye, point, distance, eyeHeight, endStart, 1);
+
+        return depth <= maxWoodDepth + 1e-7; // tolérance en mètres au seuil inclusif
+    }
+
+    // Fraction du segment comprise entre une extrémité et sa sortie du bois.
+    // Le point de départ est dans la case. Un seul côté par paire de côtés
+    // parallèles peut donc être un côté de sortie.
+    private static double WoodedEndFraction(
+        ProvinceHexGrid grid, int cell, TacticalPoint from, TacticalPoint to)
+    {
+        if (cell < 0 || (grid.GetFeatures(cell) & TerrainCellFeature.Woods) == 0)
+            return 0;
+
+        double x = from.XMeters - grid.GetCenterXMeters(cell);
+        double y = from.YMeters - grid.GetCenterYMeters(cell);
+        double dx = to.XMeters - from.XMeters;
+        double dy = to.YMeters - from.YMeters;
+        const double n = HexCoord.RowSpacingFactor; // composante verticale des normales obliques
+        double exit = 1;
+
+        Clip(x, dx);
+        Clip(0.5 * x + n * y, 0.5 * dx + n * dy);
+        Clip(-0.5 * x + n * y, -0.5 * dx + n * dy);
+        return Math.Max(0, exit);
+
+        void Clip(double offset, double travel)
+        {
+            if (travel == 0)
+                return;
+            double side = Math.CopySign(ProvinceHexGrid.SpacingMeters / 2, travel);
+            exit = Math.Min(exit, (side - offset) / travel);
+        }
+    }
+
+    // Intègre uniquement la partie du rayon située sous le sommet des bois.
+    // Le sol est lu aux bornes de tranches courtes. Si le rayon traverse le
+    // sommet entre deux bornes, seule la fraction correspondante est comptée.
+    private static double DepthBelowCanopy(TacticalTerrainSurface terrain,
+        TacticalPoint a, TacticalPoint b, double distance, double eyeHeight,
+        double start, double end)
+    {
+        if (end <= start)
+            return 0;
+
+        double meters = (end - start) * distance;
+        int slices = Math.Max(1, (int)Math.Ceiling(meters / TacticalTerrainSurface.SightSampleSpacingMeters));
+        double sliceMeters = meters / slices;
+        double previous = Clearance(start);
+        double depth = 0;
+        for (int i = 1; i <= slices; i++)
+        {
+            double current = Clearance(start + (end - start) * i / slices);
+            if (previous <= 0 && current <= 0)
+                depth += sliceMeters;
+            else if ((previous < 0) != (current < 0))
+            {
+                double below = -Math.Min(previous, current);
+                double above = Math.Max(previous, current);
+                depth += sliceMeters * below / (below + above);
+            }
+            previous = current;
+        }
+        return depth;
+
+        double Clearance(double t)
+        {
+            double x = a.XMeters + (b.XMeters - a.XMeters) * t;
+            double y = a.YMeters + (b.YMeters - a.YMeters) * t;
+            double ray = a.GroundElevationMeters + eyeHeight
+                + (b.GroundElevationMeters - a.GroundElevationMeters) * t;
+            return ray - (terrain.GetGroundElevation(x, y) + TacticalTerrainSurface.WoodsHeightMeters);
+        }
     }
 
 

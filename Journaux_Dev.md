@@ -8988,7 +8988,7 @@ Le relais tactique peut acheminer un rapport de contact de la compagnie à son b
 | `OlderPacketCannotReplaceOrLeaveTheRegimentAfterNewerReception` | Vérifier qu’une observation retardée ne remplace pas la plus récente et ne déclenche pas une retransmission. |
 | `RegimentNodeRequiresTheExactRegimentRepresentedInThisBattle` | Vérifier les références de régiment, l’appartenance à la bataille et le contrôle de pays des liaisons. |
 
-# COMMIT #
+# COMMIT ee7d2d57d642fbd38a4bd3dfd5c67eb819724d60 #
 ### Renseignement — Affectation d’un opérateur radio au régiment
 
 Un scénario peut affecter au nœud du régiment une compagnie de transmissions ou de quartier général issue de ce régiment. Quand le contrôle physique est actif, la radio du régiment dépend des ressources de cette compagnie.
@@ -9007,3 +9007,36 @@ Un scénario peut affecter au nœud du régiment une compagnie de transmissions 
 | `RegimentalRadioUsesAnOperatorFromAnotherBattalionOfItsRegiment` (deux cas) | Vérifier les deux types admis, l’activation explicite du service et l’intégrité des stocks lors de l’affectation. |
 | `InvalidRegimentalOperatorsDoNotReplaceAnExistingBinding` | Vérifier le refus de l’infanterie du régiment, d’une compagnie d’un autre régiment de la même division et d’un régiment étranger au même identifiant. |
 | `LosingRegimentalRadioOrOperatorsShiftsLaterReportsToTheCourier` (deux cas) | Vérifier le premier trajet par radio, les effets des pertes sur les stocks et le cache, l’arrivée du rapport suivant par messager et le retour de la radio après rétablissement du service. |
+
+# COMMIT #
+### Combat — Visibilité en lisière boisée (Retravail de la mécanique de terrain)
+
+Une même compagnie peut être localisée depuis la lisière et rester hors de vue depuis l’autre côté du bois. Sur une pente, la vue dépend aussi de la hauteur du regard au-dessus du feuillage. Le contact localisé se rapporte à la partie du front que l’observateur a effectivement vue.
+
+**Règle et modifications**
+
+- `TacticalDetectionSystem.TryDetect` examine le centre et les extrémités du front. Pour chaque point à portée et dans le champ visuel, `HasClearSight` interroge d’abord `TacticalSightEvaluator.EvaluatePoints`. Le relief, les obstacles du scénario et le couvert intermédiaire peuvent arrêter le regard à ce stade.
+- Sur une carte de province, `TacticalTerrainSurface.FindCell` retrouve les deux cases occupées par les extrémités du rayon. Pour chaque extrémité boisée, `WoodedEndFraction` projette le rayon sur les trois axes perpendiculaires aux côtés de l’hexagone. La première sortie délimite la portion boisée. Les intervalles contigus ou superposés sont réunis.
+- `DepthBelowCanopy` lit le sol interpolé aux bornes de tranches de 25 m au plus. Il compare le rayon au sommet du feuillage. Quand le regard franchit ce sommet pendant une tranche, une interpolation donne la fraction de longueur parcourue sous les bois. La somme est une distance horizontale.
+- `TacticalDetectionProfile.MaxVisibleWoodDepthMeters` fixe la profondeur visible, avec un seuil inclusif de 30 m par défaut, à calibrer. Le constructeur historique délègue à la surcharge qui accepte le réglage de scénario.
+- La détection reprend les positions à chaque passe. Elle peut donc retrouver une cible sortie du bois et rapporter le secteur d’une extrémité visible. Un contact uniquement acoustique conserve le niveau suspecté et une position inconnue.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `SameTarget_IsLocatedOnlyFromTheNearWoodlandEdge` | Distinguer les deux regards vers la même compagnie à distance égale. |
+| `VisibleFrontEnd_ReportsTheClearingSector` | Localiser le secteur de l’extrémité dégagée quand le centre est masqué. |
+| `SameWoodedCell_CountsOnlyTheDistanceBetweenTheUnits` | Compter une case commune une fois et vérifier la borne de 30 m. |
+| `DistinctEndCells_AddTheirWoodedLengths` | Additionner deux portions courtes, contiguës ou séparées par une clairière. |
+| `MovingOutOfTheWood_ChangesTheNextObservation` | Relire la position après l’arrivée du déplacement, à l’heure suivante. |
+| `FiringInsideTheWood_IsHeardWithoutAVisualLocation` | Conserver le contact suspecté d’une cible audible masquée par les bois. |
+| `WoodedSlope_AccountsForBothCanopyAndTerrain` | Distinguer le passage partiel dans le feuillage de l’obstruction d’une crête, avec un témoin en terrain ouvert. |
+| `InvalidWoodDepthIsRejected` et `ScenarioCanSetTheVisibleWoodDepth` | Valider le réglage du scénario et vérifier son effet sur la détection. |
+| `ObliqueEdge_UsesTheActualSideOfTheHexagon` | Vérifier les quatre orientations obliques de la lisière. |
+
+**Correctifs Post build et tests**
+
+- Le premier montage de sortie du bois déplaçait le point sur la carte alors que le déploiement conservait son ancien secteur. `MovingOutOfTheWood_ChangesTheNextObservation` appelle désormais `ApplyMovementArrival` après `RelocateCompany`, comme l’exécution d’un déplacement. Le rapport de l’heure suivante désigne alors la clairière.
+- Les deux bois contigus du premier test formaient un seul intervalle. Une mutation qui gardait uniquement la plus longue de deux portions disjointes passait donc ce test. Un cas supplémentaire de `DistinctEndCells_AddTheirWoodedLengths` sépare deux portions boisées de 20 m par une case ouverte. Leur somme doit masquer la cible au seuil de 30 m.
+- Deux témoins complètent `WoodedSlope_AccountsForBothCanopyAndTerrain`. Le plateau de 172 m distingue le franchissement interpolé du feuillage d’un simple contrôle au milieu de la tranche. La crête en terrain ouvert isole l’obstruction du sol.
