@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military.Organization;
+using WoF.Simulation.World;
 
 namespace WoF.Simulation.Military.Combat.Tactical;
 
@@ -22,6 +23,7 @@ internal enum EngagementReinforcementRefusal
     NoCompanies,
     ParticipantWithoutSide,
     NotEnoughRearPositions,
+    NotEnoughEntryPositions,
 }
 
 /// <summary>Prépare le déploiement de tous les participants à partir d'une grille déjà obtenue.</summary>
@@ -137,7 +139,8 @@ public static class EngagementBattleBuilder
         Division division,
         DiplomacySystem diplomacy,
         [NotNullWhen(true)] out IReadOnlyList<CompanyPlacement>? placements,
-        out EngagementReinforcementRefusal refusal)
+        out EngagementReinforcementRefusal refusal,
+        Province? arrivalOrigin = null)
     {
         ArgumentNullException.ThrowIfNull(built);
         ArgumentNullException.ThrowIfNull(division);
@@ -213,21 +216,35 @@ public static class EngagementBattleBuilder
         }
 
         bool entering = side == DeploymentSide.Entering;
-        var rearIds = (entering ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds).ToHashSet();
+        IEnumerable<int> candidateCells = layout.CellIndices;
+        if (arrivalOrigin is not null)
+        {
+            // Le terrain indexe les bords par identifiant. Vérifier d’abord la vraie voisine.
+            var borderCells = engagement.BattlefieldProvince.IsNeighbourOf(arrivalOrigin)
+                ? layout.Grid.GetBorderCells(arrivalOrigin.Id).ToHashSet()
+                : new HashSet<int>();
+
+            // Partir des cases de la bataille conserve leur ordre et écarte les cases hors carte.
+            candidateCells = candidateCells.Where(borderCells.Contains);
+        }
+        else
+        {
+            var rearIds = (entering ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds).ToHashSet();
+            candidateCells = candidateCells.Where(cell =>
+                rearIds.Contains(layout.Partition.GetSectorOfCell(cell).Id));
+        }
+
         var takenPoints = built.Map.CompanyPositions.Select(position => position.Point).ToHashSet();
         var slots = new List<(int Cell, int GrandSectorId, TacticalPoint Point)>(companies.Length);
 
-        // Le layout expose les cases par indice croissant. Réserver les points uniquement dans ce calcul.
-        foreach (int cell in layout.CellIndices)
+        // Réserver les points uniquement dans ce calcul, jusqu’à obtenir le lot entier.
+        foreach (int cell in candidateCells)
         {
-            int grandSectorId = layout.Partition.GetSectorOfCell(cell).Id;
-            if (!rearIds.Contains(grandSectorId))
-                continue;
-
             var point = layout.GetCellCenter(layout.GetSector(cell));
             if (!takenPoints.Add(point))
                 continue;
 
+            int grandSectorId = layout.Partition.GetSectorOfCell(cell).Id;
             slots.Add((cell, grandSectorId, point));
             if (slots.Count == companies.Length)
                 break;
@@ -235,7 +252,9 @@ public static class EngagementBattleBuilder
 
         if (slots.Count < companies.Length)
         {
-            refusal = EngagementReinforcementRefusal.NotEnoughRearPositions;
+            refusal = arrivalOrigin is null
+                ? EngagementReinforcementRefusal.NotEnoughRearPositions
+                : EngagementReinforcementRefusal.NotEnoughEntryPositions;
             return false;
         }
 

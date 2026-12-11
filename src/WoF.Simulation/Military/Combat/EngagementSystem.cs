@@ -369,8 +369,13 @@ public sealed class EngagementSystem
 
         _hourlyTacticalRegistrations.TryGetValue(engagement, out var registration);
         var built = registration?.PreparedBattle;
+        // Une relance en attente reçoit encore le contexte d’arrivée du premier essai.
+        Province? arrivalOrigin = arrived && engagement.Type == EngagementType.ProvinceBattle
+            ? candidate.EnteredFrom
+            : null;
+
         if (built is null || !EngagementBattleBuilder.TryPrepareReinforcement(
-            built, candidate, _diplomacy, out var placements, out _))
+            built, candidate, _diplomacy, out var placements, out _, arrivalOrigin))
         {
             if (wait is null)
             {

@@ -9008,7 +9008,7 @@ Un scénario peut affecter au nœud du régiment une compagnie de transmissions 
 | `InvalidRegimentalOperatorsDoNotReplaceAnExistingBinding` | Vérifier le refus de l’infanterie du régiment, d’une compagnie d’un autre régiment de la même division et d’un régiment étranger au même identifiant. |
 | `LosingRegimentalRadioOrOperatorsShiftsLaterReportsToTheCourier` (deux cas) | Vérifier le premier trajet par radio, les effets des pertes sur les stocks et le cache, l’arrivée du rapport suivant par messager et le retour de la radio après rétablissement du service. |
 
-# COMMIT #
+# COMMIT 06cd32c9bada54f077e8810bfac8240fccc7ca1c #
 ### Combat — Visibilité en lisière boisée (Retravail de la mécanique de terrain)
 
 Une même compagnie peut être localisée depuis la lisière et rester hors de vue depuis l’autre côté du bois. Sur une pente, la vue dépend aussi de la hauteur du regard au-dessus du feuillage. Le contact localisé se rapporte à la partie du front que l’observateur a effectivement vue.
@@ -9040,3 +9040,23 @@ Une même compagnie peut être localisée depuis la lisière et rester hors de v
 - Le premier montage de sortie du bois déplaçait le point sur la carte alors que le déploiement conservait son ancien secteur. `MovingOutOfTheWood_ChangesTheNextObservation` appelle désormais `ApplyMovementArrival` après `RelocateCompany`, comme l’exécution d’un déplacement. Le rapport de l’heure suivante désigne alors la clairière.
 - Les deux bois contigus du premier test formaient un seul intervalle. Une mutation qui gardait uniquement la plus longue de deux portions disjointes passait donc ce test. Un cas supplémentaire de `DistinctEndCells_AddTheirWoodedLengths` sépare deux portions boisées de 20 m par une case ouverte. Leur somme doit masquer la cible au seuil de 30 m.
 - Deux témoins complètent `WoodedSlope_AccountsForBothCanopyAndTerrain`. Le plateau de 172 m distingue le franchissement interpolé du feuillage d’un simple contrôle au milieu de la tranche. La crête en terrain ouvert isole l’obstruction du sol.
+
+
+# COMMIT #
+### Combat — Entrée des renforts par leur bord d’origine
+
+Une division qui arrive dans une province où une bataille tactique de province est déjà ouverte rejoint la carte de cette bataille du côté d’où elle vient. Quand les places accessibles par ce bord ne suffisent pas, la division attend avec toutes ses compagnies.
+
+**Règle et modifications**
+
+- `EngagementSystem.TryAdmitReinforcement` transmet `Division.EnteredFrom` à `EngagementBattleBuilder.TryPrepareReinforcement` quand il traite une arrivée dans un engagement de province. La relance reprend le contexte de la première tentative.
+- `TryPrepareReinforcement` vérifie la référence de la province voisine, puis lit ses cases avec `ProvinceHexGrid.GetBorderCells`. Il parcourt les cases de la carte de bataille dans leur ordre et réserve localement les centres du bord d’origine. Pour une division déjà présente, il reprend les places dans l’arrière de son camp.
+- Si le bord est absent ou qu’il manque un centre libre, la préparation est refusée en bloc. L’`EngagementSystem` maintient l’attente et déploie les compagnies de réserve dans la bataille existante dès qu’un plan complet est possible.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `ProvinceReinforcementUsesTheBorderItActuallyCrossed` (deux cas) | Vérifier qu’une vraie arrivée par chacun des deux bords rejoint la même bataille et utilise les cases du bon bord dans l’ordre prévu. |
+| `ProvinceReinforcementWithNoMappedBorderWaitsWithoutPartialAdmission` | Vérifier qu’un bord absent déclenche l’attente et laisse la division entière hors de la bataille. |
+| `ProvinceReinforcementWaitsForItsWholeLotThenRetriesTheSameBorder` | Vérifier qu’une case libre sur deux ne suffit pas et que la relance pose les deux compagnies sur le bord d’origine. |

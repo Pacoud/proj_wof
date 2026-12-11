@@ -568,7 +568,144 @@ public sealed class EngagementBattleAttachmentTests
             Assert.Same(scenario.Border, reinforcement.NextQueuedDestination);
         }
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProvinceReinforcementUsesTheBorderItActuallyCrossed(bool fromWest)
+    {
+        var scenario = BuildProvinceBorderScenario();
+        var origin = fromWest ? scenario.West : scenario.East;
+        var other = fromWest ? scenario.East : scenario.West;
+        var built = scenario.Built;
+        var engagement = built.Battle.Engagement;
+        var border = built.Layout.Grid.GetBorderCells(origin.Id);
+        var otherBorder = built.Layout.Grid.GetBorderCells(other.Id);
+        Assert.NotEmpty(border);
+        Assert.NotEmpty(otherBorder);
 
+        var reinforcement = StartReinforcement(
+            scenario.Engine, origin, engagement.BattlefieldProvince, scenario.Red, companies: 2);
+        scenario.Engine.Tick();
+
+        Assert.Same(engagement, reinforcement.CurrentEngagement);
+        Assert.Same(origin, engagement.GetEntryProvince(reinforcement));
+        Assert.False(scenario.Engine.Engagements.IsWaitingForReinforcement(reinforcement));
+        var deployments = built.Battle.GetBattalionDeployments(reinforcement.Battalions[0]);
+        Assert.Equal(2, deployments.Count);
+        Assert.All(deployments, deployment =>
+        {
+            int cell = built.Layout.GetCellIndex(deployment.Sector);
+            Assert.Contains(cell, border);
+            Assert.DoesNotContain(cell, otherBorder);
+            Assert.Equal(CompanyDeploymentRole.Reserve, deployment.Role);
+            Assert.Equal(built.Layout.GetCellCenter(deployment.Sector), built.Map.GetPosition(deployment)!.Point);
+        });
+        Assert.Equal(border.OrderBy(cell => cell).ToArray(),
+            deployments.Select(d => built.Layout.GetCellIndex(d.Sector)).ToArray());
+    }
+
+    [Fact]
+    public void ProvinceReinforcementWithNoMappedBorderWaitsWithoutPartialAdmission()
+    {
+        var scenario = BuildProvinceBorderScenario();
+        var built = scenario.Built;
+        var engagement = built.Battle.Engagement;
+        var province = engagement.BattlefieldProvince;
+        var unmapped = new Province(4, "Voisine sans bord", TerrainType.Plains, scenario.Red);
+        province.ConnectTo(unmapped);
+        Assert.Empty(built.Layout.Grid.GetBorderCells(unmapped.Id));
+        int participantsBefore = engagement.Participants.Count;
+        int deploymentsBefore = built.Battle.Deployments.Count;
+        var reinforcement = StartReinforcement(
+            scenario.Engine, unmapped, province, scenario.Red, companies: 2);
+
+        scenario.Engine.Tick();
+
+        Assert.Same(province, reinforcement.CurrentProvince);
+        Assert.Same(unmapped, reinforcement.EnteredFrom);
+        Assert.Null(reinforcement.Transit);
+        Assert.True(scenario.Engine.Engagements.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Equal(participantsBefore, engagement.Participants.Count);
+        Assert.Equal(deploymentsBefore, built.Battle.Deployments.Count);
+        Assert.All(reinforcement.Battalions[0].Companies, company =>
+            Assert.Null(built.Battle.FindDeployment(company)));
+    }
+
+    [Fact]
+    public void ProvinceReinforcementWaitsForItsWholeLotThenRetriesTheSameBorder()
+    {
+        var scenario = BuildProvinceBorderScenario();
+        var built = scenario.Built;
+        var engagement = built.Battle.Engagement;
+        var province = engagement.BattlefieldProvince;
+        int[] border = built.Layout.Grid.GetBorderCells(scenario.West.Id).ToArray();
+        Assert.Equal(2, border.Length);
+        Assert.DoesNotContain(built.Map.CompanyPositions, position => border.Any(cell =>
+            position.Point == built.Layout.GetCellCenter(built.Layout.GetSector(cell))));
+
+        var blocker = built.Battle.Deployments.First(d =>
+            !border.Contains(built.Layout.GetCellIndex(d.Sector)));
+        var originalSector = blocker.Sector;
+        Relocate(built, blocker, built.Layout.GetSector(border[0]));
+        var reinforcement = StartReinforcement(
+            scenario.Engine, scenario.West, province, scenario.Red, companies: 2);
+
+        scenario.Engine.Tick();
+        long arrivalHour = scenario.Engine.Clock.CurrentHour;
+
+        Assert.Same(province, reinforcement.CurrentProvince);
+        Assert.Same(scenario.West, reinforcement.EnteredFrom);
+        Assert.True(scenario.Engine.Engagements.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Empty(built.Battle.GetBattalionDeployments(reinforcement.Battalions[0]));
+
+        Relocate(built, blocker, originalSector);
+        scenario.Engine.Tick();
+
+        Assert.False(scenario.Engine.Engagements.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(engagement, reinforcement.CurrentEngagement);
+        Assert.Same(scenario.West, engagement.GetEntryProvince(reinforcement));
+        Assert.Equal(arrivalHour + 1, engagement.GetJoinHour(reinforcement));
+        var deployments = built.Battle.GetBattalionDeployments(reinforcement.Battalions[0]);
+        Assert.Equal(border.OrderBy(cell => cell).ToArray(),
+            deployments.Select(d => built.Layout.GetCellIndex(d.Sector)).OrderBy(cell => cell).ToArray());
+    }
+
+    private static (
+        SimulationEngine Engine, EngagementBattleBuildResult Built, Country Red, Province East, Province West)
+        BuildProvinceBorderScenario()
+    {
+        var engine = new SimulationEngine();
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var province = new Province(1, "Champ", TerrainType.Plains, blue);
+        var east = new Province(2, "Est", TerrainType.Plains, red);
+        var west = new Province(3, "Ouest", TerrainType.Plains, red);
+        province.ConnectTo(east);
+        province.ConnectTo(west);
+
+        engine.Diplomacy.DeclareWar(red, blue);
+        engine.AddDivision(EngagementBattleTestScenario.Formation(province, red, companiesPerBattalion: 1));
+        engine.AddDivision(EngagementBattleTestScenario.Formation(province, blue, companiesPerBattalion: 1));
+        engine.Clock.AdvanceOneHour();
+        engine.Engagements.DetectProvinceEngagements(engine.Divisions, engine.Clock.CurrentHour);
+        var engagement = Assert.Single(engine.Engagements.ActiveEngagements);
+
+        var descriptor = new ProvinceTerrainDescriptor(province.Id, 1, TerrainType.Plains,
+            new[] { new ProvinceNeighborBorder(east.Id, 90, 1), new ProvinceNeighborBorder(west.Id, 270, 1) });
+        var grid = new ProvinceHexGrid(descriptor, columns: 32, rows: 24);
+        // Deux centres par bord suffisent pour vérifier le refus du lot quand un centre est occupé.
+        int middleRow = grid.Rows / 2;
+        grid.SetBorderCells(0, new[] { middleRow * grid.Columns - 1, (middleRow + 1) * grid.Columns - 1 });
+        grid.SetBorderCells(1, new[] { (middleRow - 1) * grid.Columns, middleRow * grid.Columns });
+        var field = new ProvinceBattlefieldGrid(province, grid, GrandSectorPartition.Build(grid));
+        Assert.True(EngagementBattleBuilder.TryBuild(
+            field, engagement, out var preparation, out var refusal, engine.Diplomacy), refusal.ToString());
+        var built = engine.Engagements.AttachPreparedTacticalBattle(preparation);
+        return (engine, built, red, east, west);
+    }
+    
     [Fact]
     public void WaitingProvinceReinforcementRetriesNextHourWithArrivalRole()
     {
