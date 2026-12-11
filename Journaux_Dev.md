@@ -9042,7 +9042,7 @@ Une même compagnie peut être localisée depuis la lisière et rester hors de v
 - Deux témoins complètent `WoodedSlope_AccountsForBothCanopyAndTerrain`. Le plateau de 172 m distingue le franchissement interpolé du feuillage d’un simple contrôle au milieu de la tranche. La crête en terrain ouvert isole l’obstruction du sol.
 
 
-# COMMIT #
+# COMMIT 93eac942f520885748c97780be688f30e36dadbe #
 ### Combat — Entrée des renforts par leur bord d’origine
 
 Une division qui arrive dans une province où une bataille tactique de province est déjà ouverte rejoint la carte de cette bataille du côté d’où elle vient. Quand les places accessibles par ce bord ne suffisent pas, la division attend avec toutes ses compagnies.
@@ -9060,3 +9060,26 @@ Une division qui arrive dans une province où une bataille tactique de province 
 | `ProvinceReinforcementUsesTheBorderItActuallyCrossed` (deux cas) | Vérifier qu’une vraie arrivée par chacun des deux bords rejoint la même bataille et utilise les cases du bon bord dans l’ordre prévu. |
 | `ProvinceReinforcementWithNoMappedBorderWaitsWithoutPartialAdmission` | Vérifier qu’un bord absent déclenche l’attente et laisse la division entière hors de la bataille. |
 | `ProvinceReinforcementWaitsForItsWholeLotThenRetriesTheSameBorder` | Vérifier qu’une case libre sur deux ne suffit pas et que la relance pose les deux compagnies sur le bord d’origine. |
+
+# COMMIT #
+### Combat — Une carte de bataille à cheval sur deux provinces
+
+Un scénario peut maintenant créer une carte commune avec deux bandes de provinces. Le même itinéraire peut partir d’une province et se terminer dans l’autre.
+
+**Règle et modifications**
+
+Le scénario choisit une profondeur sur le bord est d’une grille et sur le bord ouest de l’autre. `CrossProvinceBattlefieldLayout.Build` exige deux provinces distinctes et des grilles de même hauteur. Il recopie les bandes dans un seul repère hexagonal en gardant le terrain, l’altitude, le couvert et les bords intérieurs de rivière avec ou sans pont. Les liaisons à la jonction sont ouvertes.
+
+`TacticalBattlefieldBuilder.Build` transforme la grille locale en secteurs et en liaisons. `DefineGeometry` reprend la géométrie existante, qui interpole le sol entre les centres des cases des deux provinces. `GetSector` et `GetSource` convertissent la paire province et indice source en secteur de la carte et inversement. Deux cases de même indice peuvent ainsi garder des terrains et des altitudes différents. `TacticalRouteFinder` utilise le même graphe pour les trajets locaux et traversants. La province du premier contact reste celle fixée par l’engagement du scénario.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `SameLocalCellIndexKeepsItsOwnSourceAndTerrain` | Distinguer deux indices identiques en conservant la provenance, le terrain, les éléments et l’altitude. |
+| `CrossingRouteUsesTheCorrectNeighborInBothDirections` | Vérifier les traversées horizontales et diagonales et la distance d’une liaison. |
+| `EvenWestRowHasNoDiagonalToOddEastRowAndRouteIsStable` | Vérifier l’absence de faux voisin et le choix reproductible à distance égale. |
+| `RiversAndBridgesStayOnInternalEdgesAndTheJoinIsOpen` | Vérifier les rivières et les ponts internes, ainsi que l’ouverture de la frontière. |
+| `GroundInterpolatesAcrossTheJoinWithoutChangingTheContactProvince` | Vérifier l’altitude entre les centres et l’identité de la province du contact. |
+| `RejectsInvalidWidthsMismatchedHeightsAndDuplicateProvinceIdentities` | Refuser les bandes ou les grilles incompatibles. |
+| `RejectsUnknownOrExcludedCellsAndForeignSectorWithSameIdentifier` | Contrôler les indices d’origine et l’appartenance des secteurs par référence. |

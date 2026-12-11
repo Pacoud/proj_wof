@@ -10,7 +10,7 @@
 
 | Sujet | Décision |
 | --- | --- |
-| Échelle | Une bataille correspond à une province (environ 25 km de côté dans un cadre local standard), en attendant les vraies formes issues de données géographiques réelles. |
+| Échelle | Une bataille rattachée à la campagne utilise une province (environ 25 km de côté dans un cadre local standard). Voir l'essai de carte de scénario ci-dessous. |
 | Petits secteurs | Grille hexagonale régulière, 200 m entre les centres de deux cases voisines. Une case correspond au front d'une section ; une compagnie (180 à 550 m de front selon le FM 7-5) s'étend donc sur 2 à 3 cases grâce à son emprise. Environ 18 000 cases par province (125 colonnes sur 144 lignes). |
 | Grands secteurs | Hexagones réguliers de 37 cases (rayon 3), larges d'environ 1,4 km, soit environ 490 par province. Les grands secteurs coupés par le bord du cadre restent partiels. Le découpage qui suit le terrain viendra plus tard. |
 | Zone arrière | Les grands secteurs du bord ami de chaque camp. Ils sont sur la même grille, donc atteignables par l'artillerie et exposés si le front cède. |
@@ -19,13 +19,21 @@
 | Stockage | La grille entière d'une province est générée au premier engagement qui la demande (environ 150 Ko, quelques millisecondes), puis reprise tant qu'elle n'est pas libérée. Elle est régénérée à l'identique depuis sa graine. Seules les modifications sont à sauvegarder : tranchées, ponts détruits, ruines, contrôle. |
 | Grille partagée | Tous les engagements d'une province reprennent la même instance. Elle reste **en lecture seule** après sa génération. Quand les tranchées et les ponts détruits arriveront, leurs modifications passeront par une couche propre à chaque bataille, pour permettre le calcul parallèle bataille par bataille. |
 
+### Carte de scénario entre deux provinces
+
+Décision du 11 décembre 2026 pour un essai autonome côté moteur. Le scénario choisit une bande sur le bord est d'une province et une bande sur le bord ouest de l'autre. Il fixe leur profondeur en colonnes. Les deux grilles ont le même nombre de rangées, raccordées dans l'ordre du sud au nord. Les bandes forment une seule carte hexagonale. Les hexagones qui partagent un côté à la frontière deviennent voisins, ce qui permet au calcul d'itinéraire de passer d'une bande à l'autre.
+
+Chaque case conserve son terrain, son altitude, ses éléments de terrain et sa provenance, donnée par la province et l'indice de la case dans sa grille d'origine. Le sol de la carte s'interpole entre les centres, y compris à la jonction. Les rivières et les ponts intérieurs à chaque bande conservent leurs effets. Pour l'essai, les liaisons de la jonction sont ouvertes.
+
+L'engagement du scénario garde la province retenue au premier contact. L'ensemble des deux bandes délimite la carte utilisée pour les itinéraires. La règle des 21–22 novembre continue de s'appliquer à la préparation des engagements de campagne. L'essai laisse à concevoir le raccordement des routes et rivières à la frontière, l'arrivée des renforts, le contrôle provincial et la coexistence des cartes.
+
 ## 2. Règles de fonctionnement
 
 1. **Hors bataille, une division est simplement « dans la province ».** La grille n'existe que pendant un engagement. À son début :
     - une division qui vient d'arriver se déploie dans les grands secteurs du bord par lequel elle est entrée ;
     - une division déjà présente se déploie face à cette arrivée, avec ses réserves en zone arrière.
     - **Convention provisoire de déploiement (3d.3), quand la détection ne donne pas les deux camps.** Ce n'est pas une règle de mission : aucune mission n'est enregistrée, car la mission découle du déplacement. Le camp du pays qui contrôle la province fait face, s'il participe ; sinon, un tirage déterministe, tiré de la graine de la province et de l'heure de début de l'engagement, désigne ce pays. Les divisions en guerre avec lui entrent, par leur provenance. Une division sans provenance, par exemple placée au début du scénario, entre par le bord de la première voisine contrôlée par son pays. Un participant sans camp rejoint le camp avec lequel il n'est pas en guerre ; sinon, la bataille est refusée. **À revoir** : pour une arrivée simultanée, la conception dit « bataille de rencontre », qui n'aura de sens que lorsque les compagnies pourront se déplacer ; la règle des participants sans camp est à revoir si des alliances apparaissent.
-2. **Une bataille de rencontre sur une liaison se joue dans la grille d'une des deux provinces**, choisie selon la progression des divisions (règle du 30 septembre, A:M0128). Si la rencontre a lieu à 60 % du trajet de A vers B, elle se joue dans B, près de son bord face à A. Le choix est fixé une fois pour toutes à la création de l'engagement (3a) : A avant 50 % de progression depuis A, B dès 50 %.
+2. **En campagne, une bataille de rencontre sur une liaison se joue dans la grille d'une des deux provinces**, choisie selon la progression des divisions (règle du 30 septembre, A:M0128). Si la rencontre a lieu à 60 % du trajet de A vers B, elle se joue dans B, près de son bord face à A. Le choix est fixé une fois pour toutes à la création de l'engagement (3a) : A avant 50 % de progression depuis A, B dès 50 %.
 3. **Les éléments linéaires se raccordent d'une province à l'autre.** Chaque frontière a sa propre graine, dérivée des identifiants des deux provinces, dans un ordre fixe. Les points de passage des routes et des rivières tombent ainsi au même endroit des deux côtés, sans qu'une province ait besoin de l'autre pour se générer.
 4. **Générateur de terrain, première version.** À partir du type de terrain et de la graine de la province, il produit le relief, les bois, les marais, des rivières, les routes qui relient les localités, et quelques localités dont les cases portent l'attribut « bâtiments ». Le type de terrain fixe les proportions.
 5. **Rivières.** Une rivière est une suite de bords de cases infranchissables, sauf là où une route la traverse : c'est un pont. Les gués et les petits cours d'eau viendront plus tard.
