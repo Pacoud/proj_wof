@@ -1725,12 +1725,30 @@ public sealed class EngagementSystem
     }
 
     /// <summary>
+    /// Rattache explicitement une bataille préparée avec les réglages horaires standard.
+    /// La jauge renvoyée est celle que le cycle horaire actualise.
+    /// </summary>
+    public EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation,
+        out TacticalBattlefieldControlGauge gauge)
+        {
+            return AttachPreparedTacticalBattle(preparation, battalionReserveMovement: null, out gauge);
+        }
+    /// <summary>
     /// Construit et rattache la bataille préparée.
     /// Le scénario peut activer les renforts du bataillon avec un profil de mouvement.
     /// </summary>
     internal EngagementBattleBuildResult AttachPreparedTacticalBattle(
         EngagementBattlePreparation preparation,
         TacticalReactionMovementProfile? battalionReserveMovement = null)
+    {
+        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement, out _);
+    }
+
+    private EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation,
+        TacticalReactionMovementProfile? battalionReserveMovement,
+        out TacticalBattlefieldControlGauge gauge)
     {
         var built = EngagementBattleBuilder.BuildPrepared(preparation);
         var battle = built.Battle;
@@ -1750,6 +1768,7 @@ public sealed class EngagementSystem
         // L'attachement valide l'engagement et ouvre l'enregistrement de cette bataille.
         AttachTacticalBattle(battle);
         RegisterTacticalOrchestrator(orchestrator, (built, control));
+        gauge = control.BattlefieldGauge;
         return built;
     }
 

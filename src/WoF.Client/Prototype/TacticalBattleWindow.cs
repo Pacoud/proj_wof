@@ -8,9 +8,18 @@ namespace WoF.Client.Prototype;
 
 public sealed class TacticalBattleWindow : Window
 {
-    private readonly TacticalBattleSnapshot _snapshot;
+    private TacticalBattleSnapshot _snapshot;
+    private TacticalDemoScenario.ProvincePlaytest? _playtest;
+    private readonly TextBlock _title;
+    private readonly TextBlock _mode;
+    private readonly TextBlock _summary;
+    private readonly TextBlock _sectorHeading;
     private readonly StackPanel _details;
+    private readonly StackPanel _orders = new() { Spacing = 9 };
     private readonly ListBox _sectorList;
+    private readonly Button _openProvince = new() { Content = "Bataille de province" };
+    private readonly Button _nextHour = new() { Content = "+1 heure" };
+    private readonly Button _restart = new() { Content = "Recommencer" };
 
     public TacticalBattleWindow(
         TacticalBattleSnapshot snapshot)
@@ -37,49 +46,46 @@ public sealed class TacticalBattleWindow : Window
             Margin = new Thickness(0, 0, 0, 16)
         };
 
-        header.Children.Add(
-            Label($"Bataille #{snapshot.EngagementId}", 23, true));
+        _title = Label("", 23, true);
+        _mode = Label("", 13);
+        _summary = Label("", 13);
+        header.Children.Add(_title);
+        header.Children.Add(_mode);
+        header.Children.Add(_summary);
 
-        header.Children.Add(Label(
-            "Démonstration tactique indépendante — " +
-            "aucun calcul de pertes tactiques actif.",
-            13));
-
-        header.Children.Add(Label(
-            $"{snapshot.Sectors.Count} secteurs · " +
-            $"{snapshot.Companies.Count} compagnies déployées",
-            13));
+        var actions = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8
+        };
+        actions.Children.Add(_openProvince);
+        actions.Children.Add(_nextHour);
+        actions.Children.Add(_restart);
+        header.Children.Add(actions);
 
         Grid.SetColumnSpan(header, 2);
         root.Children.Add(header);
 
-        var left = new StackPanel
+        var left = new Grid
         {
-            Spacing = 9,
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
             Margin = new Thickness(0, 0, 12, 0)
         };
 
-        left.Children.Add(Label("Secteurs", 18, true));
-
-        _sectorList = new ListBox
-        {
-            ItemsSource = snapshot.Sectors
-                .Select(s =>
-                    $"{s.Name} — " +
-                    $"{snapshot.Companies.Count(c => c.SectorId == s.Id)} " +
-                    "compagnies")
-                .ToArray(),
-            MinHeight = 225
-        };
-
+        _sectorHeading = Label("", 18, true);
+        left.Children.Add(_sectorHeading);
+        _sectorList = new ListBox { Margin = new Thickness(0, 9, 0, 9) };
+        Grid.SetRow(_sectorList, 1);
         left.Children.Add(_sectorList);
 
-        left.Children.Add(new Separator());
-        left.Children.Add(Label("Ordres divisionnaires", 16, true));
+        Grid.SetRow(_orders, 2);
+        left.Children.Add(_orders);
+        _orders.Children.Add(new Separator());
+        _orders.Children.Add(Label("Ordres divisionnaires", 16, true));
 
         foreach (var order in snapshot.Orders)
         {
-            left.Children.Add(Label(
+            _orders.Children.Add(Label(
                 $"{order.DivisionName}\n" +
                 $"Posture : {PostureText(order.Posture)}\n" +
                 $"Priorité : {SectorName(order.PrioritySectorId)}\n" +
@@ -109,20 +115,90 @@ public sealed class TacticalBattleWindow : Window
 
         _sectorList.SelectionChanged += (_, _) =>
         {
-            if (_sectorList.SelectedIndex >= 0)
-                ShowSector(_sectorList.SelectedIndex);
+            if (_sectorList.SelectedItem is SectorRow selected)
+                ShowSector(selected.Sector);
         };
 
-        if (_snapshot.Sectors.Count > 0)
-            _sectorList.SelectedIndex = 0;
+        _openProvince.Click += (_, _) => StartProvincePlaytest();
+        _nextHour.Click += (_, _) => AdvanceProvincePlaytest();
+        _restart.Click += (_, _) => StartProvincePlaytest();
+
+        RefreshBattle();
     }
 
-    private void ShowSector(int index)
+    private void StartProvincePlaytest()
+    {
+        // La même fabrique sert à l'ouverture et au redémarrage du scénario.
+        var playtest = TacticalDemoScenario.CreateProvincePlaytest();
+        _snapshot = playtest.Capture();
+        _playtest = playtest;
+        RefreshBattle();
+    }
+
+    private void AdvanceProvincePlaytest()
+    {
+        if (_playtest is not { IsActive: true } playtest)
+            return;
+
+        int? selectedId = (_sectorList.SelectedItem as SectorRow)?.Sector.Id;
+        playtest.Advance();
+        _snapshot = playtest.Capture();
+        RefreshBattle(selectedId);
+    }
+
+    private void RefreshBattle(int? selectedId = null)
+    {
+        _title.Text = $"Bataille #{_snapshot.EngagementId}";
+        _openProvince.IsVisible = _playtest is null;
+        _orders.IsVisible = _playtest is null;
+        _nextHour.IsVisible = _playtest is not null;
+        _nextHour.IsEnabled = _playtest?.IsActive == true;
+        _restart.IsVisible = _playtest is not null;
+        _sectorHeading.Text = _playtest is null ? "Secteurs" : "Secteurs avec déploiement";
+
+        string counts = $"{_snapshot.Sectors.Count:N0} secteurs · " +
+            $"{_snapshot.Companies.Count:N0} compagnies déployées";
+        if (_playtest is { } playtest)
+        {
+            string status = playtest.IsActive ? "En cours" : "Terminée";
+            _mode.Text = $"Débogage — bataille de province · {status}";
+            _summary.Text = $"Heure {playtest.Hour} · {playtest.CellCount:N0} hexagones générés · {counts}\n" +
+                $"Cases évaluées pour le contrôle : {playtest.AssessedCells:N0}";
+        }
+        else
+        {
+            _mode.Text = "Démonstration tactique indépendante — aucun calcul de pertes tactiques actif.";
+            _summary.Text = counts;
+        }
+
+        var deploymentsBySector = _snapshot.Companies
+            .GroupBy(company => company.SectorId)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        // Dans la province générée, la liste sert à retrouver les compagnies déployées.
+        var rows = _snapshot.Sectors
+            .Where(sector => _playtest is null || deploymentsBySector.ContainsKey(sector.Id))
+            .Select(sector => new SectorRow(sector, deploymentsBySector.GetValueOrDefault(sector.Id)))
+            .ToArray();
+
+        _details.Children.Clear();
+        _sectorList.SelectedItem = null;
+        _sectorList.ItemsSource = rows;
+        _sectorList.SelectedItem = rows.FirstOrDefault(row => row.Sector.Id == selectedId)
+            ?? rows.FirstOrDefault();
+
+        if (rows.Length == 0)
+            _details.Children.Add(Label("Aucun secteur à afficher.", 13));
+    }
+
+    private sealed record SectorRow(TacticalSectorSnapshot Sector, int CompanyCount)
+    {
+        public override string ToString() => $"{Sector.Name} — {CompanyCount} compagnies";
+    }
+
+    private void ShowSector(TacticalSectorSnapshot sector)
     {
         _details.Children.Clear();
-
-        var sector = _snapshot.Sectors[index];
-
         _details.Children.Add(
             Label(sector.Name, 22, true));
 
@@ -215,12 +291,14 @@ public sealed class TacticalBattleWindow : Window
             _details.Children.Add(
                 Label("Aucune compagnie déployée.", 13));
 
-        _details.Children.Add(new Separator());
-
-        _details.Children.Add(Label(
-            "La présence de formations opposées dans un secteur " +
-            "ne constitue pas encore un affrontement calculé.",
-            12));
+        if (_playtest is null)
+        {
+            _details.Children.Add(new Separator());
+            _details.Children.Add(Label(
+                "La présence de formations opposées dans un secteur " +
+                "ne constitue pas encore un affrontement calculé.",
+                12));
+        }
     }
 
     private string SectorName(int sectorId)

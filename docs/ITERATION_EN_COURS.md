@@ -1,490 +1,461 @@
-# WoF — Une carte de bataille à cheval sur deux provinces
+# WoF — Une bataille de province pas à pas
 
-Commit de départ `93eac942f520885748c97780be688f30e36dadbe` (`93eac94`, entrée des renforts par leur bord d’origine). Voir la [Reprise](ETAT_PROJET.md).
+Commit de départ `4c5fed99310c501fb947def6e02c9d922f6589c4` (`4c5fed9`, carte à cheval sur deux provinces). Voir la [Reprise](ETAT_PROJET.md).
 
 ## Règles à saisir
 
-- Dans un scénario autonome, joindre la bande du bord est d’une province à la bande du bord ouest de l’autre. Le scénario donne la largeur de chaque bande. Le raccord aligne toutes les rangées de deux grilles de même hauteur.
-- Une case conserve le terrain, les éléments et l’altitude de la source. Sa provenance se lit par la paire province et indice de case d’origine. Les identifiants locaux sont uniques sur la carte commune.
-- Le graphe relie les véritables voisins hexagonaux, y compris les diagonales à la frontière. Les rivières et les ponts intérieurs gardent leurs effets. Les liaisons de la frontière sont ouvertes dans ce lot.
-- Le sol s’interpole dans le repère commun. L’itinéraire du moteur peut traverser la frontière dans les deux sens.
-- Le scénario conserve l’engagement qu’il a créé, avec la province retenue au premier contact. La carte délimite les cases utilisables de part et d’autre.
+- Dans **Démo Tactique**, le bouton **Bataille de province** ouvre un scénario autonome sur une province fictive. Le scénario demande au cache la grille standard de cette province, soit **125 colonnes × 144 rangées et 18 000 hexagones**. La province voisine du catalogue fournit la direction du bord d’entrée.
+- Deux divisions hiérarchiques du scénario utilisent la préparation, le rattachement et le cycle horaire du moteur. La vue **Débogage** affiche les formations des deux camps, leurs secteurs de déploiement, leurs rôles et leurs effectifs. Les 18 000 cases sont dans le champ de bataille. La liste donne accès aux seuls secteurs qui accueillent un déploiement.
+- **+1 heure** joue un tick complet et recapture l’état. Le scénario commence à l’heure 0. La jauge de contrôle, à zéro à l’ouverture, prend en compte les 18 000 cases au premier tick.
+- **Recommencer** recrée le scénario avec la même graine et les mêmes données initiales. Le bouton horaire est disponible tant que l’engagement est actif.
 
 ## Fichiers du lot
 
 | Fichier | Modification |
 | --- | --- |
-| `src/WoF.Simulation/Military/Combat/Tactical/CrossProvinceBattlefieldLayout.cs` | Nouveau constructeur et correspondance des cases. Bloc à saisir. |
-| `tests/WoF.Simulation.Tests/Combat/Tactical/CrossProvinceBattlefieldLayoutTests.cs` | Tests du raccord et de la provenance. Bloc à saisir. |
+| `src/WoF.Simulation/Military/Combat/EngagementSystem.cs` | Rattachement explicite avec réglages standard et lecture de la jauge. |
+| `src/WoF.Client/Prototype/TacticalDemoScenario.cs` | Génération de la province et création de la session de test. |
+| `src/WoF.Client/Prototype/TacticalBattleWindow.cs` | Contrôles horaires et rafraîchissement de l’inspecteur. |
+| `docs/ETAT_PROJET.md` | Reprise et résultats de vérification. |
+| `docs/ITERATION_EN_COURS.md` | Blocs à saisir et recette. |
 | `Journaux_Dev.md` | Entrée de journal à saisir. |
-| `docs/CONCEPTION_CHAMP_DE_BATAILLE.md` | Section 1 complétée avec le rôle de la province du contact et celui de la carte. |
-| `docs/ETAT_PROJET.md` | Reprise actualisée et lien vers ce guide. |
-| `docs/ITERATION_EN_COURS.md` | Blocs, journal et preuves de vérification. |
 
-## 1. Carte commune
+## 1. Rattachement explicite
 
-Créer `src/WoF.Simulation/Military/Combat/Tactical/CrossProvinceBattlefieldLayout.cs` avec le contenu suivant. Un scénario appelle `Build`, crée sa `TacticalBattle` avec l’engagement du scénario et le `Battlefield` obtenu, puis appelle `DefineGeometry` sur la carte de cette bataille.
+Fichier `src/WoF.Simulation/Military/Combat/EngagementSystem.cs`. Remplacer le commentaire XML de la méthode interne `AttachPreparedTacticalBattle` et sa signature. Garder l’accolade suivie de `var built = EngagementBattleBuilder.BuildPrepared(preparation);` et le reste du corps.
+
+La première surcharge ci-dessous, celle qui reçoit `out TacticalBattlefieldControlGauge gauge`, commence par **`public`**. Le projet `WoF.Client` l’appelle depuis une autre assembly. La surcharge suivante, avec le profil de mouvement facultatif, garde le mot-clé `internal`.
 
 ```csharp
-using WoF.Simulation.World.Terrain;
-
-namespace WoF.Simulation.Military.Combat.Tactical;
-
-/// <summary>
-/// Carte de scénario qui joint le bord est d'une province au bord ouest
-/// d'une autre. Les deux bandes occupent toute la hauteur des grilles.
-/// </summary>
-public sealed class CrossProvinceBattlefieldLayout
-{
-    private readonly ProvinceBattlefieldLayout _layout;
-    private readonly Band _west;
-    private readonly Band _east;
-
-    public TacticalBattlefield Battlefield => _layout.Battlefield;
-
-    private CrossProvinceBattlefieldLayout(
-        ProvinceBattlefieldLayout layout, Band west, Band east)
+    /// <summary>
+    /// Rattache explicitement une bataille préparée avec les réglages horaires standard.
+    /// La jauge renvoyée est celle que le cycle horaire actualise.
+    /// </summary>
+    public EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation,
+        out TacticalBattlefieldControlGauge gauge)
     {
-        _layout = layout;
-        _west = west;
-        _east = east;
+        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement: null, out gauge);
     }
 
-    public static CrossProvinceBattlefieldLayout Build(
-        ProvinceHexGrid west, int westColumns,
-        ProvinceHexGrid east, int eastColumns)
+    /// <summary>
+    /// Construit et rattache la bataille préparée.
+    /// Le scénario peut activer les renforts du bataillon avec un profil de mouvement.
+    /// </summary>
+    internal EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation,
+        TacticalReactionMovementProfile? battalionReserveMovement = null)
     {
-        ArgumentNullException.ThrowIfNull(west);
-        ArgumentNullException.ThrowIfNull(east);
-        if (westColumns <= 0 || westColumns > west.Columns)
-            throw new ArgumentOutOfRangeException(nameof(westColumns));
-        if (eastColumns <= 0 || eastColumns > east.Columns)
-            throw new ArgumentOutOfRangeException(nameof(eastColumns));
-        if (west.Rows != east.Rows)
-            throw new ArgumentException("The grids must have the same number of rows.", nameof(east));
-        if (west.Descriptor.ProvinceId == east.Descriptor.ProvinceId)
-            throw new ArgumentException("The grids must come from distinct provinces.", nameof(east));
-
-        int columns = checked(westColumns + eastColumns);
-        _ = checked(columns * west.Rows);
-        var westBand = new Band(
-            west.Descriptor.ProvinceId, west.Columns, west.Columns - westColumns, westColumns);
-        var eastBand = new Band(east.Descriptor.ProvinceId, east.Columns, 0, eastColumns);
-
-        // Le repère joint reprend les rangées décalées de la grille existante.
-        // Son descripteur est requis par la grille locale sans porter la provenance des cases.
-        var descriptor = new ProvinceTerrainDescriptor(
-            west.Descriptor.ProvinceId, west.Descriptor.WorldSeed, west.Descriptor.DominantTerrain, []);
-        var grid = new ProvinceHexGrid(descriptor, columns, west.Rows);
-        CopyBand(west, westBand, grid, destinationColumn: 0);
-        CopyBand(east, eastBand, grid, destinationColumn: westColumns);
-
-        // Tous les grands secteurs de la grille locale appartiennent à cette carte de scénario.
-        var partition = GrandSectorPartition.Build(grid);
-        var layout = TacticalBattlefieldBuilder.Build(grid, partition, partition.Sectors.Select(s => s.Id));
-        return new CrossProvinceBattlefieldLayout(layout, westBand, eastBand);
+        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement, out _);
     }
 
-    public BattleSector GetSector(int provinceId, int sourceCell)
+    private EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation,
+        TacticalReactionMovementProfile? battalionReserveMovement,
+        out TacticalBattlefieldControlGauge gauge)
+```
+
+Dans le corps de cette dernière surcharge, ajouter cette ligne après `RegisterTacticalOrchestrator(orchestrator, (built, control));` et avant `return built;`.
+
+```csharp
+        gauge = control.BattlefieldGauge;
+```
+
+Le client reçoit la jauge du contrôle enregistré avec la bataille. La surcharge interne permet toujours aux scénarios qui l’utilisent de fournir leur profil de mouvement des réserves.
+
+## 2. Scénario de province
+
+Fichier `src/WoF.Client/Prototype/TacticalDemoScenario.cs`. Ajouter `using WoF.Simulation.Core;` avant `using WoF.Simulation.Diplomacy;`, puis `using WoF.Simulation.World.Terrain;` après `using WoF.Simulation.World;`.
+
+Insérer ces membres après `CreateSnapshot` et avant `CreateDivision`.
+
+```csharp
+    internal static ProvincePlaytest CreateProvincePlaytest()
     {
-        Band band = provinceId == _west.ProvinceId ? _west : _east;
-        if (provinceId != band.ProvinceId)
-            throw new InvalidOperationException("Province does not belong to this battlefield.");
-        if (sourceCell < 0 || sourceCell >= band.SourceColumns * _layout.Grid.Rows)
-            throw new ArgumentOutOfRangeException(nameof(sourceCell));
+        var engine = new SimulationEngine();
+        var azure = new Country(1, "Azur");
+        var amber = new Country(2, "Ambre");
+        var province = new Province(1, "Plaine de test", TerrainType.Plains, amber);
+        var neighbor = new Province(2, "Province voisine", TerrainType.Plains, azure);
+        province.ConnectTo(neighbor);
 
-        int row = sourceCell / band.SourceColumns;
-        int column = sourceCell % band.SourceColumns - band.FirstColumn;
-        if (column < 0 || column >= band.Width)
-            throw new InvalidOperationException("Cell is not in the selected province band.");
+        // La voisine indique le bord d'entrée. Seule la grille du champ est demandée au cache.
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(province, [new ProvinceNeighborBorder(neighbor.Id, 90, roadLevel: 1)]);
+        catalog.SetBorders(neighbor, [new ProvinceNeighborBorder(province.Id, 270, roadLevel: 1)]);
 
-        int offset = provinceId == _west.ProvinceId ? 0 : _west.Width;
-        return _layout.GetSector(row * _layout.Grid.Columns + offset + column);
-    }
+        engine.AddDivision(CreateDivision("Division Azur", azure, province, supplied: true));
+        engine.AddDivision(CreateDivision("Division Ambre", amber, province, supplied: true));
+        engine.Diplomacy.DeclareWar(azure, amber);
+        engine.Engagements.DetectProvinceEngagements(engine.Divisions, engine.Clock.CurrentHour);
+        var engagement = engine.Engagements.ActiveEngagements.Single();
 
-    /// <summary>Retrouve la province et l'indice de la grille d'origine.</summary>
-    public (int ProvinceId, int CellIndex) GetSource(BattleSector sector)
-    {
-        int cell = _layout.GetCellIndex(sector);
-        int row = _layout.Grid.GetRow(cell);
-        int column = _layout.Grid.GetColumn(cell);
-        if (column < _west.Width)
-            return (_west.ProvinceId, row * _west.SourceColumns + _west.FirstColumn + column);
-
-        return (_east.ProvinceId, row * _east.SourceColumns + column - _west.Width);
-    }
-
-    public void DefineGeometry(TacticalGeometryMap map) => _layout.DefineGeometry(map);
-
-    private static void CopyBand(
-        ProvinceHexGrid source, Band band, ProvinceHexGrid destination, int destinationColumn)
-    {
-        int lastColumn = band.FirstColumn + band.Width;
-        for (int row = 0; row < source.Rows; row++)
+        var cache = new ProvinceBattlefieldGridCache(catalog);
+        var field = cache.GetOrGenerate(engagement);
+        if (!EngagementBattleBuilder.TryBuild(
+                field, engagement, out var preparation, out var refusal, engine.Diplomacy))
         {
-            for (int column = band.FirstColumn; column < lastColumn; column++)
+            throw new InvalidOperationException($"La bataille de test ne peut pas être préparée ({refusal}).");
+        }
+
+        var battle = engine.Engagements.AttachPreparedTacticalBattle(preparation, out var gauge);
+        return new ProvincePlaytest(engine, battle, gauge);
+    }
+
+    internal sealed class ProvincePlaytest
+    {
+        private readonly SimulationEngine _engine;
+        private readonly EngagementBattleBuildResult _battle;
+        private readonly TacticalBattlefieldControlGauge _gauge;
+
+        internal ProvincePlaytest(
+            SimulationEngine engine, EngagementBattleBuildResult battle, TacticalBattlefieldControlGauge gauge)
+        {
+            _engine = engine;
+            _battle = battle;
+            _gauge = gauge;
+        }
+
+        internal long Hour => _engine.Clock.CurrentHour;
+        internal int CellCount => _battle.Layout.Grid.CellCount;
+        internal int AssessedCells => _gauge.TotalWeight;
+        internal bool IsActive => _battle.Battle.Engagement.IsActive;
+
+        internal TacticalBattleSnapshot Capture() => TacticalBattleSnapshotBuilder.Capture(_battle.Battle);
+
+        internal void Advance() => _engine.Tick();
+    }
+```
+
+Remplacer `CreateDivision` jusqu’à son accolade de fermeture. Conserver l’accolade qui ferme `TacticalDemoScenario`.
+
+```csharp
+    private static Division CreateDivision(
+        string name,
+        Country country,
+        Province province,
+        bool supplied = false)
+    {
+        const int battalionCount = 4;
+        const int companiesPerBattalion = 4;
+        const int personnelPerCompany = 100;
+
+        var division = new Division(
+            name,
+            province,
+            fuel: 100,
+            ammunition: 100,
+            country: country,
+            composition: new DivisionComposition(
+                manpower:
+                    battalionCount *
+                    companiesPerBattalion *
+                    personnelPerCompany,
+                infantryEquipment: supplied ? battalionCount * companiesPerBattalion * personnelPerCompany : 0,
+                artillery: 0,
+                tanks: 0));
+
+        for (int b = 1; b <= battalionCount; b++)
+        {
+            var battalion = new Battalion(
+                b,
+                $"Bataillon {b}",
+                BattalionType.Infantry);
+
+            for (int c = 1; c <= companiesPerBattalion; c++)
             {
-                int sourceCell = row * source.Columns + column;
-                int destinationCell = row * destination.Columns + destinationColumn + column - band.FirstColumn;
-                destination.SetElevation(destinationCell, source.GetElevation(sourceCell));
-                destination.SetTerrain(destinationCell, source.GetTerrain(sourceCell));
-                destination.AddFeature(destinationCell, source.GetFeatures(sourceCell));
-
-                // Copier une seule fois les bords intérieurs. Le raccord est ouvert.
-                for (int direction = 0; direction < HexCoord.DirectionCount / 2; direction++)
-                {
-                    if (!source.IsRiverEdge(sourceCell, direction))
-                        continue;
-
-                    int neighbor = source.GetNeighborIndex(sourceCell, direction);
-                    if (neighbor < 0)
-                        continue;
-                    int neighborColumn = source.GetColumn(neighbor);
-                    if (neighborColumn < band.FirstColumn || neighborColumn >= lastColumn)
-                        continue;
-
-                    destination.SetRiverEdge(destination.GetCoord(destinationCell), direction);
-                    if (source.HasBridge(sourceCell, direction))
-                        destination.SetBridge(destinationCell, direction);
-                }
+                battalion.AddCompany(new Company(
+                    c,
+                    $"Compagnie {c}",
+                    CompanyType.Infantry,
+                    new CompanyComposition(
+                        manpower: personnelPerCompany,
+                        infantryEquipment: supplied ? personnelPerCompany : 0,
+                        ammunition: supplied ? new AmmunitionTotals(smallArms: 1_000) : default)));
             }
-        }
-    }
 
-    private readonly record struct Band(int ProvinceId, int SourceColumns, int FirstColumn, int Width);
-}
+            division.AddBattalion(battalion);
+        }
+
+        division.EnableHierarchicalResources();
+
+        return division;
+    }
 ```
 
-## 2. Tests
+## 3. Fenêtre de débogage
 
-Créer `tests/WoF.Simulation.Tests/Combat/Tactical/CrossProvinceBattlefieldLayoutTests.cs` avec le contenu suivant.
+Fichier `src/WoF.Client/Prototype/TacticalBattleWindow.cs`. Remplacer le bloc depuis le champ `_snapshot` jusqu’à la déclaration `private void ShowSector(int index)`, accolade et premières lignes comprises. S’arrêter à la ligne vide avant `_details.Children.Add(` qui précède `Label(sector.Name, 22, true)`. Cette instruction et la suite de `ShowSector` restent après le bloc.
 
 ```csharp
-using WoF.Simulation.Military.Combat;
-using WoF.Simulation.Military.Combat.Tactical;
-using WoF.Simulation.World;
-using WoF.Simulation.World.Terrain;
-using static WoF.Simulation.Tests.Combat.Tactical.TacticalGridTestFactory;
+    private TacticalBattleSnapshot _snapshot;
+    private TacticalDemoScenario.ProvincePlaytest? _playtest;
+    private readonly TextBlock _title;
+    private readonly TextBlock _mode;
+    private readonly TextBlock _summary;
+    private readonly TextBlock _sectorHeading;
+    private readonly StackPanel _details;
+    private readonly StackPanel _orders = new() { Spacing = 9 };
+    private readonly ListBox _sectorList;
+    private readonly Button _openProvince = new() { Content = "Bataille de province" };
+    private readonly Button _nextHour = new() { Content = "+1 heure" };
+    private readonly Button _restart = new() { Content = "Recommencer" };
 
-namespace WoF.Simulation.Tests.Combat.Tactical;
-
-public sealed class CrossProvinceBattlefieldLayoutTests
-{
-    [Fact]
-    public void SameLocalCellIndexKeepsItsOwnSourceAndTerrain()
+    public TacticalBattleWindow(
+        TacticalBattleSnapshot snapshot)
     {
-        var west = CreateSource(10, columns: 4);
-        var east = CreateSource(20, columns: 6);
-        // La même valeur désigne l'avant-dernière colonne d'A et la
-        // première colonne de B, dans les deux cas dans la rangée 1.
-        const int sharedCellIndex = 6;
-        west.SetTerrain(sharedCellIndex, TerrainType.Forest);
-        west.SetElevation(sharedCellIndex, 25.25f);
-        west.AddFeature(sharedCellIndex, TerrainCellFeature.Woods | TerrainCellFeature.Road);
-        east.SetTerrain(sharedCellIndex, TerrainType.Urban);
-        east.SetElevation(sharedCellIndex, 102.75f);
-        east.AddFeature(sharedCellIndex, TerrainCellFeature.Buildings);
+        _snapshot = snapshot
+            ?? throw new ArgumentNullException(nameof(snapshot));
 
-        var layout = CrossProvinceBattlefieldLayout.Build(west, 2, east, 3);
-        var map = CreateMap(layout);
-        var westSector = layout.GetSector(10, sharedCellIndex);
-        var eastSector = layout.GetSector(20, sharedCellIndex);
+        Title = "WoF - Inspection tactique C2.1d";
+        Width = 1040;
+        Height = 740;
+        MinWidth = 800;
+        MinHeight = 550;
 
-        Assert.NotEqual(westSector.Id, eastSector.Id);
-        Assert.Equal((10, sharedCellIndex), layout.GetSource(westSector));
-        Assert.Equal((20, sharedCellIndex), layout.GetSource(eastSector));
-        Assert.Equal(TerrainType.Forest, westSector.DominantTerrain);
-        Assert.Equal(TerrainType.Urban, eastSector.DominantTerrain);
-        Assert.Equal(SectorFeature.Woods | SectorFeature.Road, westSector.Features);
-        Assert.Equal(SectorFeature.Buildings, eastSector.Features);
-        Assert.Equal(25.25, map.GetSectorCenterPoint(westSector).GroundElevationMeters);
-        Assert.Equal(102.75, map.GetSectorCenterPoint(eastSector).GroundElevationMeters);
-        Assert.Same(eastSector, map.FindSectorAt(westSector, map.GetSectorCenterPoint(eastSector)));
-        Assert.Equal((2 + 3) * west.Rows, layout.Battlefield.Sectors.Count);
-    }
-
-    [Theory]
-    [InlineData(0, 0)]
-    [InlineData(1, 1)]
-    [InlineData(1, 0)]
-    [InlineData(1, 2)]
-    public void CrossingRouteUsesTheCorrectNeighborInBothDirections(int westRow, int eastRow)
-    {
-        var west = CreateSource(10, columns: 4);
-        var east = CreateSource(20, columns: 6);
-        var layout = CrossProvinceBattlefieldLayout.Build(west, 1, east, 1);
-        var map = CreateMap(layout);
-        var start = layout.GetSector(10, Cell(west, 3, westRow));
-        var finish = layout.GetSector(20, Cell(east, 0, eastRow));
-        var startPoint = map.GetSectorCenterPoint(start);
-        var finishPoint = map.GetSectorCenterPoint(finish);
-
-        double spacing = ProvinceHexGrid.SpacingMeters;
-        double expectedDx = westRow == eastRow ? spacing : spacing / 2;
-        double expectedDy = (eastRow - westRow) * spacing * HexCoord.RowSpacingFactor;
-        Assert.Equal(expectedDx, finishPoint.XMeters - startPoint.XMeters, 8);
-        Assert.Equal(expectedDy, finishPoint.YMeters - startPoint.YMeters, 8);
-        Assert.True(layout.Battlefield.AreConnected(start, finish));
-
-        var outward = TacticalRouteFinder.Find(layout.Battlefield, start, finish, _ => true);
-        var returnRoute = TacticalRouteFinder.Find(layout.Battlefield, finish, start, _ => true);
-        Assert.Equal(new[] { start, finish }, outward.Sectors);
-        Assert.Equal(new[] { finish, start }, returnRoute.Sectors);
-        Assert.Equal(spacing, outward.TotalDistanceMeters);
-        Assert.Equal(spacing, returnRoute.TotalDistanceMeters);
-    }
-
-    [Fact]
-    public void EvenWestRowHasNoDiagonalToOddEastRowAndRouteIsStable()
-    {
-        var west = CreateSource(10, columns: 4);
-        var east = CreateSource(20, columns: 6);
-        var layout = CrossProvinceBattlefieldLayout.Build(west, 1, east, 1);
-        var rebuilt = CrossProvinceBattlefieldLayout.Build(west, 1, east, 1);
-        var start = layout.GetSector(10, Cell(west, 3, 0));
-        var finish = layout.GetSector(20, Cell(east, 0, 1));
-
-        Assert.False(layout.Battlefield.AreConnected(start, finish));
-        Assert.Equal(
-            layout.Battlefield.Sectors.Select(sector => (sector.Id, layout.GetSource(sector))).ToArray(),
-            rebuilt.Battlefield.Sectors.Select(sector => (sector.Id, rebuilt.GetSource(sector))).ToArray());
-        Assert.Equal(
-            layout.Battlefield.Connections.Select(connection => (connection.A.Id, connection.B.Id)).ToArray(),
-            rebuilt.Battlefield.Connections.Select(connection => (connection.A.Id, connection.B.Id)).ToArray());
-
-        var route = TacticalRouteFinder.Find(layout.Battlefield, start, finish, _ => true);
-        var rebuiltRoute = TacticalRouteFinder.Find(
-            rebuilt.Battlefield,
-            rebuilt.GetSector(10, Cell(west, 3, 0)),
-            rebuilt.GetSector(20, Cell(east, 0, 1)),
-            _ => true);
-        Assert.Equal(new[] { start, layout.GetSector(20, Cell(east, 0, 0)), finish }, route.Sectors);
-        Assert.Equal(2 * ProvinceHexGrid.SpacingMeters, route.TotalDistanceMeters);
-        Assert.Equal(route.Sectors.Select(layout.GetSource).ToArray(),
-            rebuiltRoute.Sectors.Select(rebuilt.GetSource).ToArray());
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RiversAndBridgesStayOnInternalEdgesAndTheJoinIsOpen(bool bridge)
-    {
-        var west = CreateSource(10, columns: 4);
-        var east = CreateSource(20, columns: 6);
-        int westInner = Cell(west, 2, 0);
-        int westBorder = Cell(west, 3, 0);
-        int eastBorder = Cell(east, 0, 0);
-        int eastInner = Cell(east, 1, 0);
-
-        west.SetRiverEdge(west.GetCoord(westInner), 0);
-        east.SetRiverEdge(east.GetCoord(eastBorder), 0);
-        if (bridge)
+        var root = new Grid
         {
-            west.SetBridge(westInner, 0);
-            east.SetBridge(eastBorder, 0);
+            ColumnDefinitions = new ColumnDefinitions("270,*"),
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            Margin = new Thickness(16)
+        };
+
+        var header = new StackPanel
+        {
+            Spacing = 5,
+            Margin = new Thickness(0, 0, 0, 16)
+        };
+
+        _title = Label("", 23, true);
+        _mode = Label("", 13);
+        _summary = Label("", 13);
+        header.Children.Add(_title);
+        header.Children.Add(_mode);
+        header.Children.Add(_summary);
+
+        var actions = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8
+        };
+        actions.Children.Add(_openProvince);
+        actions.Children.Add(_nextHour);
+        actions.Children.Add(_restart);
+        header.Children.Add(actions);
+
+        Grid.SetColumnSpan(header, 2);
+        root.Children.Add(header);
+
+        var left = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+
+        _sectorHeading = Label("", 18, true);
+        left.Children.Add(_sectorHeading);
+        _sectorList = new ListBox { Margin = new Thickness(0, 9, 0, 9) };
+        Grid.SetRow(_sectorList, 1);
+        left.Children.Add(_sectorList);
+
+        Grid.SetRow(_orders, 2);
+        left.Children.Add(_orders);
+        _orders.Children.Add(new Separator());
+        _orders.Children.Add(Label("Ordres divisionnaires", 16, true));
+
+        foreach (var order in snapshot.Orders)
+        {
+            _orders.Children.Add(Label(
+                $"{order.DivisionName}\n" +
+                $"Posture : {PostureText(order.Posture)}\n" +
+                $"Priorité : {SectorName(order.PrioritySectorId)}\n" +
+                $"Réserve : {order.ReserveBattalions} bataillon(s)",
+                12));
         }
 
-        // Chaque source peut marquer son propre bord. La couture du scénario
-        // est franchissable tant qu'aucune règle ne raccorde ces marques.
-        west.SetRiverEdge(west.GetCoord(westBorder), 0);
-        east.SetRiverEdge(east.GetCoord(eastBorder), 3);
+        Grid.SetRow(left, 1);
+        root.Children.Add(left);
 
-        var layout = CrossProvinceBattlefieldLayout.Build(west, 2, east, 2);
-        var a = layout.GetSector(10, westInner);
-        var b = layout.GetSector(10, westBorder);
-        var c = layout.GetSector(20, eastBorder);
-        var d = layout.GetSector(20, eastInner);
-
-        Assert.Equal(bridge, layout.Battlefield.AreConnected(a, b));
-        Assert.True(layout.Battlefield.AreConnected(b, c));
-        Assert.Equal(bridge, layout.Battlefield.AreConnected(c, d));
-        if (bridge)
+        _details = new StackPanel
         {
-            var route = TacticalRouteFinder.Find(layout.Battlefield, a, d, _ => true);
-            Assert.Equal(new[] { a, b, c, d }, route.Sectors);
-            Assert.Equal(3 * ProvinceHexGrid.SpacingMeters, route.TotalDistanceMeters);
+            Spacing = 12
+        };
+
+        var rightScroll = new ScrollViewer
+        {
+            Content = _details,
+            Margin = new Thickness(12, 0, 0, 0)
+        };
+
+        Grid.SetRow(rightScroll, 1);
+        Grid.SetColumn(rightScroll, 1);
+        root.Children.Add(rightScroll);
+
+        Content = root;
+
+        _sectorList.SelectionChanged += (_, _) =>
+        {
+            if (_sectorList.SelectedItem is SectorRow selected)
+                ShowSector(selected.Sector);
+        };
+
+        _openProvince.Click += (_, _) => StartProvincePlaytest();
+        _nextHour.Click += (_, _) => AdvanceProvincePlaytest();
+        _restart.Click += (_, _) => StartProvincePlaytest();
+
+        RefreshBattle();
+    }
+
+    private void StartProvincePlaytest()
+    {
+        // La même fabrique sert à l'ouverture et au redémarrage du scénario.
+        var playtest = TacticalDemoScenario.CreateProvincePlaytest();
+        _snapshot = playtest.Capture();
+        _playtest = playtest;
+        RefreshBattle();
+    }
+
+    private void AdvanceProvincePlaytest()
+    {
+        if (_playtest is not { IsActive: true } playtest)
+            return;
+
+        int? selectedId = (_sectorList.SelectedItem as SectorRow)?.Sector.Id;
+        playtest.Advance();
+        _snapshot = playtest.Capture();
+        RefreshBattle(selectedId);
+    }
+
+    private void RefreshBattle(int? selectedId = null)
+    {
+        _title.Text = $"Bataille #{_snapshot.EngagementId}";
+        _openProvince.IsVisible = _playtest is null;
+        _orders.IsVisible = _playtest is null;
+        _nextHour.IsVisible = _playtest is not null;
+        _nextHour.IsEnabled = _playtest?.IsActive == true;
+        _restart.IsVisible = _playtest is not null;
+        _sectorHeading.Text = _playtest is null ? "Secteurs" : "Secteurs avec déploiement";
+
+        string counts = $"{_snapshot.Sectors.Count:N0} secteurs · " +
+            $"{_snapshot.Companies.Count:N0} compagnies déployées";
+        if (_playtest is { } playtest)
+        {
+            string status = playtest.IsActive ? "En cours" : "Terminée";
+            _mode.Text = $"Débogage — bataille de province · {status}";
+            _summary.Text = $"Heure {playtest.Hour} · {playtest.CellCount:N0} hexagones générés · {counts}\n" +
+                $"Cases évaluées pour le contrôle : {playtest.AssessedCells:N0}";
         }
+        else
+        {
+            _mode.Text = "Démonstration tactique indépendante — aucun calcul de pertes tactiques actif.";
+            _summary.Text = counts;
+        }
+
+        var deploymentsBySector = _snapshot.Companies
+            .GroupBy(company => company.SectorId)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        // Dans la province générée, la liste sert à retrouver les compagnies déployées.
+        var rows = _snapshot.Sectors
+            .Where(sector => _playtest is null || deploymentsBySector.ContainsKey(sector.Id))
+            .Select(sector => new SectorRow(sector, deploymentsBySector.GetValueOrDefault(sector.Id)))
+            .ToArray();
+
+        _details.Children.Clear();
+        _sectorList.SelectedItem = null;
+        _sectorList.ItemsSource = rows;
+        _sectorList.SelectedItem = rows.FirstOrDefault(row => row.Sector.Id == selectedId)
+            ?? rows.FirstOrDefault();
+
+        if (rows.Length == 0)
+            _details.Children.Add(Label("Aucun secteur à afficher.", 13));
     }
 
-    [Fact]
-    public void GroundInterpolatesAcrossTheJoinWithoutChangingTheContactProvince()
+    private sealed record SectorRow(TacticalSectorSnapshot Sector, int CompanyCount)
     {
-        var west = CreateSource(10, columns: 4, elevation: 10.25f);
-        var east = CreateSource(20, columns: 6, elevation: 90.75f);
-        var layout = CrossProvinceBattlefieldLayout.Build(west, 2, east, 3);
-        var provinceA = new Province(10, "A");
-        var provinceB = new Province(20, "B");
-        provinceA.ConnectTo(provinceB);
-        var engagement = new Engagement(1, 0, provinceA, provinceB, connectionProgress: 0.6);
-        var battle = new TacticalBattle(engagement, layout.Battlefield);
-        var map = new TacticalGeometryMap(battle);
-        layout.DefineGeometry(map);
-
-        var before = layout.GetSector(10, Cell(west, 3, 1));
-        var after = layout.GetSector(20, Cell(east, 0, 1));
-        var a = map.GetSectorCenterPoint(before);
-        var b = map.GetSectorCenterPoint(after);
-        Assert.Equal(10.25, a.GroundElevationMeters);
-        Assert.Equal(90.75, b.GroundElevationMeters);
-        double half = (b.XMeters - a.XMeters) / 2;
-        Assert.Equal(30.375, map.GetGroundPoint(before, a.XMeters + half / 2, a.YMeters).GroundElevationMeters, 8);
-        Assert.Equal(50.5, map.GetGroundPoint(before, a.XMeters + half, a.YMeters).GroundElevationMeters, 8);
-        Assert.Equal(70.625, map.GetGroundPoint(after, b.XMeters - half / 2, b.YMeters).GroundElevationMeters, 8);
-        Assert.Same(engagement, map.Battle.Engagement);
-        Assert.Same(provinceB, engagement.BattlefieldProvince);
-        Assert.Same(provinceA, engagement.MeetingBorderNeighbor);
+        public override string ToString() => $"{Sector.Name} — {CompanyCount} compagnies";
     }
 
-    [Fact]
-    public void RejectsInvalidWidthsMismatchedHeightsAndDuplicateProvinceIdentities()
+    private void ShowSector(TacticalSectorSnapshot sector)
     {
-        var west = CreateSource(10, columns: 4);
-        var east = CreateSource(20, columns: 6);
-        var tall = CreateSource(20, columns: 6, rows: 4);
-        var sameProvinceAsWest = CreateSource(10, columns: 6);
-
-        Assert.Throws<ArgumentNullException>(() => CrossProvinceBattlefieldLayout.Build(null!, 1, east, 1));
-        Assert.Throws<ArgumentNullException>(() => CrossProvinceBattlefieldLayout.Build(west, 1, null!, 1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => CrossProvinceBattlefieldLayout.Build(west, 0, east, 1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => CrossProvinceBattlefieldLayout.Build(west, 5, east, 1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => CrossProvinceBattlefieldLayout.Build(west, 1, east, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => CrossProvinceBattlefieldLayout.Build(west, 1, east, 7));
-        Assert.Throws<ArgumentException>(() => CrossProvinceBattlefieldLayout.Build(west, 1, tall, 1));
-        Assert.Throws<ArgumentException>(() => CrossProvinceBattlefieldLayout.Build(west, 1, sameProvinceAsWest, 1));
-    }
-
-    [Fact]
-    public void RejectsUnknownOrExcludedCellsAndForeignSectorWithSameIdentifier()
-    {
-        var west = CreateSource(10, columns: 4);
-        var east = CreateSource(20, columns: 6);
-        var layout = CrossProvinceBattlefieldLayout.Build(west, 1, east, 1);
-        var otherLayout = CrossProvinceBattlefieldLayout.Build(west, 1, east, 1);
-
-        Assert.Throws<InvalidOperationException>(() => layout.GetSector(30, 0));
-        Assert.Throws<InvalidOperationException>(() => layout.GetSector(10, Cell(west, 2, 0)));
-        Assert.Throws<InvalidOperationException>(() => layout.GetSector(20, Cell(east, 1, 0)));
-        Assert.Throws<ArgumentOutOfRangeException>(() => layout.GetSector(10, -1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => layout.GetSector(20, east.CellCount));
-        var original = layout.GetSector(20, Cell(east, 0, 0));
-        var foreign = otherLayout.GetSector(20, Cell(east, 0, 0));
-        Assert.Equal(original.Id, foreign.Id);
-        Assert.Throws<InvalidOperationException>(() => layout.GetSource(foreign));
-    }
-
-    private static ProvinceHexGrid CreateSource(int id, int columns, int rows = 3, float elevation = 0)
-    {
-        var descriptor = new ProvinceTerrainDescriptor(
-            id, 1, TerrainType.Plains, Array.Empty<ProvinceNeighborBorder>());
-        var grid = new ProvinceHexGrid(descriptor, columns, rows);
-        for (int cell = 0; cell < grid.CellCount; cell++)
-            grid.SetElevation(cell, elevation);
-        return grid;
-    }
-
-    private static TacticalGeometryMap CreateMap(CrossProvinceBattlefieldLayout layout)
-    {
-        var engagement = new Engagement(1, 0, new Province(10, "A"));
-        var battle = new TacticalBattle(engagement, layout.Battlefield);
-        var map = new TacticalGeometryMap(battle);
-        layout.DefineGeometry(map);
-        return map;
-    }
-}
+        _details.Children.Clear();
 ```
 
-## 3. Entrée à saisir dans le journal
+À la fin de `ShowSector`, après le message « Aucun… » affiché pour un secteur vide (`"Aucune compagnie déployée."`), remplacer le séparateur et le message qui commence par « La présence de formations opposées » par ce bloc. Conserver l’accolade de fin de méthode.
 
-Compléter le précédent marqueur avec le hash de l’itération déjà commise, `93eac942f520885748c97780be688f30e36dadbe`. Ajouter ensuite ce bloc à la fin de `Journaux_Dev.md`.
-
-```markdown
-# COMMIT #
-### Combat — Une carte de bataille à cheval sur deux provinces
-
-Un scénario peut maintenant créer une carte commune avec deux bandes de provinces. Le même itinéraire peut partir d’une province et se terminer dans l’autre.
-
-**Règle et modifications**
-
-Le scénario choisit une profondeur sur le bord est d’une grille et sur le bord ouest de l’autre. `CrossProvinceBattlefieldLayout.Build` exige deux provinces distinctes et des grilles de même hauteur. Il recopie les bandes dans un seul repère hexagonal en gardant le terrain, l’altitude, le couvert et les bords intérieurs de rivière avec ou sans pont. Les liaisons à la jonction sont ouvertes.
-
-`TacticalBattlefieldBuilder.Build` transforme la grille locale en secteurs et en liaisons. `DefineGeometry` reprend la géométrie existante, qui interpole le sol entre les centres des cases des deux provinces. `GetSector` et `GetSource` convertissent la paire province et indice source en secteur de la carte et inversement. Deux cases de même indice peuvent ainsi garder des terrains et des altitudes différents. `TacticalRouteFinder` utilise le même graphe pour les trajets locaux et traversants. La province du premier contact reste celle fixée par l’engagement du scénario.
-
-**Tests ajoutés et raison d’être**
-
-| Test | Raison d’être |
-| --- | --- |
-| `SameLocalCellIndexKeepsItsOwnSourceAndTerrain` | Distinguer deux indices identiques en conservant la provenance, le terrain, les éléments et l’altitude. |
-| `CrossingRouteUsesTheCorrectNeighborInBothDirections` | Vérifier les traversées horizontales et diagonales et la distance d’une liaison. |
-| `EvenWestRowHasNoDiagonalToOddEastRowAndRouteIsStable` | Vérifier l’absence de faux voisin et le choix reproductible à distance égale. |
-| `RiversAndBridgesStayOnInternalEdgesAndTheJoinIsOpen` | Vérifier les rivières et les ponts internes, ainsi que l’ouverture de la frontière. |
-| `GroundInterpolatesAcrossTheJoinWithoutChangingTheContactProvince` | Vérifier l’altitude entre les centres et l’identité de la province du contact. |
-| `RejectsInvalidWidthsMismatchedHeightsAndDuplicateProvinceIdentities` | Refuser les bandes ou les grilles incompatibles. |
-| `RejectsUnknownOrExcludedCellsAndForeignSectorWithSameIdentifier` | Contrôler les indices d’origine et l’appartenance des secteurs par référence. |
+```csharp
+        if (_playtest is null)
+        {
+            _details.Children.Add(new Separator());
+            _details.Children.Add(Label(
+                "La présence de formations opposées dans un secteur " +
+                "ne constitue pas encore un affrontement calculé.",
+                12));
+        }
 ```
 
-## 4. Vérifications après saisie
+## 4. Recette après saisie
 
 ```bash
 dotnet build PrototypeWoF.slnx -c Release
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter FullyQualifiedName~CrossProvinceBattlefieldLayoutTests
+dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter FullyQualifiedName~EngagementBattleAttachmentTests
 dotnet test PrototypeWoF.slnx -c Release --no-build
+dotnet run --project src/WoF.Client/WoF.Client.csproj -c Release --no-build
 ```
 
-Jouer les mutations en copie, une par une, puis relancer le build et les deux suites avec les sources restaurées.
+| Geste ou vérification | Résultat attendu | Mutation jetable |
+| --- | --- | --- |
+| Ouvrir **Démo Tactique**, puis **Bataille de province**. | Les quatre secteurs de la démonstration sont d’abord disponibles. Le bouton ouvre le scénario et affiche **Débogage**, l’heure 0, 18 000 hexagones et 32 compagnies. | Enlever le branchement du bouton **Bataille de province**. |
+| Vérifier le terrain ouvert. | La grille mesure 125 × 144. Le champ contient 18 000 secteurs et la liste se limite aux secteurs qui accueillent une compagnie. Le détail donne le terrain, le rôle et l’effectif. | Enlever une colonne dans le générateur. Supprimer le filtre de la liste des secteurs. |
+| Choisir un secteur puis cliquer deux fois sur **+1 heure**. | Les heures affichées sont successivement 1 et 2. La sélection reste sur le même secteur tant qu’il est dans la liste. La jauge passe de 0 à 18 000 au premier passage. La fenêtre reçoit un nouvel instantané à chaque heure. | Fournir une jauge indépendante de celle du moteur. Jouer deux ticks par clic. Garder l’ancien instantané. Omettre le rafraîchissement des contrôles. |
+| Cliquer sur **Recommencer**, puis sur **+1 heure**. | L’heure et la jauge reviennent à 0, le terrain et les déploiements reproduisent l’état initial. Le clic suivant redonne 1 h et 18 000 cases évaluées. | Rafraîchir la bataille courante à la place de la recréer. |
 
-| Test visé | Mutations |
+Pour la recette instrumentée en copie, le fichier local `benchmark-results/wof-client-province/ProvincePlaytestRecipe.cs` inspecte les données du scénario et déclenche les vrais événements `Click` des boutons. Il vérifie aussi la recapture de l’instantané, y compris si aucun effectif n’a changé. `install-copy.sh` lui donne deux points d’entrée temporaires dans `Program.cs`. L’exécution de la recette Avalonia initialise le client sans afficher de fenêtre. La saisie se vérifie aussi dans une copie du commit du créateur, avec le build, les deux suites, puis les mutations jetables.
+
+## 5. Entrée à saisir dans le journal
+
+Compléter le marqueur de l’entrée de la carte interprovinciale avec `4c5fed99310c501fb947def6e02c9d922f6589c4`. Ajouter ensuite ce bloc à la fin de `Journaux_Dev.md`.
+
+```markdown
+# COMMIT #
+### Client — Une bataille de province pas à pas
+
+La fenêtre de démonstration tactique peut maintenant ouvrir un scénario autonome. On peut avancer d’une heure et inspecter les formations déployées et le travail du contrôle de terrain.
+
+**Règle et modifications**
+
+`TacticalDemoScenario.CreateProvincePlaytest` crée les deux divisions hiérarchiques du scénario et demande au `ProvinceBattlefieldGridCache` la grille de la province. Le générateur utilise la graine du scénario et remplit les 18 000 hexagones du cadre standard. `EngagementBattleBuilder.TryBuild` calcule le déploiement avec la diplomatie de la session. La surcharge publique d’`EngagementSystem.AttachPreparedTacticalBattle` réutilise le rattachement explicite et rend accessible la jauge de contrôle de cette bataille.
+
+`ProvincePlaytest.Advance` appelle `SimulationEngine.Tick`. `TacticalBattleWindow` recapture ensuite les secteurs et les compagnies et affiche l’état de la jauge actualisée par le moteur. L’inspecteur de débogage liste les secteurs qui contiennent des déploiements. Le bouton **Recommencer** appelle de nouveau la fabrique de scénario, ce qui régénère le même terrain et les mêmes déploiements avec une horloge et une jauge neuves.
+
+**Tests ajoutés et raison d’être**
+
+| Recette | Raison d’être |
 | --- | --- |
-| `SameLocalCellIndexKeepsItsOwnSourceAndTerrain` | Donner aux cases de l’est leur terrain depuis l’ouest. Arrondir l’altitude du sol. Omettre les éléments du terrain. Renvoyer la province ouest pour une case de l’est. Omettre le décalage d’origine dans la bande ouest. |
-| `CrossingRouteUsesTheCorrectNeighborInBothDirections` | Décaler la bande est d’une colonne dans la recherche. Couper la frontière. Supprimer les seules diagonales de jonction. |
-| `EvenWestRowHasNoDiagonalToOddEastRowAndRouteIsStable` | Ajouter un voisin diagonal invalide. Inverser le départage par identifiant de `TacticalRouteFinder`. |
-| `RiversAndBridgesStayOnInternalEdgesAndTheJoinIsOpen` | Omettre les rivières intérieures. Omettre les ponts. |
-| `GroundInterpolatesAcrossTheJoinWithoutChangingTheContactProvince` | Lire l’altitude de la case qui contient le point au lieu d’interpoler. Dans `Engagement`, prendre systématiquement la province ouest pour la rencontre du témoin. |
-| `RejectsInvalidWidthsMismatchedHeightsAndDuplicateProvinceIdentities` | Accepter deux grilles de la même province. Accepter une grille est plus haute. |
-| `RejectsUnknownOrExcludedCellsAndForeignSectorWithSameIdentifier` | Accepter un indice extérieur à la largeur de la bande. Lire l’identifiant du secteur sans contrôler sa référence. |
+| Ouverture et taille du scénario | Vérifier que la fenêtre ouvre la bataille et que le moteur reçoit la grille complète de 125 × 144 cases. |
+| Pas horaire et lecture de la jauge | Vérifier qu’un clic exécute une heure de simulation et que l’inspecteur lit le résultat du contrôle. |
+| Instantané et sélection | Vérifier que les détails se fondent sur un nouvel état après le tick et conservent le secteur inspecté. |
+| Redémarrage | Vérifier que le scénario retrouve le terrain, les déploiements et l’heure de départ. |
+
+**Correctifs Post build et tests**
+
+La compilation du client a signalé `CS1061` sur l’appel à `AttachPreparedTacticalBattle`. La surcharge avec `out TacticalBattlefieldControlGauge` doit être publique pour que l’appel depuis `WoF.Client` soit accessible. Le correctif rétablit le mot-clé `public` prévu dans le bloc moteur.
+```
+
+## 6. Vérification des blocs avant la saisie
+
+Sur une archive de `4c5fed9` avec les blocs, sous Debian WSL avec le SDK 10.0.401, le build Release de la solution réussit avec 0 avertissement et 0 erreur. La recette vérifie 125 × 144 cases, 53 463 liaisons et 32 compagnies, puis rejoue quatre ticks et compare le terrain, les liaisons et les déploiements après redémarrage. Sur ces quatre heures, la dotation en munitions reste à 32 000. L’effet horaire observable dans cet essai est donc la mise à jour de la jauge de contrôle.
+
+La recette Avalonia exécute les événements `Click` des boutons sur les vraies instances de contrôles, puis lit leurs états et leurs textes. Elle vérifie l’ancienne démonstration, l’ouverture du scénario, deux pas horaires, les nouveaux instantanés, la sélection, le redémarrage et le premier pas rejoué. Les 8 mutations compilent et chacune est détectée par l’une des recettes. Aucune ne survit.
+
+Après restauration et retrait de l’instrumentation temporaire, `dotnet build PrototypeWoF.slnx -c Release --no-restore` réussit avec 0 avertissement et 0 erreur. Le filtre `FullyQualifiedName~EngagementBattleAttachmentTests` passe les 37 cas et `dotnet test PrototypeWoF.slnx -c Release --no-build` passe les 1 146 tests, aucun ignoré.
+
+## 7. Vérification du correctif de saisie
+
+Une archive de `4c5fed9` complétée par les trois fichiers C# saisis reproduit `CS1061` dans `TacticalDemoScenario.cs` avec `dotnet build src/WoF.Client/WoF.Client.csproj -c Release`. Avec la seule correction `internal` → `public` sur la surcharge avec `out`, `dotnet build PrototypeWoF.slnx -c Release` réussit sous Debian WSL avec 0 avertissement et 0 erreur. Les trois sources corrigées sont identiques aux sources locales. Les 37 cas ciblés et les 1 146 tests de la suite passent, aucun ignoré.
+
+Les recettes du scénario et des boutons Avalonia passent aussi avec la saisie corrigée. Les 8 mutations rejouées sur ces sources compilent et sont toutes détectées. Les deux recettes repassent après restauration. Le rendu de la fenêtre complète à l’écran reste à vérifier.
 
 ## Hors du lot
 
-Le raccordement à la campagne, les routes et rivières à la frontière, l’entrée des renforts, le contrôle provincial, les cartes qui se recouvrent et le tick de combat complet sur cette carte restent à étudier. Le scénario d’essai utilise un raccord est–ouest à hauteur égale.
-
-## 5. Vérification des blocs avant la saisie
-
-Archive jetable de `93eac94` sous Debian WSL, SDK 10.0.401, avec les deux blocs C# de ce guide. Après restauration des mutations, `dotnet build PrototypeWoF.slnx -c Release --no-restore` réussit avec 0 avertissement et 0 erreur. La commande filtrée de la section 4 passe les 11 nouveaux cas. `dotnet test PrototypeWoF.slnx -c Release --no-build` passe les 1 146 tests, aucun ignoré.
-
-Les 18 mutations compilent et chacune fait échouer au moins un test du lot. Aucune ne survit. Les relevés des tests qui échouent figurent dans `benchmark-results/wof-raccord-20261211/mutations.txt`. La vérification de la saisie dans le dépôt reste à faire.
-
-## 6. Coût du raccord à grande échelle
-
-Archive jetable de `93eac94` avec le bloc moteur du guide. Mesure Release séquentielle sans profileur sous Debian 13 WSL, SDK 10.0.401, runtime .NET 10.0.12, 12 processeurs logiques exposés et GC workstation. Terrain synthétique plat, graine `20261122`, grilles sources déjà en mémoire. Un témoin continu a les mêmes dimensions et le même contenu que la carte à deux bandes. À chaque passage, le montage reconstruit le découpage et le graphe. Les six recherches sont chronométrées sur des graphes déjà construits et parcourent deux trajets locaux, deux traversées courtes et deux traversées longues. L’ordre du témoin et du scénario alterne à chaque passage.
-
-Seconde série avec 12 échauffements et 30 passages mesurés. Les temps sont les médianes en millisecondes. Les allocations sont les moyennes par opération complète en Mio. Le maximum conserve la passe la plus lente.
-
-| Cases | Opération | Carte continue (médiane / max) | Deux bandes (médiane / max) | Allocations continue / deux bandes |
-| ---: | --- | ---: | ---: | ---: |
-| 2 000 | Montage du graphe | 7,84 / 17,59 ms | 7,00 / 28,29 ms | 1,57 / 1,59 Mio |
-| 2 000 | Six itinéraires | 2,71 / 12,42 ms | 2,85 / 40,61 ms | 0,84 / 0,84 Mio |
-| 18 000 | Montage du graphe | 19,86 / 33,81 ms | 41,19 / 47,19 ms | 14,14 / 14,34 Mio |
-| 18 000 | Six itinéraires | 18,37 / 51,55 ms | 14,01 / 23,59 ms | 6,92 / 6,92 Mio |
-| 36 000 | Montage du graphe | 64,69 / 95,83 ms | 62,55 / 92,08 ms | 24,26 / 24,67 Mio |
-| 36 000 | Six itinéraires | 45,56 / 75,25 ms | 41,47 / 69,83 ms | 10,24 / 10,24 Mio |
-
-Les graphes ont respectivement 5 821, 53 463 et 107 213 liaisons, dont 99, 287 et 287 à la jonction. Les six trajets ont les mêmes suites de cases et les mêmes longueurs que le témoin à chaque passage. À 36 000 cases, les deux traversées longues prennent 249 et 319 liaisons. Les allocations de recherche sont proches à taille égale et augmentent avec la taille de la carte. Les temps des recherches à taille égale restent dispersés. À 18 000 cases, les deux séries observent environ 21 ms supplémentaires au montage. À 36 000 cases, la différence de médiane au montage change de signe entre les deux séries et la copie représente environ 0,41 Mio alloué en plus.
-
-Le montage mesuré s’arrête au graphe et à la correspondance des cases. La génération des grilles sources, la pose de la géométrie, la mémoire conservée, le tick complet et les rafales d’ordres de mouvement restent à mesurer. Les six recherches correspondent à un lot fixe. Elles ne donnent pas le coût d’une heure à 10 000 compagnies.
-
-Source locale du microbenchmark et relevés par passage dans `benchmark-results/wof-raccord-20261211/`. Fichiers `CrossProvinceMicrobenchmark.cs`, `cross-province.jsonl` (4 échauffements et 20 passages) et `cross-province-confirmation.jsonl`. Le moteur mesuré contient le bloc de ce guide, SHA-256 `9b9cfb3e0f290bbe2ed7d4ac9fc22a20c7f89c4b8a63879487a0c425ff977edc`. SHA-256 du microbenchmark `614fcf0a2a03b5af2b80d4e25647408390638fd9c037e5c638ed850d8ebd5dc9`.
-
-Pour rejouer la mesure en archive, y copier le microbenchmark sous `src/WoF.Benchmarks/` et ajouter ce point d’entrée après les imports de `Program.cs`.
-
-```csharp
-if (args.Length > 0 && args[0] == "cross-province")
-{
-    Environment.ExitCode = CrossProvinceMicrobenchmark.Run(args[1..]);
-    return;
-}
-```
-
-```bash
-dotnet build src/WoF.Benchmarks/WoF.Benchmarks.csproj -c Release --no-restore
-dotnet run --project src/WoF.Benchmarks/WoF.Benchmarks.csproj -c Release --no-build -- cross-province 20 4
-dotnet run --project src/WoF.Benchmarks/WoF.Benchmarks.csproj -c Release --no-build -- cross-province 30 12
-```
+Le scénario est un inspecteur de débogage sur une province. Le rendu de la carte, le déclenchement depuis la campagne, la bataille sur deux provinces dans le client, la fin tactique et le brouillard de guerre côté joueur restent à éprouver dans leurs lots respectifs.
