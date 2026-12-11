@@ -346,6 +346,23 @@ internal sealed class TacticalHourlyCombatOrchestrator
     }
 
 
+        internal bool TryOrderAdvance(
+        Battalion battalion,
+        CompanyDeployment company,
+        BattleSector destination,
+        long issuedHour)
+    {
+        if (ReactionExecution is not { } movement)
+            return false;
+
+        // L'ordre prend effet après la dernière heure achevée, ou à l'ouverture.
+        if (issuedHour != (_lastCompletedHour ?? _battle.Engagement.StartHour))
+            throw new InvalidOperationException("The order must be issued at the current tactical hour.");
+
+        return movement.TryOrderAdvance(battalion, company, destination, issuedHour);
+    }
+
+
     /// <summary>
     /// Controle les conditions connues avant
     /// toute mise a jour des renseignements ou

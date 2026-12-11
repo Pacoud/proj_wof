@@ -2532,5 +2532,229 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             s.Battle.DirectFire.LastSuppressionPhase);
     }
 
+    // Le trajet fictif dépasse le budget d'une heure pour rendre le transit observable.
+    private sealed record AdvanceScenario(
+        SimulationEngine Engine,
+        TacticalHourlyCombatOrchestrator Orchestrator,
+        TacticalGeometryMap Geometry,
+        CompanyDeployment Company,
+        CompanyDeployment OtherCompany,
+        Battalion Battalion,
+        Battalion OpposingBattalion,
+        BattleSector Destination,
+        BattleSector Disconnected);
+
+    private static AdvanceScenario CreateAdvanceScenario(bool movementEnabled = true)
+    {
+        var engine = new SimulationEngine();
+        var azur = new Country(1, "Azur");
+        var ambre = new Country(2, "Ambre");
+        var province = new Province(1, "Province témoin");
+        var friendly = MakeDivision(azur, province, withReserve: true);
+        var opposing = MakeDivision(ambre, province);
+        engine.AddDivision(friendly);
+        engine.AddDivision(opposing);
+        engine.DeclareWar(azur, ambre);
+        engine.Tick();
+
+        var field = new TacticalBattlefield();
+        var origin = new BattleSector(1, "Départ", TerrainType.Plains);
+        var destination = new BattleSector(2, "Arrivée", TerrainType.Plains);
+        var disconnected = new BattleSector(3, "Secteur isolé", TerrainType.Plains);
+        var opposition = new BattleSector(4, "Camp Ambre", TerrainType.Plains);
+        field.AddSector(origin);
+        field.AddSector(destination);
+        field.AddSector(disconnected);
+        field.AddSector(opposition);
+        field.Connect(origin, destination, distanceMeters: 200);
+
+        var battle = new TacticalBattle(
+            Assert.Single(engine.Engagements.ActiveEngagements), field);
+        var battalion = friendly.Battalions[0];
+        var opposingBattalion = opposing.Battalions[0];
+        var company = battle.DeployCompany(
+            battalion.Companies[0], origin, CompanyDeploymentRole.Support);
+        var otherCompany = battle.DeployCompany(
+            battalion.Companies[1], origin, CompanyDeploymentRole.Reserve);
+        var opponent = battle.DeployCompany(
+            opposingBattalion.Companies[0], opposition, CompanyDeploymentRole.FrontLine);
+
+        var geometry = new TacticalGeometryMap(battle);
+        geometry.DefineSector(origin, 0, 0, 40);
+        geometry.DefineSector(destination, 200, 0, 40);
+        geometry.DefineSector(disconnected, 0, 200, 40);
+        geometry.DefineSector(opposition, 5000, 0, 40);
+        geometry.PlaceCompany(company, new TacticalPoint(0, 0, 0), 90, 20);
+        geometry.PlaceCompany(otherCompany, new TacticalPoint(0, -20, 0), 90, 20);
+        geometry.PlaceCompany(opponent, new TacticalPoint(5000, 0, 0), 270, 20);
+
+        var settings = TacticalHourlyCombatSettings.CreateDefault(
+            baseSeed: 12345,
+            battalionReserveMovement: movementEnabled
+                ? new TacticalReactionMovementProfile(metersPerHour: 80)
+                : null);
+        var orchestrator = new TacticalHourlyCombatOrchestrator(
+            battle, geometry, new TacticalPerceptionState(battle),
+            new TacticalSignatureFrame(battle), engine.Diplomacy, settings);
+        engine.Engagements.AttachTacticalBattle(battle);
+        engine.Engagements.RegisterTacticalOrchestrator(orchestrator);
+
+        return new AdvanceScenario(engine, orchestrator, geometry, company,
+            otherCompany, battalion, opposingBattalion, destination, disconnected);
+    }
+
+    [Fact]
+    public void AdvanceOrderMakesTheSameCompanyProgressUntilArrival()
+    {
+        var s = CreateAdvanceScenario();
+        var origin = s.Company.Sector;
+        var person = s.Company.Company;
+        var role = s.Company.Role;
+        var departure = s.Geometry.GetPosition(s.Company)!.Point;
+        long hour = s.Engine.Clock.CurrentHour;
+
+        Assert.True(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, hour));
+        var execution = s.Orchestrator.ReactionExecution!;
+        var order = Assert.Single(execution.PendingMovements);
+        Assert.Same(s.Company, order.Company);
+        Assert.Same(origin, order.Origin);
+        Assert.Same(s.Destination, order.Destination);
+        Assert.Equal(hour, order.IssuedHour);
+        Assert.Equal(hour + 3, order.ArrivalHour);
+        Assert.True(s.Company.IsInTransit);
+        Assert.Equal(departure, s.Geometry.GetPosition(s.Company)!.Point);
+        Assert.False(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.OtherCompany, s.Destination, hour));
+        Assert.False(s.OtherCompany.IsInTransit);
+
+        s.Engine.Tick();
+        Assert.Same(origin, s.Company.Sector);
+        Assert.True(s.Company.IsInTransit);
+        Assert.Equal(80.0, s.Geometry.GetPosition(s.Company)!.Point.XMeters, 6);
+        Assert.Empty(s.Orchestrator.LastMovementPhase!.Completed);
+        Assert.Same(order, Assert.Single(execution.PendingMovements));
+
+        s.Engine.Tick();
+        Assert.Same(origin, s.Company.Sector);
+        Assert.True(s.Company.IsInTransit);
+        Assert.Equal(160.0, s.Geometry.GetPosition(s.Company)!.Point.XMeters, 6);
+        Assert.Empty(s.Orchestrator.LastMovementPhase!.Completed);
+        Assert.Same(order, Assert.Single(execution.PendingMovements));
+
+        s.Engine.Tick();
+        var arrival = Assert.Single(s.Orchestrator.LastMovementPhase!.Completed);
+        Assert.Same(order, arrival.Order);
+        Assert.Equal(TacticalMovementOutcome.Arrived, arrival.Outcome);
+        Assert.Same(s.Destination, s.Company.Sector);
+        Assert.Equal(s.Geometry.GetSectorCenterPoint(s.Destination),
+            s.Geometry.GetPosition(s.Company)!.Point);
+        Assert.Same(s.Company, s.Orchestrator.Battle.FindDeployment(person));
+        Assert.Same(s.Battalion, person.ParentBattalion);
+        Assert.Equal(role, s.Company.Role);
+        Assert.False(s.Company.IsInTransit);
+        Assert.Empty(execution.PendingMovements);
+
+        Assert.False(s.Orchestrator.TryOrderAdvance(s.Battalion,
+            s.OtherCompany, s.Destination, s.Engine.Clock.CurrentHour));
+        s.Engine.Tick();
+        Assert.Empty(execution.PendingMovements);
+        Assert.Empty(s.Orchestrator.LastMovementPhase!.Completed);
+    }
+
+    [Fact]
+    public void AdvanceWithoutRouteLeavesTheCompanyAndOrderSlotUnchanged()
+    {
+        var s = CreateAdvanceScenario();
+        var origin = s.Company.Sector;
+        var departure = s.Geometry.GetPosition(s.Company)!.Point;
+        var role = s.Company.Role;
+        long revision = s.Orchestrator.Battle.DeploymentRevision;
+        long hour = s.Engine.Clock.CurrentHour;
+
+        Assert.False(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Disconnected, hour));
+        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
+        Assert.Equal(revision, s.Orchestrator.Battle.DeploymentRevision);
+        Assert.False(s.Company.IsInTransit);
+        Assert.Same(origin, s.Company.Sector);
+        Assert.Equal(role, s.Company.Role);
+        Assert.Equal(departure, s.Geometry.GetPosition(s.Company)!.Point);
+        Assert.True(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, hour));
+    }
+
+    [Fact]
+    public void AdvanceRequiresAnEnabledMovementProfile()
+    {
+        var s = CreateAdvanceScenario(movementEnabled: false);
+        var departure = s.Geometry.GetPosition(s.Company)!.Point;
+        Assert.False(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, s.Engine.Clock.CurrentHour));
+        s.Engine.Tick();
+        Assert.False(s.Company.IsInTransit);
+        Assert.Equal(departure, s.Geometry.GetPosition(s.Company)!.Point);
+        Assert.Null(s.Orchestrator.LastMovementPhase);
+    }
+
+    [Fact]
+    public void AdvanceRejectsARequestFromAnotherBattalion()
+    {
+        var s = CreateAdvanceScenario();
+        Assert.Throws<InvalidOperationException>(() => s.Orchestrator.TryOrderAdvance(
+            s.OpposingBattalion, s.Company, s.Destination, s.Engine.Clock.CurrentHour));
+        Assert.False(s.Company.IsInTransit);
+        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
+    }
+
+    [Fact]
+    public void AdvanceRequiresTheActualDeploymentAndDestination()
+    {
+        var s = CreateAdvanceScenario();
+        long hour = s.Engine.Clock.CurrentHour;
+        var duplicate = new CompanyDeployment(
+            s.Orchestrator.Battle, s.Company.Company, s.Company.Sector, s.Company.Role);
+        var unrelatedSector = new BattleSector(
+            s.Destination.Id, "Autre secteur", TerrainType.Plains);
+
+        Assert.Throws<InvalidOperationException>(() => s.Orchestrator.TryOrderAdvance(
+            s.Battalion, duplicate, s.Destination, hour));
+        Assert.Throws<InvalidOperationException>(() => s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, unrelatedSector, hour));
+        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
+        Assert.False(s.Company.IsInTransit);
+    }
+
+    [Fact]
+    public void AdvanceLeavesTheOrderSlotAvailableWhileTheCompanyIsRouted()
+    {
+        var s = CreateAdvanceScenario();
+        long hour = s.Engine.Clock.CurrentHour;
+
+        s.Company.SetRouted(true);
+        Assert.False(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, hour));
+        Assert.False(s.Company.IsInTransit);
+        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
+
+        s.Company.SetRouted(false);
+        Assert.True(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, hour));
+    }
+
+    [Fact]
+    public void AdvanceRequiresTheCurrentBattleHour()
+    {
+        var s = CreateAdvanceScenario();
+        long startHour = s.Engine.Clock.CurrentHour;
+        Assert.Throws<InvalidOperationException>(() => s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, startHour + 1));
+        s.Engine.Tick();
+        Assert.Throws<InvalidOperationException>(() => s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, startHour));
+        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
+        Assert.True(s.Orchestrator.TryOrderAdvance(
+            s.Battalion, s.Company, s.Destination, s.Engine.Clock.CurrentHour));
+    }
 
 }

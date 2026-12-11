@@ -1,5 +1,5 @@
-
 using WoF.Simulation.Diplomacy;
+using WoF.Simulation.Military.Organization;
 
 namespace WoF.Simulation.Military.Combat.Tactical;
 
@@ -21,7 +21,7 @@ internal sealed record TacticalSectorMovementOrder(
     BattleSector Origin,
     BattleSector Destination,
     CompanyDeploymentRole ArrivalRole,
-    TacticalBattalionReactionType Reason,
+    TacticalBattalionReactionType? Reason,
     long IssuedHour,
     long ArrivalHour,
     IReadOnlyList<BattleSector> Route,
@@ -115,6 +115,7 @@ internal sealed class TacticalReactionExecutionState
         _decided = new(ReferenceEqualityComparer.Instance);
 
     private long? _lastAdvancedHour;
+    private bool _advanceOrdered;
 
     internal TacticalMovementPhaseResult? LastMovementPhase
     {
@@ -170,6 +171,67 @@ internal sealed class TacticalReactionExecutionState
     {
         ArgumentNullException.ThrowIfNull(company);
         return _pending.ContainsKey(company);
+    }
+
+        /// <summary>
+    /// Enregistre l'avance désignée par le bataillon. La première progression
+    /// a lieu au prochain cycle horaire.
+    /// </summary>
+    internal bool TryOrderAdvance(
+        Battalion battalion,
+        CompanyDeployment company,
+        BattleSector destination,
+        long issuedHour)
+    {
+        ArgumentNullException.ThrowIfNull(battalion);
+        ArgumentNullException.ThrowIfNull(company);
+        ArgumentNullException.ThrowIfNull(destination);
+        EnsureActive();
+
+        if (!_battle.ContainsDeployment(company)
+            || !ReferenceEquals(company.Company.ParentBattalion, battalion))
+        {
+            throw new InvalidOperationException(
+                "Company is not a deployed member of the battalion.");
+        }
+
+        if (!_battle.Battlefield.ContainsSector(company.Sector)
+            || !_battle.Battlefield.ContainsSector(destination))
+        {
+            throw new InvalidOperationException(
+                "Advance sectors must belong to this battlefield.");
+        }
+
+        if (issuedHour != (_lastAdvancedHour ?? _battle.Engagement.StartHour))
+            throw new ArgumentOutOfRangeException(nameof(issuedHour));
+
+        if (_advanceOrdered
+            || _pending.ContainsKey(company)
+            || company.IsInTransit
+            || company.IsRouted
+            || company.Company.Composition!.Manpower.Current <= 0
+            || ReferenceEquals(company.Sector, destination)
+            || _geometry.GetSectorGeometry(company.Sector) is null)
+        {
+            return false;
+        }
+
+        TacticalSectorRoute route;
+        try
+        {
+            route = FindGeometricRoute(company, destination);
+        }
+        catch (InvalidOperationException)
+        {
+            // Les références et les secteurs ont été validés ci-dessus.
+            // La recherche n'a produit aucun trajet utilisable.
+            return false;
+        }
+
+        EnqueueMovement(company, destination, company.Role,
+            reaction: null, issuedHour, route);
+        _advanceOrdered = true;
+        return true;
     }
 
     /// <summary>
@@ -306,12 +368,35 @@ internal sealed class TacticalReactionExecutionState
             throw new InvalidOperationException(
                 "Withdrawal destination is enemy occupied.");
         }
-        TacticalSectorRoute route = TacticalRouteFinder.Find(
+        var route = FindGeometricRoute(company, target);
+        var order = EnqueueMovement(
+            company, target, arrivalRole, request.Type, request.Hour, route, destinationPoint);
+        _decided.Add(request);
+
+        return new TacticalReactionDecisionResult(
+            request, decision, order);
+    }
+
+    private TacticalSectorRoute FindGeometricRoute(
+        CompanyDeployment company,
+        BattleSector destination)
+    {
+        return TacticalRouteFinder.Find(
             _battle.Battlefield,
             company.Sector,
-            target,
+            destination,
             sector => _geometry.GetSectorGeometry(sector) is not null);
- 
+    }
+
+    private TacticalSectorMovementOrder EnqueueMovement(
+        CompanyDeployment company,
+        BattleSector target,
+        CompanyDeploymentRole arrivalRole,
+        TacticalBattalionReactionType? reaction,
+        long issuedHour,
+        TacticalSectorRoute route,
+        TacticalPoint? destinationPoint = null)
+    {
         // Toute la geometrie doit exister avant
         // d'autoriser le mouvement.
         foreach (var sector in route.Sectors)
@@ -364,15 +449,15 @@ internal sealed class TacticalReactionExecutionState
         }
 
         long arrivalHour = checked(
-            request.Hour + (long)theoreticalHours);
+            issuedHour + (long)theoreticalHours);
 
         var order = new TacticalSectorMovementOrder(
             company,
             company.Sector,
             target,
             arrivalRole,
-            request.Type,
-            request.Hour,
+            reaction,
+            issuedHour,
             arrivalHour,
             route.Sectors,
             route.TotalDistanceMeters,
@@ -385,10 +470,7 @@ internal sealed class TacticalReactionExecutionState
         company.SetInTransit(true);
         _battle.DefensiveState.Clear(company);
 
-        _decided.Add(request);
-
-        return new TacticalReactionDecisionResult(
-            request, decision, order);
+        return order;
     }
 
     internal void EnsureCanAdvance(long hour)

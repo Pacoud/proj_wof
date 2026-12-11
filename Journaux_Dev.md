@@ -9083,3 +9083,50 @@ Le scénario choisit une profondeur sur le bord est d’une grille et sur le bor
 | `GroundInterpolatesAcrossTheJoinWithoutChangingTheContactProvince` | Vérifier l’altitude entre les centres et l’identité de la province du contact. |
 | `RejectsInvalidWidthsMismatchedHeightsAndDuplicateProvinceIdentities` | Refuser les bandes ou les grilles incompatibles. |
 | `RejectsUnknownOrExcludedCellsAndForeignSectorWithSameIdentifier` | Contrôler les indices d’origine et l’appartenance des secteurs par référence. |
+
+# COMMIT 33f8dbe170f93e96d3c794bda7eeb99dace058ba #
+### Client — Une bataille de province pas à pas
+
+La fenêtre de démonstration tactique peut maintenant ouvrir un scénario autonome. On peut avancer d’une heure et inspecter les formations déployées et le travail du contrôle de terrain.
+
+**Règle et modifications**
+
+`TacticalDemoScenario.CreateProvincePlaytest` crée les deux divisions hiérarchiques du scénario et demande au `ProvinceBattlefieldGridCache` la grille de la province. Le générateur utilise la graine du scénario et remplit les 18 000 hexagones du cadre standard. `EngagementBattleBuilder.TryBuild` calcule le déploiement avec la diplomatie de la session. La surcharge publique d’`EngagementSystem.AttachPreparedTacticalBattle` réutilise le rattachement explicite et rend accessible la jauge de contrôle de cette bataille.
+
+`ProvincePlaytest.Advance` appelle `SimulationEngine.Tick`. `TacticalBattleWindow` recapture ensuite les secteurs et les compagnies et affiche l’état de la jauge actualisée par le moteur. L’inspecteur de débogage liste les secteurs qui contiennent des déploiements. Le bouton **Recommencer** appelle de nouveau la fabrique de scénario, ce qui régénère le même terrain et les mêmes déploiements avec une horloge et une jauge neuves.
+
+**Tests ajoutés et raison d’être**
+
+| Recette | Raison d’être |
+| --- | --- |
+| Ouverture et taille du scénario | Vérifier que la fenêtre ouvre la bataille et que le moteur reçoit la grille complète de 125 × 144 cases. |
+| Pas horaire et lecture de la jauge | Vérifier qu’un clic exécute une heure de simulation et que l’inspecteur lit le résultat du contrôle. |
+| Instantané et sélection | Vérifier que les détails se fondent sur un nouvel état après le tick et conservent le secteur inspecté. |
+| Redémarrage | Vérifier que le scénario retrouve le terrain, les déploiements et l’heure de départ. |
+
+**Correctifs Post build et tests**
+
+La compilation du client a signalé `CS1061` sur l’appel à `AttachPreparedTacticalBattle`. La surcharge avec `out TacticalBattlefieldControlGauge` doit être publique pour que l’appel depuis `WoF.Client` soit accessible. Le correctif rétablit le mot-clé `public` prévu dans le bloc moteur.
+
+# COMMIT #
+### Combat — Un premier ordre d’avance
+
+Un scénario peut maintenant confier à un bataillon un déplacement de compagnie vers un secteur désigné. La compagnie progresse au pas horaire et conserve son rattachement.
+
+**Règle et modifications**
+
+`TacticalHourlyCombatOrchestrator.TryOrderAdvance` transmet la demande à `TacticalReactionExecutionState` quand un profil de mouvement est présent. L’heure de l’ordre correspond à l’ouverture ou à la dernière heure achevée. L’état vérifie par référence que la compagnie déployée appartient bien au bataillon et que la destination appartient au champ de bataille.
+
+`FindGeometricRoute` réutilise `TacticalRouteFinder` et les secteurs avec une géométrie. `EnqueueMovement` prépare toutes les données d’arrivée avant de marquer la compagnie en transit. La première progression a lieu au tick suivant. L’acceptation ferme la possibilité d’un autre ordre d’avance dans cette bataille. Un refus sans trajet laisse cette possibilité ouverte. L’avance et les réactions partagent l’enregistrement et l’exécution du déplacement.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `AdvanceOrderMakesTheSameCompanyProgressUntilArrival` | Vérifier le départ, les positions intermédiaires, l’arrivée et l’identité de la compagnie, puis le refus d’une deuxième avance. |
+| `AdvanceWithoutRouteLeavesTheCompanyAndOrderSlotUnchanged` | Vérifier qu’un secteur isolé ne provoque aucune mutation et qu’un trajet valable peut ensuite être accepté. |
+| `AdvanceRequiresAnEnabledMovementProfile` | Vérifier le refus quand le scénario laisse le mouvement désactivé. |
+| `AdvanceRejectsARequestFromAnotherBattalion` | Contrôler le rattachement au bataillon émetteur. |
+| `AdvanceRequiresTheActualDeploymentAndDestination` | Vérifier l’appartenance de la compagnie déployée et de la destination. |
+| `AdvanceLeavesTheOrderSlotAvailableWhileTheCompanyIsRouted` | Vérifier le refus en déroute et la possibilité d’un ordre après ralliement. |
+| `AdvanceRequiresTheCurrentBattleHour` | Vérifier le refus d’un ordre daté du passé ou du futur et l’acceptation à l’heure courante. |
