@@ -9159,7 +9159,7 @@ Le relais trie les échéances égales par l’ordre de mise en file. Il ajoute 
 
 La mutation inversant les échéances égales survivait avec deux inversions successives, une à chaque étape de remise. Le test `OrdersWithDifferentRegimentReceiptsKeepTheirOrderAtACommonBattalionDeadline` utilise deux minutes de réception au régiment et une seule échéance commune au bataillon. Il vérifie ainsi le départage de la file à la remise finale.
 
-# COMMIT #
+# COMMIT cfbacca413fc97192982061d2fe3aa6fe5ec99a8 #
 ### Combat — De l’ordre reçu à la première avance
 
 Le scénario suit désormais le même ordre de la division jusqu’au premier déplacement de la compagnie du bataillon désignée par le scénario. Il conserve les deux dates de remise et permet de distinguer la mise en transit du premier changement de position.
@@ -9186,3 +9186,23 @@ Le relais lit l’heure de `TacticalHourlyCombatOrchestrator.LastResult` ou l’
 **Correctifs Post build et tests**
 
 Le premier essai du témoin attendait 80 m à vol d’oiseau. La deuxième compagnie part à 20 m de l’axe et le moteur applique le budget de 80 m à la liaison de 200 m avant d’interpoler sa position. Le témoin vérifie donc qu’elle reste immobile à l’enregistrement puis se rapproche du secteur au tick suivant, tandis que l’autre compagnie reste en place. La règle de déplacement est inchangée.
+
+# COMMIT #
+### Combat — Exécution d’un ordre d’avance sur une bataille de province préparée
+
+Une compagnie déployée sur la grille d’une province peut recevoir un ordre de déplacement alors que son bataillon demande un renfort ailleurs. Le scénario peut réserver cette compagnie à l’ordre transmis par le régiment.
+
+**Règle et modifications**
+
+La surcharge interne de `EngagementSystem.AttachPreparedTacticalBattle` reçoit le choix `allowAutomaticReinforcements`. La surcharge privée le transmet avec le profil de mouvement à `TacticalHourlyCombatSettings.CreateDefault`. Sans profil, le mouvement et les renforts automatiques restent désactivés. Avec un profil, l’approbation automatique reste autorisée par défaut. Le scénario peut la désactiver tout en conservant la capacité de mouvement.
+
+`TacticalHourlyCombatOrchestrator` peut ainsi créer l’état d’exécution des mouvements sans créer la commande automatique des renforts. Les réactions du bataillon continuent à produire leurs demandes. Une demande ne suffit alors plus à mettre la réserve en transit. Le scénario appelle `TacticalRegimentalOrderRelay.ProcessNextAdvance` après le tick et désigne le déploiement qui doit rejoindre le secteur reçu.
+
+`EngagementBattleTestScenario` peut rattacher le bataillon de la première division à un régiment avant l’activation des ressources hiérarchiques. Dans les tests de rattachement, `SetCriticalSector` reproduit le même besoin de renfort dans les trois configurations. Le nouveau témoin suit la compagnie sur la grille générée, à raison d’une liaison par tick, et vérifie chaque secteur traversé jusqu’à l’arrivée. La compagnie conserve son rôle de réserve et son bataillon physique.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `PreparedBattleMovesReserveOnlyOnReceivedOrder` | Vérifier qu’une demande de renfort laisse la réserve disponible, puis que cette compagnie suit l’ordre reçu vers un autre secteur, case par case. |
+| `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (deux cas existants conservés) | Vérifier sur la même situation que la configuration standard laisse la réserve sur place et que le profil seul permet toujours son engagement automatique. |

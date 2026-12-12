@@ -1,95 +1,126 @@
-# WoF — De l’ordre reçu à la première avance
+# WoF — Exécution d’un ordre d’avance sur une bataille de province préparée
 
-**Guide de saisie** · Commit de départ `195e78c04faefda4b23a14279d4da9d63c4a4533` · [Reprise](ETAT_PROJET.md)
+[Reprise](ETAT_PROJET.md) · Commit de départ `cfbacca413fc97192982061d2fe3aa6fe5ec99a8`. Les numéros de ligne se rapportent à ce commit. Utiliser les noms de méthodes pour se repérer après les premières insertions.
 
-## 1. Règle du scénario
+## 1. Ce que le scénario doit montrer
 
-À l’ouverture puis après chaque retour de `SimulationEngine.Tick()`, le scénario appelle explicitement `relay.ProcessNextAdvance(orchestrator, battalion, company)`. Il fournit le déploiement, sans choisir de nouveau secteur. Le relais utilise l’heure du dernier cycle tactique achevé ou celle de l’ouverture. Il avance les transmissions jusqu’à cette frontière, incluse. Si le scénario simule une coupure intermédiaire, il peut d’abord appeler `Step` à la minute de l’événement. Ne pas avancer le relais au-delà de la frontière qu’on va traiter, car son temps ne peut pas reculer.
+Une compagnie de réserve est candidate à un renfort. Au même moment, le bataillon reçoit de sa division un ordre vers un autre secteur. Dans le nouveau mode, la demande de renfort reste visible et la réserve attend la décision du bataillon. Après traitement de l’ordre reçu, le test suit le même déploiement sur la grille jusqu’au secteur assigné.
 
-| Émission (min) | Régiment (min) | Bataillon (min) | Enregistrement | Premier déplacement |
-| ---: | ---: | ---: | ---: | ---: |
-| 60 | 67 | 78 | H2 | H3 |
-| 101 | 108 | 119 | H2 | H3 |
-| 102 | 109 | 120 | H2 | H3 |
-| 103 | 110 | 121 | H3 | H4 |
+| Appel au rattachement interne | Mouvement sur ordre | Renfort automatique |
+| --- | --- | --- |
+| Sans profil | Non | Non |
+| Profil et `allowAutomaticReinforcements: false` | Oui | Non |
+| Profil seul | Oui | Oui |
 
-Chaque appel traite au plus une réception dans l’ordre de la file du bataillon. Sans réception, le résultat est nul. Un refus de mouvement consomme la réception et renvoie `Accepted = false`. Si le scénario saute une frontière, l’heure de traitement est celle de l’appel suivant, sans progression rétroactive. Un déploiement, un rattachement ou une bataille incorrects provoquent une exception avant retrait.
+Le nouveau paramètre autorise l’automatisme quand le profil existe. Sa valeur par défaut conserve le comportement des appels existants. L’orchestrateur distingue déjà ces deux réglages dans [TacticalHourlyCombatOrchestrator.cs:190-206](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L190). Le scénario continue d’appeler le [relais après le tick](../src/WoF.Simulation/Military/Combat/Tactical/TacticalRegimentalOrderRelay.cs#L125).
 
-Le tick prépare les batailles avant de changer l’heure générale ([SimulationEngine.cs:50-66](../src/WoF.Simulation/Core/SimulationEngine.cs#L50), [EngagementSystem.cs:2029-2036](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L2029)). L’orchestrateur avance les mouvements en début de cycle, puis publie l’heure achevée ([TacticalHourlyCombatOrchestrator.cs:467-485](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L467) et [752-760](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L752)). L’enregistrement est daté de cette heure ou de l’ouverture ([349-363](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L349)). Le mouvement exige un cycle strictement ultérieur ([TacticalReactionExecutionState.cs:476-502](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L476)).
+**À saisir** dans les quatre fichiers C# des sections 2 à 5, puis dans `Journaux_Dev.md` en section 7. Le guide, la Reprise et [la conception](CONCEPTION_CHAMP_DE_BATAILLE.md) complètent les huit fichiers du lot. Aucun changement dans le client, le tick général, le calcul d’itinéraire ou les règles d’avance.
 
-Ce lot couvre les deux fichiers C# ci-dessous, `Journaux_Dev.md`, ce guide, `docs/ETAT_PROJET.md` et `docs/CONCEPTION_CHAMP_DE_BATAILLE.md`. Les lignes indiquées correspondent au commit de départ. Le créateur saisit les blocs C# et le journal. Aucun branchement à la campagne, aucune modification du client, du choix de destination ou de la limite d’une avance acceptée par bataille ([TacticalReactionExecutionState.cs:208-234](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L208)).
+## 2. [TacticalHourlyCombatSettings.cs](../src/WoF.Simulation/Military/Combat/Tactical/TacticalHourlyCombatSettings.cs)
 
-## 2. Traitement dans le relais
+**Bloc 1 · [lignes 48 à 52](../src/WoF.Simulation/Military/Combat/Tactical/TacticalHourlyCombatSettings.cs#L48)**
 
-Dans [TacticalRegimentalOrderRelay.cs](../src/WoF.Simulation/Military/Combat/Tactical/TacticalRegimentalOrderRelay.cs), conserver le code existant. Ajouter ce résultat juste après `TacticalRegimentalOrderReceipt` (ligne 14), avant le commentaire de la classe. La réception conserve l’objet ordre et ses deux minutes.
-
-```csharp
-internal sealed record TacticalReceivedAdvanceResult(
-    TacticalRegimentalOrderReceipt Receipt,
-    CompanyDeployment Company,
-    long ProcessedHour,
-    bool Accepted);
-```
-
-Dans la classe, après `TakeReceived` (lignes 109–116) et avant `Dispatch`, ajouter la méthode suivante. Le contrôle préalable du déploiement évite de retirer un ordre sur une erreur d’appel, y compris si le profil de mouvement est absent. Le calcul du trajet et le passage en transit restent dans [TacticalReactionExecutionState.cs:180-235](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L180).
+Dans la documentation et la signature de `CreateDefault`, remplacer la fin du commentaire et la signature jusqu’à la parenthèse fermante. Garder l’accolade ouvrante.
 
 ```csharp
-    /// <summary>
-    /// Appel explicite à l'ouverture ou après un cycle achevé.
-    /// Traite au plus un ordre pour le bataillon désigné.
+    /// Le profil active le mouvement. Le scénario peut garder la main sur les renforts.
     /// </summary>
-    internal TacticalReceivedAdvanceResult? ProcessNextAdvance(
-        TacticalHourlyCombatOrchestrator orchestrator,
-        Battalion battalion,
-        CompanyDeployment company)
-    {
-        ArgumentNullException.ThrowIfNull(orchestrator);
-        ArgumentNullException.ThrowIfNull(battalion);
-        ArgumentNullException.ThrowIfNull(company);
-
-        // Une erreur de scénario doit laisser la réception disponible.
-        var battle = _network.Battle;
-        if (!ReferenceEquals(orchestrator.Battle, battle)
-            || !battle.Engagement.IsActive
-            || !battle.ContainsDeployment(company)
-            || !ReferenceEquals(company.Company.ParentBattalion, battalion))
-        {
-            throw new InvalidOperationException(
-                "Expected an active battle and a deployed company of the recipient.");
-        }
-
-        // Step conserve les minutes réelles, y compris lors d'un rattrapage.
-        long hour = orchestrator.LastResult?.Hour ?? battle.Engagement.StartHour;
-        Step(checked(hour * 60));
-
-        var receipt = TakeReceived(battalion);
-        if (receipt is null)
-            return null;
-
-        // Un refus clôt la tentative. Seul un nouvel ordre peut la renouveler.
-        bool accepted = orchestrator.TryOrderAdvance(
-            battalion, company, receipt.Order.Sector, hour);
-        return new TacticalReceivedAdvanceResult(receipt, company, hour, accepted);
-    }
+    internal static TacticalHourlyCombatSettings CreateDefault(
+        ulong baseSeed,
+        TacticalReactionMovementProfile? battalionReserveMovement = null,
+        bool allowAutomaticReinforcements = true)
 ```
 
-## 3. Scénario et tests
+**Bloc 2 · [lignes 81 à 84](../src/WoF.Simulation/Military/Combat/Tactical/TacticalHourlyCombatSettings.cs#L81)**
 
-Dans [TacticalHourlyCombatOrchestratorTests.cs](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs), activer le régiment seulement dans les nouveaux scénarios. Les quatre remplacements suivants conservent les valeurs par défaut des tests précédents.
-
-Dans la signature de `MakeDivision`, remplacer la ligne 29 par ce bloc.
+Remplacer les derniers arguments du constructeur, commentaire compris. Le profil reste transmis même si le scénario désactive les renforts automatiques.
 
 ```csharp
-        bool withReserve = false,
+            // Sans profil, aucune exécution. Avec profil, conserver le choix du scénario.
+            reactionMovement: battalionReserveMovement,
+            enableMobileCombat: false,
+            enableAutomaticReinforcements:
+                battalionReserveMovement is not null && allowAutomaticReinforcements);
+```
+
+## 3. [EngagementSystem.cs](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs)
+
+**Bloc 3 · [lignes 1734 à 1751](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L1734)**
+
+Garder la signature publique avec `out gauge`. Remplacer depuis son accolade ouvrante jusqu’à la fin de la signature privée, en incluant la surcharge interne. Conserver l’accolade qui précède `var built`.
+
+```csharp
+    {
+        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement: null,
+            allowAutomaticReinforcements: false, out gauge);
+    }
+
+    /// <summary>
+    /// Avec un profil, les renforts restent automatiques par défaut.
+    /// Le scénario peut les désactiver tout en exécutant les ordres reçus.
+    /// </summary>
+    internal EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation,
+        TacticalReactionMovementProfile? battalionReserveMovement = null,
+        bool allowAutomaticReinforcements = true)
+    {
+        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement,
+            allowAutomaticReinforcements, out _);
+    }
+
+    private EngagementBattleBuildResult AttachPreparedTacticalBattle(
+        EngagementBattlePreparation preparation,
+        TacticalReactionMovementProfile? battalionReserveMovement,
+        bool allowAutomaticReinforcements,
+        out TacticalBattlefieldControlGauge gauge)
+```
+
+**Bloc 4 · [ligne 1758](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L1758)**
+
+Dans la surcharge privée, remplacer uniquement la création de `settings`.
+
+```csharp
+        var settings = TacticalHourlyCombatSettings.CreateDefault(
+            baseSeed, battalionReserveMovement, allowAutomaticReinforcements);
+```
+
+## 4. [EngagementBattleTestScenario.cs](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs)
+
+**Bloc 5 · [ligne 30](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs#L30)**
+
+À la fin de la signature du constructeur, ajouter l’option en remplaçant la ligne indiquée.
+
+```csharp
+        int menPerCompany = 1, int companiesPerBattalion = 4, SimulationEngine? engine = null,
         bool withRegiment = false)
 ```
 
-Dans `MakeDivision`, remplacer uniquement `division.AddBattalion(battalion);` (ligne 68). Garder `division.EnableHierarchicalResources();` après le bloc.
+**Bloc 6 · [ligne 40](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs#L40)**
+
+Remplacer l’initialisation de `First`. Seule la division émettrice a besoin d’un régiment.
 
 ```csharp
+        First = Formation(meeting ? Border : Province, Red, true, menPerCompany,
+            companiesPerBattalion, withRegiment);
+```
+
+**Bloc 7 · [ligne 74](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs#L74)**
+
+Remplacer la fin de la signature de `Formation`.
+
+```csharp
+        int menPerCompany = 1, int companiesPerBattalion = 4, bool withRegiment = false)
+```
+
+**Bloc 8 · [ligne 84](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs#L84)**
+
+Remplacer `division.AddBattalion(battalion);`. Conserver ensuite `if (hierarchical)` et le retour.
+
+```csharp
+        // Construire la chaîne physique avant d'activer les ressources hiérarchiques.
         if (withRegiment)
         {
-            var regiment = new Regiment(1, "Régiment témoin");
+            var regiment = new Regiment(1, "R1");
             regiment.AddBattalion(battalion);
             division.AddRegiment(regiment);
         }
@@ -99,284 +130,189 @@ Dans `MakeDivision`, remplacer uniquement `division.AddBattalion(battalion);` (l
         }
 ```
 
-Remplacer la signature de `CreateAdvanceScenario` à la ligne 2547. Garder son accolade ouvrante.
+## 5. [EngagementBattleAttachmentTests.cs](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs)
+
+**Bloc 9 · [lignes 107 à 114](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L107)**
+
+Dans `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled`, remplacer le bloc qui fixe la priorité et la cohésion, du commentaire jusqu’à l’accolade de fin du `foreach`. Conserver les deux cas existants et toutes leurs assertions.
 
 ```csharp
-    private static AdvanceScenario CreateAdvanceScenario(
-        bool movementEnabled = true,
-        bool withRegiment = false)
+        SetCriticalSector(battle, battalion, destination);
 ```
 
-Dans cette méthode, remplacer la création de `friendly` à la ligne 2553.
+**Bloc 10 · [après la ligne 163](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L163)**
+
+Insérer dans la classe après le test précédent, avant l’attribut `[Fact]` de `StalePreparationDoesNotSwitchCombatMode`. Le premier bloc est la mise en situation commune. Le nouveau test enchaîne la demande, la transmission et le déplacement.
 
 ```csharp
-        var friendly = MakeDivision(azur, province, withReserve: true, withRegiment: withRegiment);
-```
-
-Ajouter les blocs suivants dans la classe, juste après `AdvanceRequiresTheCurrentBattleHour` (ligne 2758), avant l’accolade finale. La carte et le profil de 80 m/h viennent de [TacticalHourlyCombatOrchestratorTests.cs:2560-2603](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L2560). Le test utilise l’horloge du moteur, deux liaisons de 7 et 11 minutes et les deux compagnies du même bataillon.
-
-```csharp
-    // Même bataille pour le réseau, le mouvement et les ticks du moteur.
-    private static (TacticalRegimentalOrderRelay Relay, TacticalRegimentalOrder Order,
-        TacticalCommunicationLink LastLink) CreateAdvanceRelay(
-        AdvanceScenario s, TacticalCommunicationNetwork network)
+    // Même situation initiale pour les trois configurations de mouvement.
+    private static void SetCriticalSector(
+        TacticalBattle battle, Battalion battalion, BattleSector sector)
     {
-        var battalion = s.Battalion;
-        var regiment = battalion.ParentRegiment!;
-        var division = regiment.ParentDivision!;
-        var order = new TacticalRegimentalOrder(division, regiment, battalion, s.Destination);
-        var middle = network.ForRegiment(regiment);
-        network.AddDirectedLink(network.ForDivision(division), middle,
-            TacticalCommunicationMedium.Courier, delayMinutes: 7);
-        var lastLink = network.AddDirectedLink(middle, network.ForBattalion(battalion),
-            TacticalCommunicationMedium.Courier, delayMinutes: 11);
-        return (new TacticalRegimentalOrderRelay(new TacticalMessageRouter(network)), order, lastLink);
+        battle.BattalionAssessments.SetPrioritySector(battalion, sector);
+        foreach (var deployment in battle.GetBattalionDeployments(battalion))
+        {
+            if (ReferenceEquals(deployment.Sector, sector)
+                && deployment.Role == CompanyDeploymentRole.FrontLine)
+            {
+                deployment.Company.Cohesion = 0;
+            }
+        }
     }
 
-    [Theory]
-    [InlineData(60, 67, 78, 2)]
-    [InlineData(101, 108, 119, 2)]
-    [InlineData(102, 109, 120, 2)]
-    [InlineData(103, 110, 121, 3)]
-    public void ReceivedAdvanceMovesOnlyTheDesignatedCompanyOnTheNextTick(
-        long sent, long atRegiment, long atBattalion, long hour)
+    [Fact]
+    public void PreparedBattleMovesReserveOnlyOnReceivedOrder()
     {
-        var s = CreateAdvanceScenario(withRegiment: true);
-        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
-        var (relay, order, _) = CreateAdvanceRelay(s, network);
-        var chosen = s.OtherCompany; // La seconde compagnie, décalée de 20 m.
-        var departure = s.Geometry.GetPosition(chosen)!.Point;
-        var stationary = s.Geometry.GetPosition(s.Company)!.Point;
-        var execution = s.Orchestrator.ReactionExecution!;
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        // Une liaison par heure pour observer chaque passage de case.
+        var profile = new TacticalReactionMovementProfile(ProvinceHexGrid.SpacingMeters);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), profile, allowAutomaticReinforcements: false);
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        var battalion = scenario.First.Battalions[0];
+        var regiment = Assert.Single(scenario.First.Regiments);
+        var deployments = battle.GetBattalionDeployments(battalion);
+        var reserve = Assert.Single(deployments, d => d.Role == CompanyDeploymentRole.Reserve);
+        var company = reserve.Company;
+        var origin = reserve.Sector;
+        var departure = built.Map.GetPosition(reserve)!.Point;
+        var priority = deployments.Where(d => d.Role == CompanyDeploymentRole.FrontLine)
+            .OrderBy(d => d.Company.Id).First().Sector;
+        SetCriticalSector(battle, battalion, priority);
 
-        // À l'ouverture H1, puis à chaque heure précédant la remise.
-        Assert.Equal(1L, s.Engine.Clock.CurrentHour);
-        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
-        Assert.True(relay.Issue(order, sent));
-        while (s.Engine.Clock.CurrentHour < hour)
+        // Le scénario désigne une autre case, voisine du secteur prioritaire.
+        var destination = battle.Battlefield.GetNeighbors(priority)
+            .OrderBy(built.Layout.GetCellIndex)
+            .First(sector => deployments.All(d => !ReferenceEquals(d.Sector, sector)));
+        using var network = new TacticalCommunicationNetwork(battle);
+        var middle = network.ForRegiment(regiment);
+        network.AddDirectedLink(network.ForDivision(scenario.First), middle,
+            TacticalCommunicationMedium.Courier, delayMinutes: 7);
+        network.AddDirectedLink(middle, network.ForBattalion(battalion),
+            TacticalCommunicationMedium.Courier, delayMinutes: 11);
+        var relay = new TacticalRegimentalOrderRelay(new TacticalMessageRouter(network));
+        var order = new TacticalRegimentalOrder(scenario.First, regiment, battalion, destination);
+
+        engine.Tick(); // H2
+        Assert.True(relay.Issue(order, engine.Clock.CurrentHour * 60));
+        engine.Tick(); // H3, la demande existe avant le traitement de la réception.
+        var request = Assert.Single(orchestrator.LastBattalionReactionPhase!.Requests,
+            r => r.Type == TacticalBattalionReactionType.Reinforce);
+        Assert.Same(priority, request.Sector);
+        Assert.Same(reserve, Assert.Single(request.ReserveCandidates));
+        Assert.Null(orchestrator.LastAutomaticReinforcementPhase);
+        var execution = Assert.IsType<TacticalReactionExecutionState>(orchestrator.ReactionExecution);
+        Assert.Empty(execution.PendingMovements);
+        Assert.False(reserve.IsInTransit);
+
+        var result = Assert.IsType<TacticalReceivedAdvanceResult>(
+            relay.ProcessNextAdvance(orchestrator, battalion, reserve));
+        Assert.True(result.Accepted);
+        Assert.Same(order, result.Receipt.Order);
+        Assert.Equal(138L, result.Receipt.BattalionReceivedMinute);
+        var movement = Assert.Single(execution.PendingMovements);
+        Assert.Same(reserve, movement.Company);
+        Assert.Same(destination, movement.Destination);
+        Assert.Null(movement.Reason);
+        Assert.Equal(3L, movement.IssuedHour);
+        Assert.True(reserve.IsInTransit);
+        Assert.Equal(departure, built.Map.GetPosition(reserve)!.Point);
+        Assert.Same(origin, movement.Route[0]);
+        Assert.Same(destination, movement.Route[^1]);
+        Assert.True(movement.Route.Count > 2);
+
+        // Le moteur parcourt les liaisons de la carte, sans déplacer la compagnie à la main.
+        for (int i = 1; i < movement.Route.Count; i++)
         {
-            s.Engine.Tick();
-            Assert.Empty(execution.PendingMovements);
-            if (s.Engine.Clock.CurrentHour < hour)
-                Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
+            var next = movement.Route[i];
+            Assert.True(battle.Battlefield.TryGetConnection(reserve.Sector, next, out _));
+            engine.Tick();
+            Assert.Same(next, reserve.Sector);
+            Assert.Equal(built.Layout.GetCellCenter(next), built.Map.GetPosition(reserve)!.Point);
+            Assert.Equal(i < movement.Route.Count - 1, reserve.IsInTransit);
         }
 
-        var result = Assert.IsType<TacticalReceivedAdvanceResult>(
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
-        Assert.Same(order, result.Receipt.Order);
-        Assert.Equal(atRegiment, result.Receipt.RegimentReceivedMinute);
-        Assert.Equal(atBattalion, result.Receipt.BattalionReceivedMinute);
-        Assert.Same(chosen, result.Company);
-        Assert.Equal(hour, result.ProcessedHour);
-        Assert.True(result.Accepted);
-        var movement = Assert.Single(execution.PendingMovements);
-        Assert.Same(chosen, movement.Company);
-        Assert.Same(order.Sector, movement.Destination);
-        Assert.Equal(hour, movement.IssuedHour);
-        Assert.True(chosen.IsInTransit);
-        Assert.Equal(departure, s.Geometry.GetPosition(chosen)!.Point);
-        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
-
-        // Sur ce trajet oblique, vérifier la progression vers le secteur assigné.
-        s.Engine.Tick();
-        Assert.Equal(hour + 1, s.Engine.Clock.CurrentHour);
-        Assert.Same(movement, Assert.Single(execution.PendingMovements));
-        var target = s.Geometry.GetSectorCenterPoint(order.Sector);
-        var position = s.Geometry.GetPosition(chosen)!.Point;
-        Assert.True(position.HorizontalDistanceTo(target) < departure.HorizontalDistanceTo(target));
-        Assert.Same(s.Battalion, chosen.Company.ParentBattalion);
-        Assert.Equal(stationary, s.Geometry.GetPosition(s.Company)!.Point);
-        Assert.False(s.Company.IsInTransit);
+        var completion = Assert.Single(orchestrator.LastMovementPhase!.Completed);
+        Assert.Same(movement, completion.Order);
+        Assert.Equal(TacticalMovementOutcome.Arrived, completion.Outcome);
+        Assert.Same(reserve, battle.FindDeployment(company));
+        Assert.Same(battalion, company.ParentBattalion);
+        Assert.Equal(CompanyDeploymentRole.Reserve, reserve.Role);
+        Assert.Empty(execution.PendingMovements);
     }
 
-    [Fact]
-    public void ReceivedAdvanceConsumesOnlyTheRefusedOrderBeforeANewDestination()
-    {
-        var s = CreateAdvanceScenario(withRegiment: true);
-        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
-        var (relay, order, _) = CreateAdvanceRelay(s, network);
-        var unreachable = order with { Sector = s.Disconnected };
-        Assert.True(relay.Issue(unreachable, 60));
-        Assert.True(relay.Issue(order, 61));
-        s.Engine.Tick();
-        s.Engine.Tick(); // Le scénario ne traite la file qu'à H3.
-
-        var refused = Assert.IsType<TacticalReceivedAdvanceResult>(
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-        Assert.Same(unreachable, refused.Receipt.Order);
-        Assert.False(refused.Accepted);
-        Assert.False(s.Company.IsInTransit);
-        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
-
-        var accepted = Assert.IsType<TacticalReceivedAdvanceResult>(
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-        Assert.Same(order, accepted.Receipt.Order);
-        Assert.Equal(79L, accepted.Receipt.BattalionReceivedMinute);
-        Assert.Equal(3L, accepted.ProcessedHour);
-        Assert.True(accepted.Accepted);
-        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-    }
-
-    [Fact]
-    public void ReceivedAdvanceIsConsumedWhenMovementIsDisabled()
-    {
-        var s = CreateAdvanceScenario(movementEnabled: false, withRegiment: true);
-        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
-        var (relay, order, _) = CreateAdvanceRelay(s, network);
-        Assert.True(relay.Issue(order, 60));
-        s.Engine.Tick();
-
-        var result = Assert.IsType<TacticalReceivedAdvanceResult>(
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-        Assert.False(result.Accepted);
-        Assert.Same(order, result.Receipt.Order);
-        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-        Assert.False(s.Company.IsInTransit);
-    }
-
-    [Fact]
-    public void ReceivedAdvanceWaitsForTheCorrectBattleAndCompany()
-    {
-        var s = CreateAdvanceScenario(withRegiment: true);
-        var battle = s.Orchestrator.Battle;
-        using var network = new TacticalCommunicationNetwork(battle);
-        var (relay, order, _) = CreateAdvanceRelay(s, network);
-        Assert.True(relay.Issue(order, 60));
-        s.Engine.Tick();
-        relay.Step(120); // La réception est déjà dans la file.
-
-        var other = CreateAdvanceScenario();
-        other.Engine.Tick(); // Même heure, autre bataille.
-        var opponent = battle.FindDeployment(s.OpposingBattalion.Companies[0])!;
-        Assert.Equal(s.Battalion.Id, s.OpposingBattalion.Id);
-        var duplicate = new CompanyDeployment(
-            battle, s.Company.Company, s.Company.Sector, s.Company.Role);
-        Assert.Throws<InvalidOperationException>(() =>
-            relay.ProcessNextAdvance(other.Orchestrator, s.Battalion, s.Company));
-        Assert.Throws<InvalidOperationException>(() =>
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, opponent));
-        Assert.Throws<InvalidOperationException>(() =>
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, duplicate));
-
-        var result = Assert.IsType<TacticalReceivedAdvanceResult>(
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-        Assert.Same(order, result.Receipt.Order);
-        Assert.True(result.Accepted);
-    }
-
-    [Fact]
-    public void ReceivedAdvanceIsNotTakenAfterTheEngagementEnds()
-    {
-        var s = CreateAdvanceScenario(withRegiment: true);
-        var battle = s.Orchestrator.Battle;
-        using var network = new TacticalCommunicationNetwork(battle);
-        var (relay, order, _) = CreateAdvanceRelay(s, network);
-        Assert.True(relay.Issue(order, 60));
-        s.Engine.Tick();
-        relay.Step(120);
-        Assert.True(battle.Engagement.End(null, s.Engine.Clock.CurrentHour));
-
-        Assert.Throws<InvalidOperationException>(() =>
-            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-        Assert.Same(order, relay.TakeReceived(s.Battalion)?.Order);
-        Assert.False(s.Company.IsInTransit);
-    }
-
-    [Fact]
-    public void ReceivedAdvanceRequiresDeliveryBeyondTheRegiment()
-    {
-        var s = CreateAdvanceScenario(withRegiment: true);
-        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
-        var (relay, order, lastLink) = CreateAdvanceRelay(s, network);
-        Assert.True(relay.Issue(order, 60));
-        relay.Step(67);
-        Assert.Equal(67L, relay.GetRegimentReceivedMinute(order.Regiment, order));
-        network.SetOperational(lastLink, false);
-        s.Engine.Tick();
-
-        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
-        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
-        Assert.False(s.Company.IsInTransit);
-    }
 ```
 
-## 4. Vérification des blocs avant saisie
+## 6. Vérification des blocs avant saisie
 
-Le 12 décembre 2026 sous Debian WSL, extraction des sept blocs C# de ce guide dans une archive de `195e78c`. Restauration avec le cache NuGet local et le SDK `10.0.401` de [global.json:3-4](../global.json#L3). Commandes de vérification depuis la racine de la copie, après application des blocs.
+Le 12 décembre 2026, sous Debian WSL, les dix blocs C# ont été extraits de ce guide et appliqués dans une archive de `cfbacca`. La restauration s’est faite à partir du cache NuGet local, avec le SDK 10.0.401 de [global.json:3-4](../global.json#L3). Depuis la racine de la copie, après application des blocs, les commandes de contrôle sont les suivantes.
 
 ```bash
 dotnet --version
 mkdir cache-vide
 dotnet restore PrototypeWoF.slnx --source "$PWD/cache-vide" -p:NuGetAudit=false
 dotnet build PrototypeWoF.slnx -c Release --no-restore --nologo
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter FullyQualifiedName~ReceivedAdvance
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~TacticalHourlyCombatOrchestratorTests|FullyQualifiedName~TacticalRegimentalOrderRelayTests"
+dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~PreparedBattleMovesReserveOnlyOnReceivedOrder|FullyQualifiedName~PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled"
+dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~EngagementBattleAttachmentTests|FullyQualifiedName~TacticalHourlyCombatDefaultsTests|FullyQualifiedName~TacticalHourlyCombatOrchestratorTests|FullyQualifiedName~TacticalRegimentalOrderRelayTests"
 dotnet test PrototypeWoF.slnx -c Release --no-build
 ```
 
-Le premier essai a donné 5 succès et 4 échecs sur la distance oblique. Pour une liaison de 200 m, la fraction parcourue est de 80/200. Depuis (0, −20) vers (200, 0), le point atteint est (80, −12), soit environ 80,399 m à vol d’oiseau. Voir [TacticalReactionExecutionState.cs:1209-1231](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L1209). Le témoin corrigé vérifie l’immobilité à l’enregistrement puis le rapprochement au premier tick, sans fixer le calcul de vitesse dans ce lot.
+### Trajet observé
+
+Le scénario utilise la [graine 20261125](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs#L35). À H2, la division émet à la minute 120. Le régiment relaie après 7 minutes et le bataillon reçoit à la minute 138. À H3, la demande de renfort vise la case 9618. La réserve est encore immobile. Le traitement explicite enregistre l’ordre vers la case 9492, distincte du secteur demandé.
+
+| Heure | H3 | H4 | H5 | H6 | H7 | H8 | H9 | H10 | H11 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Case de la réserve | 8998 | 8997 | 8996 | 8995 | 8994 | 9119 | 9243 | 9368 | 9492 |
+
+Deux exécutions avec une trace temporaire dans la copie donnent cette même suite de cases. Les huit liaisons couvrent 1 600 m. Le témoin utilise la [longueur d’une liaison](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattlefieldBuilder.cs#L88) comme budget horaire pour observer chaque passage. Le test vérifie les liaisons, les centres, le transit et l’arrivée sans figer ces indices dans le code. L’instrumentation a été retirée avant le dernier build.
 
 ### Mutations jetables
 
-Une modification à la fois dans la copie du relais, avec recompilation par `dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-restore --filter FullyQualifiedName~ReceivedAdvance`. La dernière colonne donne un témoin qui échoue, parmi les six méthodes de la section 3.
+Une mutation par compilation avec le filtre des trois cas, en remplaçant `--no-build` par `--no-restore`. Le témoin « ordre reçu » est `PreparedBattleMovesReserveOnlyOnReceivedOrder`. Les deux autres témoins sont les cas sans et avec profil de `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled`.
 
-| N° | Modification | Témoin |
+| N° | Modification dans la copie | Cas qui échoue |
 | ---: | --- | --- |
-| 1 | Utiliser H0 à l’ouverture | Ouverture H1 |
-| 2 | Garder l’heure initiale après un tick | Premier mouvement |
-| 3 | Exclure les remises à la frontière | Remise à 120 |
-| 4 | Traiter une minute trop tôt | Remise à 121 |
-| 5 | Omettre les deux dernières minutes après l’ouverture | Remise à 119 |
-| 6 | Dater l’avance par division entière de la minute reçue | Remise à 78 |
-| 7 | Copier l’ordre au lieu de conserver sa référence | Ordre original |
-| 8 | Permuter les deux minutes | Deux dates |
-| 9 | Envoyer la première compagnie | Seconde compagnie |
-| 10 | Viser le secteur de départ | Secteur transmis |
-| 11 | Omettre le contrôle de bataille | Autre bataille |
-| 12 | Omettre le contrôle de fin d’engagement | Engagement terminé |
-| 13 | Accepter un déploiement non enregistré | Déploiement non enregistré |
-| 14 | Comparer les numéros des bataillons | Bataillons homonymes |
-| 15 | Consulter sans retirer | Retrait après succès |
-| 16 | Retirer deux réceptions par appel | Deux destinations |
-| 17 | Remettre un ordre refusé en file | Mouvement désactivé |
-| 18 | Masquer un refus par un résultat nul | Mouvement désactivé |
-| 19 | Inverser la décision | Premier mouvement |
-| 20 | Livrer malgré la coupure | Dernière liaison coupée |
-| 21 | Avancer dès l’enregistrement | Immobilité à l’enregistrement |
-| 22 | Antidater le résultat en cas de traitement tardif | Traitement différé à H3 |
+| 1 | Lier systématiquement les renforts à la présence du profil | Ordre reçu |
+| 2 | Désactiver tous les renforts automatiques | Profil seul |
+| 3 | Supprimer le mouvement quand les renforts sont désactivés | Ordre reçu |
+| 4 | Fournir un mouvement même en l’absence de profil | Sans profil |
+| 5 | Oublier le choix du scénario lors de la création des réglages | Ordre reçu |
+| 6 | Perdre l’approbation par défaut de la surcharge interne avec profil | Profil seul |
+| 7 | Perdre le profil au rattachement | Profil seul et ordre reçu |
+| 8 | Remplacer la destination transmise par la position de départ | Ordre reçu |
+| 9 | Remplacer le trajet calculé par les deux extrémités | Profil seul et ordre reçu |
+| 10 | Transformer l’avance en changement de rôle à l’arrivée | Ordre reçu |
+| 11 | Garder le secteur précédent après un passage intermédiaire | Ordre reçu |
 
-Les **22 mutations** compilent et chacune fait échouer au moins un nouveau cas. **Aucune survivante.** Les deux fichiers restaurés ont été comparés aux blocs appliqués avant mutation avec `cmp`. Avant et après mutations, le build Release du guide corrigé donne **0 avertissement et 0 erreur**, les **9 nouveaux cas**, les **94 tests ciblés** et les **1 175 tests de la solution** passent, aucun ignoré. Ces résultats portent sur la copie du guide. Refaire la vérification en copie avec les deux fichiers saisis avant clôture.
+Les **11 mutations** compilent et chacune est détectée. Aucune survivante. Les quatre fichiers saisis en copie et les deux sources existantes utilisées pour les mutations ont été comparés aux versions sans mutation avec `cmp`. Après restauration et retrait des traces, le build Release donne **0 avertissement et 0 erreur**. Les **3 cas** du scénario, dont **1 nouveau**, les **138 tests ciblés** et les **1 176 tests de la solution** passent, aucun ignoré.
 
-## 5. Entrée du journal
+Ces résultats concernent les blocs du guide. Rejouer la vérification en copie sur les fichiers du créateur après la saisie.
 
-À la fin de [Journaux_Dev.md:9134](../Journaux_Dev.md#L9134), compléter la ligne de commit du relais précédent avec `195e78c`. Ajouter ensuite ce bloc. Laisser la nouvelle ligne de commit vide.
+## 7. Entrée du journal
+
+À la [ligne 9162 de Journaux_Dev.md](../Journaux_Dev.md#L9162), compléter la ligne de commit de l’entrée précédente avec `cfbacca`. À la fin du journal, ajouter le texte suivant en laissant vide la nouvelle ligne de commit.
 
 ```markdown
 # COMMIT #
-### Combat — De l’ordre reçu à la première avance
+### Combat — Exécution d’un ordre d’avance sur une bataille de province préparée
 
-Le scénario suit désormais le même ordre de la division jusqu’au premier déplacement de la compagnie du bataillon désignée par le scénario. Il conserve les deux dates de remise et permet de distinguer la mise en transit du premier changement de position.
+Une compagnie déployée sur la grille d’une province peut recevoir un ordre de déplacement alors que son bataillon demande un renfort ailleurs. Le scénario peut réserver cette compagnie à l’ordre transmis par le régiment.
 
 **Règle et modifications**
 
-Le scénario appelle `TacticalRegimentalOrderRelay.ProcessNextAdvance` à l’ouverture ou après le retour du tick. Il fournit l’orchestrateur, le bataillon destinataire et le déploiement choisi. Le relais vérifie l’identité de la bataille active, puis `TacticalBattle.ContainsDeployment` et le rattachement physique de la compagnie par référence. Une erreur de configuration laisse la réception en file.
+La surcharge interne de `EngagementSystem.AttachPreparedTacticalBattle` reçoit le choix `allowAutomaticReinforcements`. La surcharge privée le transmet avec le profil de mouvement à `TacticalHourlyCombatSettings.CreateDefault`. Sans profil, le mouvement et les renforts automatiques restent désactivés. Avec un profil, l’approbation automatique reste autorisée par défaut. Le scénario peut la désactiver tout en conservant la capacité de mouvement.
 
-Le relais lit l’heure de `TacticalHourlyCombatOrchestrator.LastResult` ou l’heure d’ouverture. Il appelle `Step` jusqu’à la minute correspondante, frontière incluse. Une remise à la minute 78 ou 120 permet ainsi un enregistrement à H2, avec un premier mouvement à H3. Une remise à la minute 121 attend H3 et le premier mouvement passe à H4.
+`TacticalHourlyCombatOrchestrator` peut ainsi créer l’état d’exécution des mouvements sans créer la commande automatique des renforts. Les réactions du bataillon continuent à produire leurs demandes. Une demande ne suffit alors plus à mettre la réserve en transit. Le scénario appelle `TacticalRegimentalOrderRelay.ProcessNextAdvance` après le tick et désigne le déploiement qui doit rejoindre le secteur reçu.
 
-`TakeReceived` retire au plus une réception du bataillon. Le relais transmet son secteur, la compagnie désignée et l’heure de traitement à `TryOrderAdvance`. Le résultat `TacticalReceivedAdvanceResult` associe la réception originale au déploiement et à la décision. Une absence de réception donne un résultat nul. Un mouvement refusé laisse une décision consultable par l’appelant et consomme la réception. Une nouvelle tentative exige un nouvel ordre.
+`EngagementBattleTestScenario` peut rattacher le bataillon de la première division à un régiment avant l’activation des ressources hiérarchiques. Dans les tests de rattachement, `SetCriticalSector` reproduit le même besoin de renfort dans les trois configurations. Le nouveau témoin suit la compagnie sur la grille générée, à raison d’une liaison par tick, et vérifie chaque secteur traversé jusqu’à l’arrivée. La compagnie conserve son rôle de réserve et son bataillon physique.
 
 **Tests ajoutés et raison d’être**
 
 | Test | Raison d’être |
 | --- | --- |
-| `ReceivedAdvanceMovesOnlyTheDesignatedCompanyOnTheNextTick` | Suivre l’ordre et la deuxième compagnie aux minutes 78, 119, 120 et 121, jusqu’au premier rapprochement du secteur. |
-| `ReceivedAdvanceConsumesOnlyTheRefusedOrderBeforeANewDestination` | Traiter à H3 deux ordres déjà livrés, refuser le secteur isolé puis accepter le nouvel ordre sans antidater son traitement. |
-| `ReceivedAdvanceIsConsumedWhenMovementIsDisabled` | Distinguer une tentative refusée d’une file vide, sans nouvelle tentative. |
-| `ReceivedAdvanceWaitsForTheCorrectBattleAndCompany` | Corriger une erreur de bataille, de bataillon homonyme ou de déploiement et retrouver l’ordre intact. |
-| `ReceivedAdvanceIsNotTakenAfterTheEngagementEnds` | Garder une réception déjà livrée quand l’engagement se termine avant la décision. |
-| `ReceivedAdvanceRequiresDeliveryBeyondTheRegiment` | Vérifier qu’une coupure du dernier trajet empêche la mise en transit malgré la remise au régiment. |
-
-**Correctifs Post build et tests**
-
-Le premier essai du témoin attendait 80 m à vol d’oiseau. La deuxième compagnie part à 20 m de l’axe et le moteur applique le budget de 80 m à la liaison de 200 m avant d’interpoler sa position. Le témoin vérifie donc qu’elle reste immobile à l’enregistrement puis se rapproche du secteur au tick suivant, tandis que l’autre compagnie reste en place. La règle de déplacement est inchangée.
+| `PreparedBattleMovesReserveOnlyOnReceivedOrder` | Vérifier qu’une demande de renfort laisse la réserve disponible, puis que cette compagnie suit l’ordre reçu vers un autre secteur, case par case. |
+| `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (deux cas existants conservés) | Vérifier sur la même situation que la configuration standard laisse la réserve sur place et que le profil seul permet toujours son engagement automatique. |
 ```

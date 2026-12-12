@@ -45,11 +45,12 @@ internal sealed class TacticalHourlyCombatSettings
 
     /// <summary>
     /// Réglages provisoires issus du benchmark de densité.
-    /// Le profil facultatif active les renforts du bataillon.
+    /// Le profil active le mouvement. Le scénario peut garder la main sur les renforts.
     /// </summary>
     internal static TacticalHourlyCombatSettings CreateDefault(
         ulong baseSeed,
-        TacticalReactionMovementProfile? battalionReserveMovement = null)
+        TacticalReactionMovementProfile? battalionReserveMovement = null,
+        bool allowAutomaticReinforcements = true)
     {
         return new TacticalHourlyCombatSettings(
             detection: new TacticalDetectionProfile(
@@ -77,11 +78,11 @@ internal sealed class TacticalHourlyCombatSettings
                 priorityFrontMultiplier: 2, holdThreshold: 60, riskThreshold: 30),
             battalionReactions: new TacticalBattalionReactionProfile(
                 criticalConfirmationHours: 2, recoveryConfirmationHours: 2, recoveryMargin: 10),
-
-            // Un scénario peut fournir le profil qui active les renforts du bataillon.
+            // Sans profil, aucune exécution. Avec profil, conserver le choix du scénario.
             reactionMovement: battalionReserveMovement,
             enableMobileCombat: false,
-            enableAutomaticReinforcements: battalionReserveMovement is not null);
+            enableAutomaticReinforcements:
+                battalionReserveMovement is not null && allowAutomaticReinforcements);
     }
 
     internal TacticalHourlyCombatSettings(

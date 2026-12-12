@@ -27,7 +27,8 @@ internal sealed class EngagementBattleTestScenario
     public ProvinceBattlefieldGrid Field { get; }
 
     public EngagementBattleTestScenario(bool meeting = false, bool legacySecond = false,
-        int menPerCompany = 1, int companiesPerBattalion = 4, SimulationEngine? engine = null)
+        int menPerCompany = 1, int companiesPerBattalion = 4, SimulationEngine? engine = null,
+        bool withRegiment = false)
     {
         Province = new Province(1, "Champ", TerrainType.Plains, Blue);
         Border = new Province(2, "Voisine", TerrainType.Plains, Red);
@@ -37,7 +38,8 @@ internal sealed class EngagementBattleTestScenario
         catalog.SetBorders(Border, new[] { new ProvinceNeighborBorder(Province.Id, 270, 1) });
         Cache = new ProvinceBattlefieldGridCache(catalog);
 
-        First = Formation(meeting ? Border : Province, Red, true, menPerCompany, companiesPerBattalion);
+        First = Formation(meeting ? Border : Province, Red, true, menPerCompany,
+            companiesPerBattalion, withRegiment);
         Second = Formation(Province, Blue, !legacySecond, menPerCompany, companiesPerBattalion);
         Diplomacy = engine?.Diplomacy ?? new DiplomacySystem();
         Diplomacy.DeclareWar(Red, Blue);
@@ -71,7 +73,7 @@ internal sealed class EngagementBattleTestScenario
     }
 
     public static Division Formation(Province province, Country country, bool hierarchical = true,
-        int menPerCompany = 1, int companiesPerBattalion = 4)
+        int menPerCompany = 1, int companiesPerBattalion = 4, bool withRegiment = false)
     {
         // Les numéros locaux sont volontairement les mêmes dans les deux divisions.
         int total = checked(companiesPerBattalion * menPerCompany);
@@ -81,7 +83,17 @@ internal sealed class EngagementBattleTestScenario
         for (int i = 1; i <= companiesPerBattalion; i++)
             battalion.AddCompany(new Company(i, $"{country.Name}-{i}", CompanyType.Infantry,
                 new CompanyComposition(manpower: menPerCompany)));
-        division.AddBattalion(battalion);
+        // Construire la chaîne physique avant d'activer les ressources hiérarchiques.
+        if (withRegiment)
+        {
+            var regiment = new Regiment(1, "R1");
+            regiment.AddBattalion(battalion);
+            division.AddRegiment(regiment);
+        }
+        else
+        {
+            division.AddBattalion(battalion);
+        }        
         if (hierarchical)
             division.EnableHierarchicalResources();
         return division;

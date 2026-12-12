@@ -1731,23 +1731,28 @@ public sealed class EngagementSystem
     public EngagementBattleBuildResult AttachPreparedTacticalBattle(
         EngagementBattlePreparation preparation,
         out TacticalBattlefieldControlGauge gauge)
-        {
-            return AttachPreparedTacticalBattle(preparation, battalionReserveMovement: null, out gauge);
-        }
+    {
+        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement: null,
+            allowAutomaticReinforcements: false, out gauge);
+    }
+    
     /// <summary>
-    /// Construit et rattache la bataille préparée.
-    /// Le scénario peut activer les renforts du bataillon avec un profil de mouvement.
+    /// Avec un profil, les renforts restent automatiques par défaut.
+    /// Le scénario peut les désactiver tout en exécutant les ordres reçus.
     /// </summary>
     internal EngagementBattleBuildResult AttachPreparedTacticalBattle(
         EngagementBattlePreparation preparation,
-        TacticalReactionMovementProfile? battalionReserveMovement = null)
+        TacticalReactionMovementProfile? battalionReserveMovement = null,
+        bool allowAutomaticReinforcements = true)
     {
-        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement, out _);
+        return AttachPreparedTacticalBattle(preparation, battalionReserveMovement,
+            allowAutomaticReinforcements, out _);
     }
 
     private EngagementBattleBuildResult AttachPreparedTacticalBattle(
         EngagementBattlePreparation preparation,
         TacticalReactionMovementProfile? battalionReserveMovement,
+        bool allowAutomaticReinforcements,
         out TacticalBattlefieldControlGauge gauge)
     {
         var built = EngagementBattleBuilder.BuildPrepared(preparation);
@@ -1755,7 +1760,8 @@ public sealed class EngagementSystem
         ulong baseSeed = TacticalHourlyCombatSettings.CombatSeed(
             built.Layout.Grid.Descriptor.ProvinceSeed,
             battle.Engagement.StartHour);
-        var settings = TacticalHourlyCombatSettings.CreateDefault(baseSeed, battalionReserveMovement);
+        var settings = TacticalHourlyCombatSettings.CreateDefault(
+            baseSeed, battalionReserveMovement, allowAutomaticReinforcements);
         var perception = new TacticalPerceptionState(battle);
 
         // Le cycle horaire utilise la diplomatie courante de ce système.
