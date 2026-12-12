@@ -425,6 +425,80 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Null(demo.Terrain.Sample(outside, y));
     }
 
+        [Fact]
+    public void AdvancePlaytestOverviewKeepsBothDivisionsWithRepeatedCompanyIds()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        var battalion = scenario.First.Battalions[0];
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), battalion);
+        var built = RegisteredHour(scenario.System, scenario.Battle).PreparedBattle!;
+        var deployments = built.Battle.Deployments;
+        var reserve = Assert.Single(built.Battle.GetBattalionDeployments(battalion),
+            d => d.Role == CompanyDeploymentRole.Reserve);
+        var view = demo.CaptureOverview();
+
+        // Les deux divisions possèdent une compagnie avec le numéro de la réserve.
+        Assert.Contains(deployments, d => d.Company.Id == reserve.Company.Id
+            && ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, scenario.Second));
+        Assert.Equal(deployments.Count, view.Markers.Count);
+        Assert.Single(view.Markers, m => m.IsTracked);
+        for (int i = 0; i < deployments.Count; i++)
+        {
+            var d = deployments[i];
+            var marker = view.Markers[i];
+            Assert.Equal(built.Map.GetPosition(d)!.Point, marker.Position);
+            Assert.Equal(ReferenceEquals(d, reserve), marker.IsTracked);
+            Assert.Equal(ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, scenario.First),
+                marker.SameDivision);
+        }
+    }
+
+    [Fact]
+    public void AdvancePlaytestOverviewReadsThePointBetweenSectors()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        var battalion = scenario.First.Battalions[0];
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), battalion);
+        var built = RegisteredHour(scenario.System, scenario.Battle).PreparedBattle!;
+        var reserve = Assert.Single(built.Battle.GetBattalionDeployments(battalion),
+            d => d.Role == CompanyDeploymentRole.Reserve);
+        demo.Advance(); // H2
+        demo.Advance(); // H3, ordre accepté
+        Assert.True(reserve.IsInTransit);
+
+        // Placer la compagnie à mi-liaison pour la seule lecture de la carte.
+        var a = demo.Tracking.Route[0];
+        var b = demo.Tracking.Route[1];
+        var point = built.Map.GetGroundPoint(reserve.Sector,
+            (a.XMeters + b.XMeters) / 2, (a.YMeters + b.YMeters) / 2);
+        built.Map.MoveCompanyAlongConnection(reserve, point);
+        Assert.NotEqual(demo.Tracking.Position, point);
+        Assert.Equal(point, Assert.Single(demo.CaptureOverview().Markers, m => m.IsTracked).Position);
+    }
+
+    [Fact]
+    public void AdvancePlaytestOverviewMovesOnlyTheTrackedCompanyAndKeepsThePreviousView()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), scenario.First.Battalions[0]);
+        demo.Advance(); // H2
+        demo.Advance(); // H3
+        var before = demo.CaptureOverview();
+        var frozen = before.Markers.ToArray();
+
+        demo.Advance(); // H4, premier déplacement réel
+        var after = demo.CaptureOverview();
+        Assert.Equal(frozen, before.Markers.ToArray());
+        var previous = Assert.Single(before.Markers, m => m.IsTracked);
+        var current = Assert.Single(after.Markers, m => m.IsTracked);
+        Assert.NotEqual(previous.Position, current.Position);
+        Assert.Equal(demo.Tracking.Position, current.Position);
+        Assert.Equal(frozen.Where(m => !m.IsTracked), after.Markers.Where(m => !m.IsTracked));
+    }
+
     [Fact]
     public void StalePreparationDoesNotSwitchCombatMode()
     {

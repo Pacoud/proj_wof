@@ -15,6 +15,15 @@ public sealed record TacticalAdvanceSnapshot(
     long? BattalionMinute = null, long? IssuedHour = null,
     long? FirstMoveHour = null, long? ArrivalHour = null);
 
+
+// Débogage de la démo à deux divisions.
+public readonly record struct TacticalCompanyMarker(
+    TacticalPoint Position, bool SameDivision, bool IsTracked);
+
+public sealed record TacticalProvinceSnapshot(
+    double CenterXMeters, double CenterYMeters, double WidthMeters, double HeightMeters,
+    IReadOnlyList<TacticalCompanyMarker> Markers);
+
 // Valeurs de débogage. La grille de province reste privée et en lecture seule.
 public readonly record struct TacticalGroundSample(double ElevationMeters, bool Woods);
 
@@ -104,6 +113,23 @@ public sealed class TacticalAdvancePlaytest : IDisposable
     }
 
     public TacticalBattleSnapshot Capture() => TacticalBattleSnapshotBuilder.Capture(_built.Battle);
+
+    public TacticalProvinceSnapshot CaptureOverview()
+    {
+        // Les numéros des compagnies se répètent. La carte est indexée par déploiement.
+        var markers = _built.Battle.Deployments.Select(d => new TacticalCompanyMarker(
+            _built.Map.GetPosition(d)!.Point,
+            ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, _order.Division),
+            ReferenceEquals(d, _company))).ToArray();
+
+        // Inclure les demi-cases au-delà des centres extrêmes sur les deux axes.
+        var grid = _built.Layout.Grid;
+        return new TacticalProvinceSnapshot(
+            grid.FrameCenterXMeters, grid.FrameCenterYMeters,
+            2 * grid.FrameCenterXMeters + ProvinceHexGrid.SpacingMeters,
+            2 * grid.FrameCenterYMeters + 2 * ProvinceHexGrid.CircumradiusMeters,
+            Array.AsReadOnly(markers));
+    }
 
     public void Advance()
     {

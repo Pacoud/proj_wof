@@ -9235,7 +9235,7 @@ Le témoin d’interruption rendait la compagnie indisponible en vidant son effe
 
 La recette de rendu a aussi conduit à raccourcir la légende du trajet et à n’afficher qu’une fois le secteur atteint à l’arrivée.
 
-# COMMIT #
+# COMMIT e7925536d0cd7cef4806b49cf4bb53b50601f1b8 #
 ### Client — Afficher le terrain local autour de l’avance
 
 La démo de province permet de situer la compagnie sur le relief dès l’ouverture. On peut suivre son déplacement par rapport aux bois et à la limite du champ pendant toute l’avance.
@@ -9258,3 +9258,29 @@ La démo de province permet de situer la compagnie sur le relief dès l’ouvert
 **Correctifs Post build et tests**
 
 Le premier rendu laissait apparaître un contour hexagonal dans la clairière. `DrawTerrain` adoucit la lisière en tenant compte des échantillons voisins pour calculer la teinte. Des courbes tous les 2 m rendent la pente plus lisible. La recette contrôle la distinction entre la clairière et le bois ainsi que la présence de ces courbes. Le calcul du sol et le couvert de la simulation restent inchangés.
+
+# COMMIT #
+### Client — Vue d’ensemble de la bataille provinciale
+
+Dans la démo de province, on peut passer du suivi local de la compagnie à une carte de toute la province. La vue Débogage distingue les deux divisions et permet de retrouver la compagnie suivie à la même heure dans les deux vues.
+
+**Règle et modifications**
+
+`TacticalAdvancePlaytest.CaptureOverview` parcourt les déploiements de la bataille dans leur ordre et lit chaque position avec `TacticalGeometryMap.GetPosition`. Un `TacticalCompanyMarker` conserve le point, l’appartenance à la division qui a donné l’ordre et l’indication de suivi. Les deux comparaisons par référence évitent toute confusion entre les compagnies de même numéro. Chaque `TacticalProvinceSnapshot` possède son propre tableau en lecture seule et les dimensions de la province, bords des cases compris.
+
+Dans `TacticalBattleWindow`, la bascule masque ou réaffiche les contrôles locaux sans recréer le scénario ni avancer l’horloge. `ShowProvince` prépare la carte et sa légende. `RefreshBattle` renouvelle la capture en vue provinciale après un tick ou un redémarrage. La sélection du secteur reste indépendante du suivi.
+
+`RouteView` utilise le même repère pour les points et le terrain. Le cadrage provincial prend les limites de la grille, garde le nord en haut et utilise un repère de 5 km. `DrawTerrain` réduit le voisinage utilisé pour adoucir les bois et espace les courbes de niveau de 10 m dans cette vue. La vue locale conserve son repère de 200 m, ses courbes de 2 m et son trajet détaillé.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `AdvancePlaytestOverviewKeepsBothDivisionsWithRepeatedCompanyIds` | Retrouver chaque déploiement des deux divisions et une seule compagnie suivie malgré les numéros répétés. |
+| `AdvancePlaytestOverviewReadsThePointBetweenSectors` | Vérifier qu’une compagnie placée à mi-liaison reste affichée à son point physique. |
+| `AdvancePlaytestOverviewMovesOnlyTheTrackedCompanyAndKeepsThePreviousView` | Suivre le premier déplacement à H4, vérifier les autres points et conserver intacte l’image de H3. |
+| Recette Avalonia en copie | Contrôler le cadrage, les couleurs, la mise à jour des positions, la bascule et le redémarrage. |
+
+**Correctifs Post build et tests**
+
+Sur le premier rendu, un rayon commun calculé pour deux compagnies distantes de 200 m rendait tous les marqueurs trop petits. `RouteView` réduit désormais le rayon en fonction du voisin le plus proche de chaque compagnie. Le point suivi conserve un bord blanc et un cercle de repérage. La recette vérifie les deux centres et la surface colorée de la paire à H8 dans les deux tailles de fenêtre.

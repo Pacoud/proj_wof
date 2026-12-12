@@ -26,6 +26,13 @@ public sealed class TacticalBattleWindow : Window
     private readonly Button _openProvince = new() { Content = "Bataille de province" };
     private readonly Button _nextHour = new() { Content = "+1 heure" };
     private readonly Button _restart = new() { Content = "Recommencer" };
+    private readonly Button _switchView = new() { Content = "Vue provinciale" };
+    private readonly ContentControl _province = new()
+    {
+        IsVisible = false,
+        HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+        VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Stretch
+    };
 
     public TacticalBattleWindow(
         TacticalBattleSnapshot snapshot)
@@ -67,6 +74,7 @@ public sealed class TacticalBattleWindow : Window
         actions.Children.Add(_openProvince);
         actions.Children.Add(_nextHour);
         actions.Children.Add(_restart);
+        actions.Children.Add(_switchView);
         header.Children.Add(actions);
 
         Grid.SetColumnSpan(header, 2);
@@ -119,6 +127,21 @@ public sealed class TacticalBattleWindow : Window
         Grid.SetRow(rightScroll, 1);
         Grid.SetColumn(rightScroll, 1);
         root.Children.Add(rightScroll);
+                Grid.SetRow(_province, 1);
+        Grid.SetColumnSpan(_province, 2);
+        root.Children.Add(_province);
+
+        // Changer de vue conserve l'instance du scénario, l'heure et la sélection.
+        _switchView.Click += (_, _) =>
+        {
+            if (_playtest is not { } playtest) return;
+            bool show = !_province.IsVisible;
+            left.IsVisible = rightScroll.IsVisible = !show;
+            _province.IsVisible = show;
+            _switchView.Content = show ? "Vue locale" : "Vue provinciale";
+            if (show) ShowProvince(playtest);
+            else _province.Content = null;
+        };
 
         Content = root;
 
@@ -166,6 +189,7 @@ public sealed class TacticalBattleWindow : Window
         _nextHour.IsVisible = _playtest is not null;
         _nextHour.IsEnabled = _playtest?.IsActive == true;
         _restart.IsVisible = _playtest is not null;
+        _switchView.IsVisible = _playtest is not null;
         _sectorHeading.Text = _playtest is null ? "Secteurs" : "Secteurs avec déploiement";
 
         string counts = $"{_snapshot.Sectors.Count:N0} secteurs · " +
@@ -173,6 +197,7 @@ public sealed class TacticalBattleWindow : Window
         if (_playtest is { } playtest)
         {
             ShowAdvance(playtest.Tracking, playtest.Terrain);
+            if (_province.IsVisible) ShowProvince(playtest);
 
             string status = playtest.IsActive ? "En cours" : "Terminée";
             _mode.Text = $"Débogage — bataille de province · {status}";
@@ -273,19 +298,78 @@ public sealed class TacticalBattleWindow : Window
         };
     }
 
-    private sealed class RouteView(TacticalAdvanceSnapshot s, TacticalLocalTerrain terrain) : Control    {
-        public override void Render(DrawingContext dc)
+    private static readonly IBrush Azure = Brush.Parse("#54E1FF");
+    private static readonly IBrush Amber = Brush.Parse("#FFB443");
+
+    private void ShowProvince(TacticalAdvancePlaytest playtest)
+    {
+        var overview = playtest.CaptureOverview();
+        var panel = new Grid { ColumnDefinitions = new ColumnDefinitions("*,280") };
+        panel.Children.Add(new RouteView(playtest.Tracking, playtest.Terrain, overview)
+        {
+            MaxWidth = 560, MaxHeight = 560
+        });
+
+        var legend = new StackPanel
+        {
+            Spacing = 12, Margin = new Thickness(12, 0, 20, 0),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        Grid.SetColumn(legend, 1);
+        panel.Children.Add(legend);
+        void Line(string text, int size, IBrush color, bool bold = false)
+        {
+            var label = Label(text, size, bold);
+            label.Foreground = color;
+            legend.Children.Add(label);
+        }
+
+        // Les deux couleurs sont propres à la démo Azur / Ambre.
+        var muted = Brush.Parse("#B4CAD4");
+        int azureCount = overview.Markers.Count(m => m.SameDivision);
+        Line("VUE PROVINCIALE", 12, muted, true);
+        Line($"{overview.Markers.Count} compagnies", 22, Brushes.White, true);
+        Line($"●   Division Azur      {azureCount}", 15, Azure, true);
+        Line($"●   Division Ambre   {overview.Markers.Count - azureCount}", 15, Amber, true);
+        legend.Children.Add(new Separator());
+        Line("◎   COMPAGNIE SUIVIE", 12, Brushes.White, true);
+        Line(playtest.Tracking.Formation, 13, muted);
+        Line(playtest.Tracking.Sector, 17, Azure, true);
+        Line("Bois en vert   ·   Courbes de 10 m", 12, muted);
+
+        _province.Content = new Border
+        {
+            Background = Brush.Parse("#102735"), CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12), Child = panel
+        };
+    }
+
+    private sealed class RouteView(TacticalAdvanceSnapshot s, TacticalLocalTerrain terrain,
+        TacticalProvinceSnapshot? overview = null) : Control
+    {        public override void Render(DrawingContext dc)
         {
             double w = Bounds.Width, h = Bounds.Height;
             if (w < 120 || h < 100) return;
 
             // Projection en mètres, nord en haut. Une seule échelle pour les deux axes.
-            var points = s.Route.Append(s.Origin).Append(s.Destination).Append(s.Position).ToArray();
-            double west = points.Min(p => p.XMeters), east = points.Max(p => p.XMeters);
-            double south = points.Min(p => p.YMeters), north = points.Max(p => p.YMeters);
-            double scale = Math.Min((w - 92) / Math.Max(1, east - west),
-                                    (h - 86) / Math.Max(1, north - south));
-            double centerX = (west + east) / 2, centerY = (south + north) / 2;
+            double centerX, centerY, scale;
+            if (overview is { } province)
+            {
+                // La vue d'ensemble reste cadrée sur les limites du terrain.
+                centerX = province.CenterXMeters;
+                centerY = province.CenterYMeters;
+                scale = Math.Min((w - 32) / province.WidthMeters, (h - 32) / province.HeightMeters);
+            }
+            else
+            {
+                var points = s.Route.Append(s.Origin).Append(s.Destination).Append(s.Position).ToArray();
+                double west = points.Min(p => p.XMeters), east = points.Max(p => p.XMeters);
+                double south = points.Min(p => p.YMeters), north = points.Max(p => p.YMeters);
+                centerX = (west + east) / 2;
+                centerY = (south + north) / 2;
+                scale = Math.Min((w - 92) / Math.Max(1, east - west),
+                                 (h - 86) / Math.Max(1, north - south));
+            }
 
             Point Project(TacticalPoint p) => new(
                 w / 2 + (p.XMeters - centerX) * scale,
@@ -307,6 +391,34 @@ public sealed class TacticalBattleWindow : Window
                 var box = new Rect(at.X - text.Width / 2, at.Y - text.Height / 2, text.Width, text.Height);
                 dc.FillRectangle(Brush.Parse("#C00A1D29"), box.Inflate(3), 3);
                 dc.DrawText(text, box.TopLeft);            
+            }
+
+                        if (overview is not null)
+            {
+                // Tracer le cercle avant les points pour ne masquer aucun voisin.
+                var tracked = overview.Markers.Single(m => m.IsTracked);
+                dc.DrawEllipse(null, new Pen(Brushes.White, 1.6), Project(tracked.Position), 8, 8);
+                var selectedEdge = new Pen(Brushes.White, 0.9);
+                var edge = new Pen(sea, 0.65);
+                foreach (var marker in overview.Markers)
+                {
+                    var color = marker.SameDivision ? Azure : Amber;
+                    // Réduire uniquement les points proches, sans décaler leur centre.
+                    double radius = 3.4;
+                    foreach (var other in overview.Markers)
+                    {
+                        double distance = marker.Position.HorizontalDistanceTo(other.Position);
+                        if (distance > 0) radius = Math.Min(radius, 0.4 * distance * scale);
+                    }
+                    dc.DrawEllipse(color, marker.IsTracked ? selectedEdge : edge,
+                        Project(marker.Position), radius, radius);
+                }
+
+                Caption("N ↑", new Point(22, 17), pale);
+                double bar = 5_000 * scale;
+                dc.DrawLine(new Pen(Brushes.White, 2), new Point(16, h - 10), new Point(16 + bar, h - 10));
+                Caption("5 km", new Point(16 + bar / 2, h - 24), Brushes.White);
+                return;
             }
 
             var done = new Pen(teal, 3);
@@ -336,7 +448,7 @@ public sealed class TacticalBattleWindow : Window
             Caption("200 m", new Point(left + step / 2, h - 25), pale);
         }
 
-                private void DrawTerrain(DrawingContext dc, double w, double h,
+        private void DrawTerrain(DrawingContext dc, double w, double h,
             double centerX, double centerY, double scale)
         {
             // Un échantillon au centre de chaque pixel de l'image, dans le repère du trajet.
@@ -359,12 +471,13 @@ public sealed class TacticalBattleWindow : Window
             if (low > high) return;
 
             // Le vert se fond progressivement en lisière, sur quelques dizaines de mètres.
-            int spacing = Math.Max(1, (int)Math.Round(15 / dx));
+            int spacing = overview is null ? Math.Max(1, (int)Math.Round(15 / dx)) : 1;
+            int reach = overview is null ? 4 * spacing : 1;
             double Forest(int row, int col)
             {
                 int trees = 0, count = 0;
-                for (int j = row - 4 * spacing; j <= row + 4 * spacing; j += spacing)
-                for (int i = col - 4 * spacing; i <= col + 4 * spacing; i += spacing)
+                for (int j = row - reach; j <= row + reach; j += spacing)
+                for (int i = col - reach; i <= col + reach; i += spacing)
                 {
                     if (j < 0 || j >= height || i < 0 || i >= width) continue;
                     if (ground[j, i] is not { } neighbor) continue;
@@ -389,11 +502,11 @@ public sealed class TacticalBattleWindow : Window
                         double t = (z - low) / Math.Max(1, high - low);
                         double forest = Forest(row, col);
 
-                        // Une courbe discrète tous les 2 m. Épaisseur adaptée à la pente.
+                        // Espacer les courbes sur la carte de toute la province.
                         double east = ground[row, Math.Min(col + 1, width - 1)]?.ElevationMeters ?? z;
                         double south = ground[Math.Min(row + 1, height - 1), col]?.ElevationMeters ?? z;
                         double slope = Math.Abs(east - z) + Math.Abs(south - z);
-                        double distance = Math.Abs(Math.IEEERemainder(z, 2));
+                        double distance = Math.Abs(Math.IEEERemainder(z, overview is null ? 2 : 10));
                         double shade = slope > 0 ? 1 - 0.32 * Math.Max(0, 1 - distance / slope) : 1;
                         int r = (int)((63 + 88 * t) * (1 - 0.74 * forest) * shade);
                         int g = (int)((76 + 52 * t + 5 * forest) * shade);
@@ -404,7 +517,7 @@ public sealed class TacticalBattleWindow : Window
                 }
             }
             dc.DrawImage(image, new Rect(0, 0, w, h));
-            if (w >= 225)
+            if (overview is null && w >= 225)
             {
                 string key = $"Bois en vert   ·   {low:0}–{high:0} m";
                 if (w >= 430) key += "   ·   Courbes de 2 m";
