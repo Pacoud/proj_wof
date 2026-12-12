@@ -9206,3 +9206,31 @@ La surcharge interne de `EngagementSystem.AttachPreparedTacticalBattle` reçoit 
 | --- | --- |
 | `PreparedBattleMovesReserveOnlyOnReceivedOrder` | Vérifier qu’une demande de renfort laisse la réserve disponible, puis que cette compagnie suit l’ordre reçu vers un autre secteur, case par case. |
 | `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (deux cas existants conservés) | Vérifier sur la même situation que la configuration standard laisse la réserve sur place et que le profil seul permet toujours son engagement automatique. |
+
+# COMMIT #
+### Client — Suivre une avance dans la démo tactique Avalonia
+
+Dans la bataille de province, la vue Débogage suit une compagnie d’Azur depuis l’émission d’un ordre par la division jusqu’à son arrivée. Le choix d’un autre secteur dans la liste reste indépendant de la compagnie suivie.
+
+**Règle et modifications**
+
+`TacticalDemoScenario.CreateProvincePlaytest` rattache les bataillons d’Azur à un régiment et confie la préparation à `TacticalAdvancePlaytest`. Cette classe du moteur reprend les responsabilités de l’ancien `ProvincePlaytest` imbriqué dans le client. Elle conserve l’accès à l’heure, à la jauge et à l’instantané de la bataille. Elle désigne une compagnie de réserve du premier bataillon et un secteur voisin de son front. Le profil de la démo permet de suivre une liaison par heure, sans approbation automatique des renforts.
+
+`Advance` exécute un tick du moteur. À H2, le relais émet un ordre vers le régiment, puis le bataillon. Après le tick H3, `ProcessNextAdvance` fournit les deux minutes de remise et la décision. Le scénario retrouve l’ordre de mouvement par référence au déploiement. `ReadMovement` observe la position dans la carte, le secteur atteint et la fin effective de ce mouvement. Une interruption conserve la dernière position observée et laisse l’heure d’arrivée vide.
+
+`TacticalAdvanceSnapshot` contient des valeurs et un trajet en lecture seule. `TacticalBattleWindow.ShowAdvance` présente la formation et la chronologie. `RouteView` projette les points en mètres avec une échelle commune aux deux axes et le nord en haut. Le parcours effectué apparaît en trait plein et la suite en pointillés. Le marqueur utilise la position fournie par le moteur. Le redémarrage libère le réseau précédent et recrée la bataille à H0. La fermeture libère aussi le réseau.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `AdvancePlaytestTracksTheActualCompanyUntilArrival` | Distinguer les dates de transmission, l’enregistrement et le premier pas, puis comparer chaque position à celle du déploiement physique et conserver l’arrivée au tick suivant. |
+| `AdvancePlaytestDoesNotDrawARouteForARefusedOrder` | Vérifier qu’une compagnie en déroute donne un refus après réception sans trajet ni déplacement. |
+| `AdvancePlaytestDistinguishesAStoppedCompanyFromArrival` | Vérifier qu’une compagnie devenue indisponible en transit ne donne aucune fausse arrivée. |
+| Recette Avalonia en copie | Contrôler les clics, les dates, le rendu du trajet, la sélection indépendante, le redémarrage et le rejeu. |
+
+**Correctifs Post build et tests**
+
+Le témoin d’interruption rendait la compagnie indisponible en vidant son effectif physique tout en conservant la répartition tactique antérieure. Le contrôle de cohérence bloquait alors le tick avant la lecture du mouvement. Le test relève la profondeur initiale puis met aussi à zéro les trois groupes avec `PersonnelExposure.Set`. Le moteur peut ainsi signaler l’interruption réelle. Les règles de mouvement restent inchangées.
+
+La recette de rendu a aussi conduit à raccourcir la légende du trajet et à n’afficher qu’une fois le secteur atteint à l’arrivée.

@@ -98,7 +98,7 @@ public static class TacticalDemoScenario
         return TacticalBattleSnapshotBuilder.Capture(battle);
     }
 
-        internal static ProvincePlaytest CreateProvincePlaytest()
+        internal static TacticalAdvancePlaytest CreateProvincePlaytest()
     {
         var engine = new SimulationEngine();
         var azure = new Country(1, "Azur");
@@ -112,7 +112,8 @@ public static class TacticalDemoScenario
         catalog.SetBorders(province, [new ProvinceNeighborBorder(neighbor.Id, 90, roadLevel: 1)]);
         catalog.SetBorders(neighbor, [new ProvinceNeighborBorder(province.Id, 270, roadLevel: 1)]);
 
-        engine.AddDivision(CreateDivision("Division Azur", azure, province, supplied: true));
+        var first = CreateDivision("Division Azur", azure, province, supplied: true, withRegiment: true);
+        engine.AddDivision(first);
         engine.AddDivision(CreateDivision("Division Ambre", amber, province, supplied: true));
         engine.Diplomacy.DeclareWar(azure, amber);
         engine.Engagements.DetectProvinceEngagements(engine.Divisions, engine.Clock.CurrentHour);
@@ -126,39 +127,16 @@ public static class TacticalDemoScenario
             throw new InvalidOperationException($"La bataille de test ne peut pas être préparée ({refusal}).");
         }
 
-        var battle = engine.Engagements.AttachPreparedTacticalBattle(preparation, out var gauge);
-        return new ProvincePlaytest(engine, battle, gauge);
-    }
-
-    internal sealed class ProvincePlaytest
-    {
-        private readonly SimulationEngine _engine;
-        private readonly EngagementBattleBuildResult _battle;
-        private readonly TacticalBattlefieldControlGauge _gauge;
-
-        internal ProvincePlaytest(
-            SimulationEngine engine, EngagementBattleBuildResult battle, TacticalBattlefieldControlGauge gauge)
-        {
-            _engine = engine;
-            _battle = battle;
-            _gauge = gauge;
-        }
-
-        internal long Hour => _engine.Clock.CurrentHour;
-        internal int CellCount => _battle.Layout.Grid.CellCount;
-        internal int AssessedCells => _gauge.TotalWeight;
-        internal bool IsActive => _battle.Battle.Engagement.IsActive;
-
-        internal TacticalBattleSnapshot Capture() => TacticalBattleSnapshotBuilder.Capture(_battle.Battle);
-
-        internal void Advance() => _engine.Tick();
+        // Le scénario moteur effectue lui-même le rattachement et conserve la jauge.
+        return new TacticalAdvancePlaytest(engine, preparation, first.Battalions[0]);
     }
 
     private static Division CreateDivision(
         string name,
         Country country,
         Province province,
-        bool supplied = false)
+        bool supplied = false,
+        bool withRegiment = false)
     {
         const int battalionCount = 4;
         const int companiesPerBattalion = 4;
@@ -179,8 +157,9 @@ public static class TacticalDemoScenario
                 artillery: 0,
                 tanks: 0));
 
+        var regiment = withRegiment ? new Regiment(1, "Régiment 1") : null;
         for (int b = 1; b <= battalionCount; b++)
-        {
+            {
             var battalion = new Battalion(
                 b,
                 $"Bataillon {b}",
@@ -198,9 +177,14 @@ public static class TacticalDemoScenario
                         ammunition: supplied ? new AmmunitionTotals(smallArms: 1_000) : default)));
             }
 
-            division.AddBattalion(battalion);
+            if (regiment is null)
+                division.AddBattalion(battalion);
+            else
+                regiment.AddBattalion(battalion);
         }
 
+        if (regiment is not null)
+            division.AddRegiment(regiment);
         division.EnableHierarchicalResources();
 
         return division;

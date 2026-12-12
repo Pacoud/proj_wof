@@ -155,7 +155,7 @@ public sealed class EngagementBattleAttachmentTests
         Assert.False(reserve.IsInTransit);
         Assert.Equal(personnel, company.Composition!.Manpower.Current);
     }
-    
+
     // Même situation initiale pour les trois configurations de mouvement.
     private static void SetCriticalSector(
         TacticalBattle battle, Battalion battalion, BattleSector sector)
@@ -254,6 +254,104 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Empty(execution.PendingMovements);
     }
 
+
+    [Fact]
+    public void AdvancePlaytestTracksTheActualCompanyUntilArrival()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        var battalion = scenario.First.Battalions[0];
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), battalion);
+        var built = RegisteredHour(scenario.System, scenario.Battle).PreparedBattle!;
+        var reserve = Assert.Single(built.Battle.GetBattalionDeployments(battalion),
+            d => d.Role == CompanyDeploymentRole.Reserve);
+        var initial = demo.Tracking;
+        Assert.Equal(AdvanceStage.Waiting, initial.Stage);
+        Assert.Equal(built.Map.GetPosition(reserve)!.Point, initial.Origin);
+
+        demo.Advance(); // H2
+        Assert.Equal(120L, demo.Tracking.SentMinute);
+        Assert.Equal(AdvanceStage.Sent, demo.Tracking.Stage);
+        Assert.Null(demo.Tracking.BattalionMinute);
+        Assert.Empty(demo.Tracking.Route);
+
+        demo.Advance(); // H3
+        var issued = demo.Tracking;
+        Assert.Equal(127L, issued.RegimentMinute);
+        Assert.Equal(138L, issued.BattalionMinute);
+        Assert.Equal(3L, issued.IssuedHour);
+        Assert.Null(issued.FirstMoveHour);
+        Assert.Equal(initial.Origin, issued.Position);
+        Assert.True(issued.Route.Count > 2);
+        Assert.Equal(issued.Destination, issued.Route[^1]);
+
+        // Un instantané à chaque tick, comparé directement au déploiement.
+        for (int i = 1; i < issued.Route.Count; i++)
+        {
+            demo.Advance();
+            var view = demo.Tracking;
+            Assert.Equal(4L, view.FirstMoveHour);
+            Assert.Equal(i, view.Reached);
+            Assert.Equal(built.Map.GetPosition(reserve)!.Point, view.Position);
+            Assert.Equal(view.Position, view.Route[i]);
+            Assert.Equal(reserve.Sector.Name, view.Sector);
+            Assert.Equal(reserve.IsInTransit, view.Stage == AdvanceStage.Moving);
+        }
+
+        Assert.Equal(AdvanceStage.Arrived, demo.Tracking.Stage);
+        Assert.Equal(demo.Hour, demo.Tracking.ArrivalHour);
+        var arrival = demo.Tracking;
+        demo.Advance();
+        Assert.Equal(arrival, demo.Tracking);
+        Assert.Equal(0, issued.Reached);
+        Assert.Equal(AdvanceStage.Waiting, initial.Stage);
+        Assert.Null(initial.SentMinute);
+    }
+
+    [Fact]
+    public void AdvancePlaytestDoesNotDrawARouteForARefusedOrder()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        var battalion = scenario.First.Battalions[0];
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), battalion);
+        var built = RegisteredHour(scenario.System, scenario.Battle).PreparedBattle!;
+        demo.Advance();
+        Assert.Single(built.Battle.GetBattalionDeployments(battalion),
+            d => d.Role == CompanyDeploymentRole.Reserve).SetRouted(true);
+        demo.Advance();
+        Assert.Equal(138L, demo.Tracking.BattalionMinute);
+        Assert.Equal(AdvanceStage.Refused, demo.Tracking.Stage);
+        Assert.Null(demo.Tracking.IssuedHour);
+        Assert.Empty(demo.Tracking.Route);
+        Assert.Equal(demo.Tracking.Origin, demo.Tracking.Position);
+    }
+
+    [Fact]
+    public void AdvancePlaytestDistinguishesAStoppedCompanyFromArrival()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        var battalion = scenario.First.Battalions[0];
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), battalion);
+        var built = RegisteredHour(scenario.System, scenario.Battle).PreparedBattle!;
+        demo.Advance(); // H2
+        demo.Advance(); // H3
+        demo.Advance(); // H4
+        var reserve = Assert.Single(built.Battle.GetBattalionDeployments(battalion),
+            d => d.Role == CompanyDeploymentRole.Reserve);
+        Assert.True(reserve.IsInTransit);
+        // L'indisponibilité touche l'effectif physique et sa répartition tactique.
+        double depth = built.Battle.PersonnelExposure.Get(reserve).ExposedDepthMeters;
+        EngagementBattleTestScenario.Empty(reserve.Company);
+        built.Battle.PersonnelExposure.Set(reserve, new TacticalPersonnelExposure(0, 0, 0, depth));
+        demo.Advance();
+        Assert.Equal(AdvanceStage.Interrupted, demo.Tracking.Stage);
+        Assert.Null(demo.Tracking.ArrivalHour);
+        Assert.Equal(built.Map.GetPosition(reserve)!.Point, demo.Tracking.Position);
+        Assert.NotEqual(demo.Tracking.Destination, demo.Tracking.Position);
+    }
+    
     [Fact]
     public void StalePreparationDoesNotSwitchCombatMode()
     {
