@@ -15,6 +15,26 @@ public sealed record TacticalAdvanceSnapshot(
     long? BattalionMinute = null, long? IssuedHour = null,
     long? FirstMoveHour = null, long? ArrivalHour = null);
 
+// Valeurs de débogage. La grille de province reste privée et en lecture seule.
+public readonly record struct TacticalGroundSample(double ElevationMeters, bool Woods);
+
+public sealed class TacticalLocalTerrain
+{
+    private readonly ProvinceHexGrid _grid;
+
+    internal TacticalLocalTerrain(ProvinceHexGrid grid) => _grid = grid;
+
+    public TacticalGroundSample? Sample(double xMeters, double yMeters)
+    {
+        // Au bord, le sol peut encore être interpolé hors de la dernière case.
+        if (!_grid.TryGetCellAt(xMeters, yMeters, out int cell)
+            || !_grid.TryGetGroundElevation(xMeters, yMeters, out double elevation))
+            return null;
+
+        bool woods = (_grid.GetFeatures(cell) & TerrainCellFeature.Woods) != 0;
+        return new TacticalGroundSample(elevation, woods);
+    }
+}
 /// <summary>Scénario autonome de province, lancé avant H2.</summary>
 public sealed class TacticalAdvancePlaytest : IDisposable
 {
@@ -33,6 +53,8 @@ public sealed class TacticalAdvancePlaytest : IDisposable
     public int AssessedCells => _gauge.TotalWeight;
     public bool IsActive => _built.Battle.Engagement.IsActive;
     public TacticalAdvanceSnapshot Tracking { get; private set; }
+    public TacticalLocalTerrain Terrain { get; }
+
 
     public TacticalAdvancePlaytest(SimulationEngine engine,
         EngagementBattlePreparation preparation, Battalion battalion)
@@ -47,6 +69,7 @@ public sealed class TacticalAdvancePlaytest : IDisposable
         var front = placements.Where(p => p.Role == CompanyDeploymentRole.FrontLine)
             .OrderBy(p => p.Company.Id).First();
         var grid = preparation.Field.Grid;
+        Terrain = new TacticalLocalTerrain(grid);
         int targetCell = Enumerable.Range(0, 6).Where(d => grid.CanCross(front.Cell, d))
             .Select(d => grid.GetNeighborIndex(front.Cell, d)).Order()
             .First(cell => preparation.Companies.All(p =>

@@ -351,7 +351,80 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(built.Map.GetPosition(reserve)!.Point, demo.Tracking.Position);
         Assert.NotEqual(demo.Tracking.Destination, demo.Tracking.Position);
     }
-    
+        [Fact]
+    public void AdvancePlaytestTerrainFollowsTheSlopeBetweenRoutePoints()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), scenario.First.Battalions[0]);
+        var grid = scenario.Field.Grid;
+        var terrain = demo.Terrain;
+        demo.Advance(); // H2
+        demo.Advance(); // H3, trajet enregistré
+        var route = demo.Tracking.Route;
+        Assert.True(route.Count > 1);
+
+        // Au quart de la liaison, le relief a déjà changé sur une pente.
+        bool slope = false;
+        for (int i = 1; i < route.Count; i++)
+        {
+            var a = route[i - 1];
+            var b = route[i];
+            double x = a.XMeters + (b.XMeters - a.XMeters) / 4;
+            double y = a.YMeters + (b.YMeters - a.YMeters) / 4;
+            Assert.True(grid.TryGetGroundElevation(x, y, out double expected));
+            var sample = terrain.Sample(x, y);
+            Assert.True(sample.HasValue);
+            Assert.Equal(expected, sample.Value.ElevationMeters, 6);
+            slope |= Math.Abs(expected - a.GroundElevationMeters) > 0.01;
+        }
+        Assert.True(slope);
+    }
+
+    [Fact]
+    public void AdvancePlaytestTerrainDistinguishesWoodsFromOpenGround()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), scenario.First.Battalions[0]);
+        var grid = scenario.Field.Grid;
+        bool Wood(int cell) => (grid.GetFeatures(cell) & TerrainCellFeature.Woods) != 0;
+
+        // Choisir la lisière la plus proche du départ, avec terrain ouvert à l'est.
+        var start = demo.Tracking.Origin;
+        var (forest, open) = Enumerable.Range(0, grid.CellCount)
+            .Where(Wood)
+            .Select(c => (Wooded: c, East: grid.GetNeighborIndex(c, 0)))
+            .Where(pair => pair.East >= 0 && !Wood(pair.East))
+            .MinBy(pair => Math.Pow(grid.GetCenterXMeters(pair.Wooded) - start.XMeters, 2)
+                         + Math.Pow(grid.GetCenterYMeters(pair.Wooded) - start.YMeters, 2));
+
+        bool? Shown(int cell) => demo.Terrain.Sample(
+            grid.GetCenterXMeters(cell), grid.GetCenterYMeters(cell))?.Woods;
+        Assert.True(Shown(forest));
+        Assert.False(Shown(open));
+    }
+
+    [Fact]
+    public void AdvancePlaytestTerrainStopsAtTheProvinceEdge()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
+        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), scenario.First.Battalions[0]);
+        var grid = scenario.Field.Grid;
+        var start = demo.Tracking.Origin;
+        Assert.True(grid.TryGetCellAt(start.XMeters, start.YMeters, out int cell));
+        int last = grid.GetRow(cell) * grid.Columns + grid.Columns - 1;
+        double x = grid.GetCenterXMeters(last), y = grid.GetCenterYMeters(last);
+        double outside = x + 0.75 * ProvinceHexGrid.SpacingMeters;
+
+        // À 150 m du dernier centre, le sol est encore interpolable, la case n'existe plus.
+        Assert.NotNull(demo.Terrain.Sample(x, y));
+        Assert.False(grid.TryGetCellAt(outside, y, out _));
+        Assert.True(grid.TryGetGroundElevation(outside, y, out _));
+        Assert.Null(demo.Terrain.Sample(outside, y));
+    }
+
     [Fact]
     public void StalePreparationDoesNotSwitchCombatMode()
     {

@@ -9187,7 +9187,7 @@ Le relais lit l’heure de `TacticalHourlyCombatOrchestrator.LastResult` ou l’
 
 Le premier essai du témoin attendait 80 m à vol d’oiseau. La deuxième compagnie part à 20 m de l’axe et le moteur applique le budget de 80 m à la liaison de 200 m avant d’interpoler sa position. Le témoin vérifie donc qu’elle reste immobile à l’enregistrement puis se rapproche du secteur au tick suivant, tandis que l’autre compagnie reste en place. La règle de déplacement est inchangée.
 
-# COMMIT #
+# COMMIT af4cbd0b159932110b367754446edb1015fc65b7 #
 ### Combat — Exécution d’un ordre d’avance sur une bataille de province préparée
 
 Une compagnie déployée sur la grille d’une province peut recevoir un ordre de déplacement alors que son bataillon demande un renfort ailleurs. Le scénario peut réserver cette compagnie à l’ordre transmis par le régiment.
@@ -9207,7 +9207,7 @@ La surcharge interne de `EngagementSystem.AttachPreparedTacticalBattle` reçoit 
 | `PreparedBattleMovesReserveOnlyOnReceivedOrder` | Vérifier qu’une demande de renfort laisse la réserve disponible, puis que cette compagnie suit l’ordre reçu vers un autre secteur, case par case. |
 | `PreparedBattleEngagesItsBattalionReserveOnlyWhenEnabled` (deux cas existants conservés) | Vérifier sur la même situation que la configuration standard laisse la réserve sur place et que le profil seul permet toujours son engagement automatique. |
 
-# COMMIT #
+# COMMIT 5ec885e15af3f581e3a875ef30dd7ddb2f5dfdce #
 ### Client — Suivre une avance dans la démo tactique Avalonia
 
 Dans la bataille de province, la vue Débogage suit une compagnie d’Azur depuis l’émission d’un ordre par la division jusqu’à son arrivée. Le choix d’un autre secteur dans la liste reste indépendant de la compagnie suivie.
@@ -9234,3 +9234,27 @@ Dans la bataille de province, la vue Débogage suit une compagnie d’Azur depui
 Le témoin d’interruption rendait la compagnie indisponible en vidant son effectif physique tout en conservant la répartition tactique antérieure. Le contrôle de cohérence bloquait alors le tick avant la lecture du mouvement. Le test relève la profondeur initiale puis met aussi à zéro les trois groupes avec `PersonnelExposure.Set`. Le moteur peut ainsi signaler l’interruption réelle. Les règles de mouvement restent inchangées.
 
 La recette de rendu a aussi conduit à raccourcir la légende du trajet et à n’afficher qu’une fois le secteur atteint à l’arrivée.
+
+# COMMIT #
+### Client — Afficher le terrain local autour de l’avance
+
+La démo de province permet de situer la compagnie sur le relief dès l’ouverture. On peut suivre son déplacement par rapport aux bois et à la limite du champ pendant toute l’avance.
+
+**Règle et modifications**
+
+`TacticalAdvancePlaytest` crée un `TacticalLocalTerrain` sur la grille de la préparation. Sa méthode `Sample` vérifie d’abord l’appartenance du point à la province avec `TryGetCellAt`. Ce contrôle est nécessaire car `TryGetGroundElevation` peut encore interpoler le sol au-delà de la dernière case. Chaque point valide fournit un `TacticalGroundSample` avec l’altitude interpolée et la présence de bois lue dans `TerrainCellFeature.Woods`. La grille reste privée.
+
+`TacticalBattleWindow.ShowAdvance` transmet cette lecture du terrain et l’instantané de la compagnie à `RouteView`. Dans `DrawTerrain`, la transformation inverse de celle du trajet donne la position en mètres de chaque pixel visible. Le relief est teinté selon les altitudes locales, les bois apparaissent en vert et les points hors province restent transparents. Le tracé, les marqueurs et les repères sont dessinés par-dessus. Le redémarrage reprend le terrain de la nouvelle préparation.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `AdvancePlaytestTerrainFollowsTheSlopeBetweenRoutePoints` | Vérifier le relief entre deux centres sur les liaisons du trajet enregistré. |
+| `AdvancePlaytestTerrainDistinguishesWoodsFromOpenGround` | Comparer les deux côtés d’une lisière de la province générée. |
+| `AdvancePlaytestTerrainStopsAtTheProvinceEdge` | Laisser vide un point extérieur dont l’altitude reste interpolable. |
+| Recette Avalonia en copie | Contrôler le sens du nord, la position du bord, les teintes et la stabilité du terrain pendant le trajet et au redémarrage. |
+
+**Correctifs Post build et tests**
+
+Le premier rendu laissait apparaître un contour hexagonal dans la clairière. `DrawTerrain` adoucit la lisière en tenant compte des échantillons voisins pour calculer la teinte. Des courbes tous les 2 m rendent la pente plus lisible. La recette contrôle la distinction entre la clairière et le bois ainsi que la présence de ces courbes. Le calcul du sol et le couvert de la simulation restent inchangés.

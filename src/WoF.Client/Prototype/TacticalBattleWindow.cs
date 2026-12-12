@@ -1,8 +1,10 @@
-
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using WoF.Simulation.Military.Combat.Tactical;
+using System.Runtime.InteropServices;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 
 namespace WoF.Client.Prototype;
 
@@ -170,7 +172,7 @@ public sealed class TacticalBattleWindow : Window
             $"{_snapshot.Companies.Count:N0} compagnies déployées";
         if (_playtest is { } playtest)
         {
-            ShowAdvance(playtest.Tracking);
+            ShowAdvance(playtest.Tracking, playtest.Terrain);
 
             string status = playtest.IsActive ? "En cours" : "Terminée";
             _mode.Text = $"Débogage — bataille de province · {status}";
@@ -204,7 +206,7 @@ public sealed class TacticalBattleWindow : Window
     }
 
         // Le suivi reste indépendant du secteur sélectionné dans la liste.
-    private void ShowAdvance(TacticalAdvanceSnapshot s)
+    private void ShowAdvance(TacticalAdvanceSnapshot s, TacticalLocalTerrain terrain)
     {
         var ink = Brush.Parse("#F2F9FB");
         var muted = Brush.Parse("#B4CAD4");
@@ -232,7 +234,10 @@ public sealed class TacticalBattleWindow : Window
         body.Children.Add(Text($"{status}   /   {location}", 18, ink, true));
 
         var content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,194") };
-        content.Children.Add(new RouteView(s) { Height = 212, Margin = new Thickness(0, 0, 16, 0) });
+        content.Children.Add(new RouteView(s, terrain)
+        {
+            Height = 212, Margin = new Thickness(0, 0, 16, 0)
+        });        
         var history = new StackPanel { Spacing = 9, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
         Grid.SetColumn(history, 1);
         content.Children.Add(history);
@@ -268,8 +273,7 @@ public sealed class TacticalBattleWindow : Window
         };
     }
 
-    private sealed class RouteView(TacticalAdvanceSnapshot s) : Control
-    {
+    private sealed class RouteView(TacticalAdvanceSnapshot s, TacticalLocalTerrain terrain) : Control    {
         public override void Render(DrawingContext dc)
         {
             double w = Bounds.Width, h = Bounds.Height;
@@ -281,27 +285,28 @@ public sealed class TacticalBattleWindow : Window
             double south = points.Min(p => p.YMeters), north = points.Max(p => p.YMeters);
             double scale = Math.Min((w - 92) / Math.Max(1, east - west),
                                     (h - 86) / Math.Max(1, north - south));
+            double centerX = (west + east) / 2, centerY = (south + north) / 2;
+
             Point Project(TacticalPoint p) => new(
-                w / 2 + (p.XMeters - (west + east) / 2) * scale,
-                h / 2 - (p.YMeters - (south + north) / 2) * scale);
+                w / 2 + (p.XMeters - centerX) * scale,
+                h / 2 - (p.YMeters - centerY) * scale);
 
             var sea = Brush.Parse("#0A1D29");
             var teal = Brush.Parse("#65E0C1");
             var gold = Brush.Parse("#FFD083");
             var pale = Brush.Parse("#B4CAD4");
             dc.FillRectangle(sea, new Rect(0, 0, w, h), 6);
-            var grid = new Pen(Brush.Parse("#1A3442"), 1);
+            using (dc.PushClip(new RoundedRect(new Rect(0, 0, w, h), 6)))
+                DrawTerrain(dc, w, h, centerX, centerY, scale);
             double step = 200 * scale;
-            for (double x = w / 2 % step; x < w; x += step)
-                dc.DrawLine(grid, new Point(x, 0), new Point(x, h));
-            for (double y = h / 2 % step; y < h; y += step)
-                dc.DrawLine(grid, new Point(0, y), new Point(w, y));
 
             void Caption(string value, Point at, IBrush brush)
             {
                 var text = new FormattedText(value, System.Globalization.CultureInfo.InvariantCulture,
                     Avalonia.Media.FlowDirection.LeftToRight, Typeface.Default, 11, brush);
-                dc.DrawText(text, new Point(at.X - text.Width / 2, at.Y - text.Height / 2));
+                var box = new Rect(at.X - text.Width / 2, at.Y - text.Height / 2, text.Width, text.Height);
+                dc.FillRectangle(Brush.Parse("#C00A1D29"), box.Inflate(3), 3);
+                dc.DrawText(text, box.TopLeft);            
             }
 
             var done = new Pen(teal, 3);
@@ -329,6 +334,88 @@ public sealed class TacticalBattleWindow : Window
             double left = start.X < w / 2 ? w - step - 14 : 14;
             dc.DrawLine(new Pen(pale, 2), new Point(left, h - 12), new Point(left + step, h - 12));
             Caption("200 m", new Point(left + step / 2, h - 25), pale);
+        }
+
+                private void DrawTerrain(DrawingContext dc, double w, double h,
+            double centerX, double centerY, double scale)
+        {
+            // Un échantillon au centre de chaque pixel de l'image, dans le repère du trajet.
+            int width = (int)Math.Ceiling(w), height = (int)Math.Ceiling(h);
+            double dx = w / width / scale, dy = h / height / scale;
+            var ground = new TacticalGroundSample?[height, width];
+            double low = double.PositiveInfinity, high = double.NegativeInfinity;
+            for (int row = 0; row < height; row++)
+            {
+                double y = centerY - (row + 0.5 - height / 2.0) * dy;
+                for (int col = 0; col < width; col++)
+                {
+                    double x = centerX + (col + 0.5 - width / 2.0) * dx;
+                    if (terrain.Sample(x, y) is not { } sample) continue;
+                    ground[row, col] = sample;
+                    low = Math.Min(low, sample.ElevationMeters);
+                    high = Math.Max(high, sample.ElevationMeters);
+                }
+            }
+            if (low > high) return;
+
+            // Le vert se fond progressivement en lisière, sur quelques dizaines de mètres.
+            int spacing = Math.Max(1, (int)Math.Round(15 / dx));
+            double Forest(int row, int col)
+            {
+                int trees = 0, count = 0;
+                for (int j = row - 4 * spacing; j <= row + 4 * spacing; j += spacing)
+                for (int i = col - 4 * spacing; i <= col + 4 * spacing; i += spacing)
+                {
+                    if (j < 0 || j >= height || i < 0 || i >= width) continue;
+                    if (ground[j, i] is not { } neighbor) continue;
+                    count++;
+                    if (neighbor.Woods) trees++;
+                }
+                return Math.Clamp((trees / (double)count - 0.25) * 2, 0, 1);
+            }
+
+            using var image = new WriteableBitmap(new PixelSize(width, height),
+                new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
+            using (var buffer = image.Lock())
+            {
+                int[] pixels = new int[width];
+                for (int row = 0; row < height; row++)
+                {
+                    for (int col = 0; col < width; col++)
+                    {
+                        pixels[col] = 0; // Transparent hors de la province.
+                        if (ground[row, col] is not { } sample) continue;
+                        double z = sample.ElevationMeters;
+                        double t = (z - low) / Math.Max(1, high - low);
+                        double forest = Forest(row, col);
+
+                        // Une courbe discrète tous les 2 m. Épaisseur adaptée à la pente.
+                        double east = ground[row, Math.Min(col + 1, width - 1)]?.ElevationMeters ?? z;
+                        double south = ground[Math.Min(row + 1, height - 1), col]?.ElevationMeters ?? z;
+                        double slope = Math.Abs(east - z) + Math.Abs(south - z);
+                        double distance = Math.Abs(Math.IEEERemainder(z, 2));
+                        double shade = slope > 0 ? 1 - 0.32 * Math.Max(0, 1 - distance / slope) : 1;
+                        int r = (int)((63 + 88 * t) * (1 - 0.74 * forest) * shade);
+                        int g = (int)((76 + 52 * t + 5 * forest) * shade);
+                        int b = (int)((82 + 7 * t - 8 * forest) * shade);
+                        pixels[col] = (255 << 24) | (r << 16) | (g << 8) | b;
+                    }
+                    Marshal.Copy(pixels, 0, buffer.Address + row * buffer.RowBytes, width);
+                }
+            }
+            dc.DrawImage(image, new Rect(0, 0, w, h));
+            if (w >= 225)
+            {
+                string key = $"Bois en vert   ·   {low:0}–{high:0} m";
+                if (w >= 430) key += "   ·   Courbes de 2 m";
+                var legend = new FormattedText(key,
+                    System.Globalization.CultureInfo.CurrentCulture, Avalonia.Media.FlowDirection.LeftToRight,
+                    Typeface.Default, 11, Brushes.White);
+                var at = new Point(w - legend.Width - 12, 8);
+                var box = new Rect(at, new Size(legend.Width, legend.Height));
+                dc.FillRectangle(Brush.Parse("#C00A1D29"), box.Inflate(4), 3);
+                dc.DrawText(legend, at);
+            }
         }
     }
 
