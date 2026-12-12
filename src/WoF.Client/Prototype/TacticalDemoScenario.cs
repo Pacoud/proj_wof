@@ -1,12 +1,8 @@
-using WoF.Simulation.Core;
 using WoF.Simulation.Diplomacy;
-using WoF.Simulation.Military;
 using WoF.Simulation.Military.Combat;
 using WoF.Simulation.Military.Combat.Tactical;
-using WoF.Simulation.Military.Composition;
-using WoF.Simulation.Military.Organization;
 using WoF.Simulation.World;
-using WoF.Simulation.World.Terrain;
+using static WoF.Simulation.Military.Combat.Tactical.TacticalPlaytestFactory;
 
 namespace WoF.Client.Prototype;
 
@@ -98,95 +94,4 @@ public static class TacticalDemoScenario
         return TacticalBattleSnapshotBuilder.Capture(battle);
     }
 
-        internal static TacticalAdvancePlaytest CreateProvincePlaytest()
-    {
-        var engine = new SimulationEngine();
-        var azure = new Country(1, "Azur");
-        var amber = new Country(2, "Ambre");
-        var province = new Province(1, "Plaine de test", TerrainType.Plains, amber);
-        var neighbor = new Province(2, "Province voisine", TerrainType.Plains, azure);
-        province.ConnectTo(neighbor);
-
-        // La voisine indique le bord d'entrée. Seule la grille du champ est demandée au cache.
-        var catalog = new ProvinceTerrainCatalog(20261125);
-        catalog.SetBorders(province, [new ProvinceNeighborBorder(neighbor.Id, 90, roadLevel: 1)]);
-        catalog.SetBorders(neighbor, [new ProvinceNeighborBorder(province.Id, 270, roadLevel: 1)]);
-
-        var first = CreateDivision("Division Azur", azure, province, supplied: true, withRegiment: true);
-        engine.AddDivision(first);
-        engine.AddDivision(CreateDivision("Division Ambre", amber, province, supplied: true));
-        engine.Diplomacy.DeclareWar(azure, amber);
-        engine.Engagements.DetectProvinceEngagements(engine.Divisions, engine.Clock.CurrentHour);
-        var engagement = engine.Engagements.ActiveEngagements.Single();
-
-        var cache = new ProvinceBattlefieldGridCache(catalog);
-        var field = cache.GetOrGenerate(engagement);
-        if (!EngagementBattleBuilder.TryBuild(
-                field, engagement, out var preparation, out var refusal, engine.Diplomacy))
-        {
-            throw new InvalidOperationException($"La bataille de test ne peut pas être préparée ({refusal}).");
-        }
-
-        // Le scénario moteur effectue lui-même le rattachement et conserve la jauge.
-        return new TacticalAdvancePlaytest(engine, preparation, first.Battalions[0]);
-    }
-
-    private static Division CreateDivision(
-        string name,
-        Country country,
-        Province province,
-        bool supplied = false,
-        bool withRegiment = false)
-    {
-        const int battalionCount = 4;
-        const int companiesPerBattalion = 4;
-        const int personnelPerCompany = 100;
-
-        var division = new Division(
-            name,
-            province,
-            fuel: 100,
-            ammunition: 100,
-            country: country,
-            composition: new DivisionComposition(
-                manpower:
-                    battalionCount *
-                    companiesPerBattalion *
-                    personnelPerCompany,
-                infantryEquipment: supplied ? battalionCount * companiesPerBattalion * personnelPerCompany : 0,
-                artillery: 0,
-                tanks: 0));
-
-        var regiment = withRegiment ? new Regiment(1, "Régiment 1") : null;
-        for (int b = 1; b <= battalionCount; b++)
-            {
-            var battalion = new Battalion(
-                b,
-                $"Bataillon {b}",
-                BattalionType.Infantry);
-
-            for (int c = 1; c <= companiesPerBattalion; c++)
-            {
-                battalion.AddCompany(new Company(
-                    c,
-                    $"Compagnie {c}",
-                    CompanyType.Infantry,
-                    new CompanyComposition(
-                        manpower: personnelPerCompany,
-                        infantryEquipment: supplied ? personnelPerCompany : 0,
-                        ammunition: supplied ? new AmmunitionTotals(smallArms: 1_000) : default)));
-            }
-
-            if (regiment is null)
-                division.AddBattalion(battalion);
-            else
-                regiment.AddBattalion(battalion);
-        }
-
-        if (regiment is not null)
-            division.AddRegiment(regiment);
-        division.EnableHierarchicalResources();
-
-        return division;
-    }
 }

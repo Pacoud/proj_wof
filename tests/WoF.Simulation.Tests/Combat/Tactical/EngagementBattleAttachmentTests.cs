@@ -498,7 +498,116 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(demo.Tracking.Position, current.Position);
         Assert.Equal(frozen.Where(m => !m.IsTracked), after.Markers.Where(m => !m.IsTracked));
     }
+    [Fact]
+    public void AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl()
+    {
+        using var control = TacticalPlaytestFactory.CreateProvincePlaytest();
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        Assert.False(control.IsEncounter);
+        Assert.True(demo.IsEncounter);
+        Assert.Equal(0, demo.Hour);
+        Assert.Null(demo.LastEncounter);
+        var before = demo.CaptureOverview().Markers;
+        var original = control.CaptureOverview().Markers;
+        Assert.Equal(32, before.Count);
+        Assert.Equal(16, before.Count(m => m.SameDivision));
+        Assert.DoesNotContain(before, m => m.Involved);
+        var change = Assert.Single(original.Zip(before), pair => pair.First != pair.Second);
+        Assert.False(change.First.SameDivision);
+        Assert.False(change.Second.SameDivision);
+        Assert.Equal(control.Tracking.Destination, demo.Tracking.Destination);
 
+        control.Advance();
+        demo.Advance();
+        Assert.Null(control.LastEncounter);
+        Assert.DoesNotContain(control.CaptureOverview().Markers, m => m.Involved);
+        // Témoin pour cette graine. Les deux divisions agissent, sans perte à H1.
+        var side = new TacticalSideReport(1, 1, 0, 0, 1600);
+        Assert.Equal(new TacticalEncounterReport(1, side, side), demo.LastEncounter);
+        var actors = demo.CaptureOverview().Markers.Where(m => m.Involved).ToArray();
+        Assert.Single(actors, m => m.SameDivision);
+        Assert.Equal(change.Second.Position, Assert.Single(actors, m => !m.SameDivision).Position);
+        Assert.DoesNotContain(actors, m => m.IsTracked);
+        Assert.DoesNotContain(before, m => m.Involved);
+    }
+
+    [Fact]
+    public void AdvancePlaytestEncounterReplaysEachHourAlongsideTheAdvance()
+    {
+        using var first = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        using var replay = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        for (int hour = 1; hour <= 11; hour++)
+        {
+            first.Advance();
+            replay.Advance();
+            var report = Assert.IsType<TacticalEncounterReport>(first.LastEncounter);
+            Assert.Equal(hour, report.Hour);
+            Assert.Equal(1, report.Azure.Salvos);
+            Assert.Equal(1, report.Amber.Salvos);
+            Assert.Equal(report, replay.LastEncounter);
+            Assert.Equal(first.CaptureOverview().Markers.ToArray(), replay.CaptureOverview().Markers.ToArray());
+        }
+        Assert.Equal(4L, first.Tracking.FirstMoveHour);
+        Assert.Equal(11L, first.Tracking.ArrivalHour);
+    }
+
+    [Fact]
+    public void AdvancePlaytestEncounterReadsAppliedLossesOnceAndClearsTheNextHour()
+    {
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 10);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var company = scenario.Second.Battalions[0].Companies[0];
+        var target = built.Battle.FindDeployment(company)!;
+        // Une seule mutation physique, limitée à cette fixture. Le bilan ne fait que lire.
+        var losses = new PersonnelCasualtyReport(2, 3, 0);
+        company.Composition!.Manpower.ApplyCasualties(losses);
+        var application = new TacticalCompanyCasualtyApplication(target, losses, 10, 5)
+            { ShelteredLosses = 1, ReserveLosses = 1 };
+        var applied = new TacticalCasualtyPhaseResult(2, [application]);
+        var actor = built.Battle.FindDeployment(scenario.First.Battalions[0].Companies[0])!;
+        // Deux événements distincts d'une même compagnie dans le journal de test.
+        var first = new TacticalFireEvent(2, actor, 1, default, 1, 1);
+        var activity = new TacticalFirePhaseResult(2, [], [first, first with { TargetTrackId = 2 }]);
+        var result = new TacticalHourlyCombatResult(2, 2, 2, 2, 2, 3);
+        TacticalEncounterHour Read() => TacticalEncounterHour.Capture(
+            2, scenario.First, scenario.Second, result, activity, applied)!;
+        var hour = Read();
+        Assert.True(hour.Involves(target));
+        Assert.True(hour.Involves(actor));
+        Assert.Equal(new TacticalSideReport(1, 2, 0, 0, 40), hour.Report.Azure);
+        Assert.Equal(new TacticalSideReport(0, 0, 2, 3, 35), hour.Report.Amber);
+        Assert.Equal(hour.Report, Read().Report);
+        Assert.Equal(5, company.Composition.Manpower.Current);
+
+        // À l'heure suivante, une demande refusée ne produit aucune salve.
+        var denied = new TacticalFireOrderOutcome(TacticalFireOrderStatus.AuthorizationDenied, default);
+        var quiet = TacticalEncounterHour.Capture(3, scenario.First, scenario.Second,
+            new TacticalHourlyCombatResult(3, 1, 0, 0, 0, 0),
+            new TacticalFirePhaseResult(3, [denied], []), new TacticalCasualtyPhaseResult(3, []))!;
+        Assert.False(quiet.Involves(actor));
+        Assert.False(quiet.Involves(target));
+        Assert.Equal(new TacticalSideReport(0, 0, 0, 0, 35), quiet.Report.Amber);
+        Assert.Equal(new TacticalSideReport(0, 0, 0, 0, 40), quiet.Report.Azure);
+        Assert.True(hour.Involves(target));
+    }
+
+    [Fact]
+    public void AdvancePlaytestEncounterRejectsMixedHours()
+    {
+        var scenario = new EngagementBattleTestScenario();
+        var result = new TacticalHourlyCombatResult(3, 0, 0, 0, 0, 0);
+        var activity = new TacticalFirePhaseResult(3, [], []);
+        var applied = new TacticalCasualtyPhaseResult(3, []);
+        TacticalEncounterHour? Read(long end, long events, long losses) =>
+            TacticalEncounterHour.Capture(3, scenario.First, scenario.Second,
+                result with { Hour = end }, activity with { Hour = events }, applied with { Hour = losses });
+
+        Assert.NotNull(Read(3, 3, 3));
+        Assert.Null(Read(2, 3, 3));
+        Assert.Null(Read(3, 2, 3));
+        Assert.Null(Read(3, 3, 2));
+    }
+    
     [Fact]
     public void StalePreparationDoesNotSwitchCombatMode()
     {

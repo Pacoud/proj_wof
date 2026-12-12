@@ -1,456 +1,657 @@
-# WoF — Vue d’ensemble de la bataille provinciale
+# WoF — Premier affrontement observable Azur–Ambre
 
-[Reprise](ETAT_PROJET.md) · [Conception du champ de bataille, §8](CONCEPTION_CHAMP_DE_BATAILLE.md#L280)
+[Reprise](ETAT_PROJET.md) · [Conception du champ de bataille, §8](CONCEPTION_CHAMP_DE_BATAILLE.md#L284)
 
-**Départ `e7925536d0cd7cef4806b49cf4bb53b50601f1b8`**, branche `Combat_Refonte_Universel`. Tous les numéros de ligne renvoient à ce commit. Après les premières insertions, utiliser les noms et les limites donnés sous chaque titre.
+**Départ `06111b2ad8901312187823ebee69dbd38d7dd883`** sur `Combat_Refonte_Universel`. Les repères de code renvoient à ce commit. Après les premières insertions, se fier aux noms des méthodes.
 
 ## 1. Résultat attendu et ordre de saisie
 
-Dans **Démo Tactique → Bataille de province**, cliquer sur **Vue provinciale**. Les deux divisions apparaissent sur la même province. Le point de la compagnie suivie a un bord blanc et un cercle de repérage. Avancer jusqu’à H8 puis choisir **Vue locale**. La chronologie revient à la même heure, avec cinq liaisons parcourues sur huit. Le changement de vue ne déclenche aucun tick.
+Ouvrir **Démo Tactique → Rencontre Azur–Ambre**. La carte provinciale affiche les 32 compagnies à H0. Les tirets indiquent que la première heure n’est pas achevée. Cliquer sur **+1 heure**. Dans cette province, une compagnie de chaque division a participé à l’échange. Les deux losanges les repèrent et le cercle blanc reste sur la réserve suivie. Chaque division affiche une salve, zéro tué, zéro blessé et 1 600 disponibles.
 
-Ce lot de sept fichiers comprend trois fichiers C#, `Journaux_Dev.md`, ce guide, [la Reprise](ETAT_PROJET.md) et [la conception](CONCEPTION_CHAMP_DE_BATAILLE.md). Saisir les blocs 1 et 2 dans le moteur, 3 à 13 dans la fenêtre et 14 dans les tests. Ajouter ensuite l’entrée du journal au §6. Les contrôles temporaires du §5 restent dans la copie de vérification.
+**Bataille de province** conserve la démo d’avance. Pour comparer les deux scénarios, rouvrir **Démo Tactique** et choisir l’autre bouton. **Recommencer** réinitialise le scénario choisi dans la vue en cours.
 
-**Pourquoi une capture séparée.** L’[instantané général, lignes 28 à 41](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattleSnapshot.cs#L28) donne le secteur. La [carte, lignes 395 à 405](../src/WoF.Simulation/Military/Combat/Tactical/TacticalGeometryMap.cs#L395) donne la position du déploiement, y compris [entre deux centres, lignes 484 à 516](../src/WoF.Simulation/Military/Combat/Tactical/TacticalGeometryMap.cs#L484). La [démo, lignes 115 à 117](../src/WoF.Client/Prototype/TacticalDemoScenario.cs#L115) a deux divisions et [réutilise les numéros de compagnie dans chaque bataillon, lignes 141 à 172](../src/WoF.Client/Prototype/TacticalDemoScenario.cs#L141). Seule la démo de débogage reçoit la nouvelle capture. La vue du joueur reste soumise au renseignement.
+Le lot compte huit fichiers. Saisir les quatre fichiers C# des sections 2 à 5 puis l’entrée de [Journaux_Dev.md](../Journaux_Dev.md#L9263) en section 7. Le présent guide, la [Reprise](ETAT_PROJET.md) et la [conception](CONCEPTION_CHAMP_DE_BATAILLE.md#L284) sont déjà préparés. Le guide précédent reste dans `06111b2:docs/ITERATION_EN_COURS.md`.
+
+**Sources du bilan**
+
+- [TacticalHourlyCombatOrchestrator.cs:718–758](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L718) distingue les demandes, les salves exécutées et les pertes. Le bilan par division suit les mêmes conventions.
+- [TacticalFireOrder.cs:37–51](../src/WoF.Simulation/Military/Combat/Tactical/TacticalFireOrder.cs#L37) donne les événements exécutés et leur compagnie. Compter une compagnie active une seule fois pour l’heure, même si plusieurs événements la désignent.
+- [TacticalPersonnelCasualtyApplier.cs:10–27](../src/WoF.Simulation/Military/Combat/Tactical/TacticalPersonnelCasualtyApplier.cs#L10) identifie le destinataire des pertes appliquées. Les sous-totaux par groupe sont déjà compris dans le rapport. [Division.cs:585](../src/WoF.Simulation/Military/Division.cs#L585) fournit la lecture unifiée des ressources.
+- [TacticalAdvancePlaytest.cs:134–149](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L134) contient le tick du scénario. Lire le résultat aussitôt après ce tick. Un bilan exige la même heure achevée pour le résultat et les deux phases. Une heure achevée sans activité a des compteurs nuls et conserve les disponibles.
+
+Les nombres observés à H1 servent à reproduire cette scène. Le client ne décide jamais de l’heure de l’échange ou de son résultat. La carte de débogage ne transmet aucun renseignement aux formations.
 
 ## 2. src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs
 
-**Bloc 1 · Les valeurs de la capture** · [ligne 16](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L16)
+**Bloc 1 · Imports du scénario** ([avant la ligne 2](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L2))
 
-Insérer entre la fin de `TacticalAdvanceSnapshot` et le commentaire qui précède `TacticalGroundSample`. Garder les deux nouveaux types au niveau de l’espace de noms. `SameDivision` signifie que la compagnie appartient à la division qui a donné l’ordre.
+Ajouter ces deux imports après celui de `WoF.Simulation.Core`.
 
 ```csharp
-// Débogage de la démo à deux divisions. Aucun déploiement vivant dans la capture.
-public readonly record struct TacticalCompanyMarker(
-    TacticalPoint Position, bool SameDivision, bool IsTracked);
-
-public sealed record TacticalProvinceSnapshot(
-    double CenterXMeters, double CenterYMeters, double WidthMeters, double HeightMeters,
-    IReadOnlyList<TacticalCompanyMarker> Markers);
-
+using WoF.Simulation.Military.Composition;
+using WoF.Simulation.World;
 ```
 
-Les [centres du cadre, lignes 75 à 79](../src/WoF.Simulation/World/Terrain/ProvinceHexGrid.cs#L75) sont exprimés en mètres. Les [dimensions des hexagones, lignes 16 à 23](../src/WoF.Simulation/World/Terrain/ProvinceHexGrid.cs#L16) permettent de reconstituer la largeur et la hauteur totales sans coder en dur les dimensions de la province de test.
+**Bloc 2 · Marqueur et bilan de l’heure** ([ligne 21](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L21))
 
-**Bloc 2 · Lecture de la province** · [ligne 106](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L106)
-
-Dans `TacticalAdvancePlaytest`, ajouter cette méthode après `Capture()` et avant `Advance()`. La liste reprend l’ordre des déploiements. Les limites tiennent compte de la largeur des cases et des pointes au nord et au sud.
+Remplacer la **seconde** ligne du constructeur de `TacticalCompanyMarker`, en conservant la déclaration de la ligne 20. Le bloc ajoute les types de bilan avant `TacticalProvinceSnapshot`. Le jeu de références appartient à une seule heure. Seuls les nombres et le booléen `Involved` sortent du moteur.
 
 ```csharp
-    public TacticalProvinceSnapshot CaptureOverview()
-    {
-        // Les numéros des compagnies se répètent. La carte est indexée par déploiement.
-        var markers = _built.Battle.Deployments.Select(d => new TacticalCompanyMarker(
-            _built.Map.GetPosition(d)!.Point,
-            ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, _order.Division),
-            ReferenceEquals(d, _company))).ToArray();
+    TacticalPoint Position, bool SameDivision, bool IsTracked, bool Involved = false);
 
-        // Inclure les demi-cases au-delà des centres extrêmes sur les deux axes.
-        var grid = _built.Layout.Grid;
-        return new TacticalProvinceSnapshot(
-            grid.FrameCenterXMeters, grid.FrameCenterYMeters,
-            2 * grid.FrameCenterXMeters + ProvinceHexGrid.SpacingMeters,
-            2 * grid.FrameCenterYMeters + 2 * ProvinceHexGrid.CircumradiusMeters,
-            Array.AsReadOnly(markers));
+// Les compteurs portent sur une heure. Seul l'effectif disponible est un état courant.
+public readonly record struct TacticalSideReport(
+    int ActiveCompanies, int Salvos, int Killed, int Wounded, int Available);
+
+public sealed record TacticalEncounterReport(long Hour, TacticalSideReport Azure, TacticalSideReport Amber);
+
+// Les références restent dans le moteur. La vue ne reçoit que des valeurs.
+internal sealed class TacticalEncounterHour
+{
+    private readonly HashSet<CompanyDeployment> _involved = new(ReferenceEqualityComparer.Instance);
+    internal TacticalEncounterReport Report { get; }
+    internal bool Involves(CompanyDeployment company) => _involved.Contains(company);
+
+    internal static TacticalEncounterHour? Capture(long hour, Division azure, Division amber,
+        TacticalHourlyCombatResult? result, TacticalFirePhaseResult? activity,
+        TacticalCasualtyPhaseResult? applied)
+    {
+        // Une phase absente ou périmée ne donne pas un bilan à zéro.
+        if (result?.Hour != hour || activity?.Hour != hour || applied?.Hour != hour)
+            return null;
+
+        return new TacticalEncounterHour(hour, azure, amber, activity, applied);
     }
 
-```
-
-## 3. src/WoF.Client/Prototype/TacticalBattleWindow.cs
-
-**Bloc 3 · Bouton et panneau** · [ligne 28](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L28)
-
-Après la déclaration de `_restart`, ajouter ces deux champs. Le panneau se déploiera sur les deux colonnes de la fenêtre.
-
-```csharp
-    private readonly Button _switchView = new() { Content = "Vue provinciale" };
-    private readonly ContentControl _province = new()
+    private TacticalEncounterHour(long hour, Division azure, Division amber,
+        TacticalFirePhaseResult activity, TacticalCasualtyPhaseResult applied)
     {
-        IsVisible = false,
-        HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
-        VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Stretch
-    };
-```
-
-**Bloc 4 · Ajout aux commandes** · [ligne 69](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L69)
-
-Dans le constructeur, entre `actions.Children.Add(_restart);` et `header.Children.Add(actions);`, ajouter la ligne suivante.
-
-```csharp
-        actions.Children.Add(_switchView);
-```
-
-**Bloc 5 · Changement de vue** · [ligne 121](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L121)
-
-Toujours dans le constructeur, après `root.Children.Add(rightScroll);` et avant `Content = root;`, insérer ce bloc. Le gestionnaire connaît les deux contrôles existants `left` et `rightScroll`. Leur masquage conserve la sélection.
-
-```csharp
-        Grid.SetRow(_province, 1);
-        Grid.SetColumnSpan(_province, 2);
-        root.Children.Add(_province);
-
-        // Changer de vue conserve l'instance du scénario, l'heure et la sélection.
-        _switchView.Click += (_, _) =>
+        TacticalSideReport Read(Division side)
         {
-            if (_playtest is not { } playtest) return;
-            bool show = !_province.IsVisible;
-            left.IsVisible = rightScroll.IsVisible = !show;
-            _province.IsVisible = show;
-            _switchView.Content = show ? "Vue locale" : "Vue provinciale";
-            if (show) ShowProvince(playtest);
-            else _province.Content = null;
-        };
+            bool Belongs(CompanyDeployment d) =>
+                ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, side);
 
-```
-
-**Bloc 6 · Ouverture, progression et redémarrage** · [lignes 169 à 175](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L169)
-
-Dans `RefreshBattle`, remplacer de `_sectorHeading.Text = ...` jusqu’à `ShowAdvance(playtest.Tracking, playtest.Terrain);` **inclus**. Reprendre ensuite le code existant à `string status = playtest.IsActive ...`. L’accolade de ce `if` se ferme dans le code conservé.
-
-```csharp
-        _switchView.IsVisible = _playtest is not null;
-        _sectorHeading.Text = _playtest is null ? "Secteurs" : "Secteurs avec déploiement";
-
-        string counts = $"{_snapshot.Sectors.Count:N0} secteurs · " +
-            $"{_snapshot.Companies.Count:N0} compagnies déployées";
-        if (_playtest is { } playtest)
-        {
-            ShowAdvance(playtest.Tracking, playtest.Terrain);
-            if (_province.IsVisible) ShowProvince(playtest);
-```
-
-**Bloc 7 · Légende et carte** · [ligne 276](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L276)
-
-Remplacer **la ligne entière** de déclaration de `RouteView`, y compris son accolade ouvrante sur la même ligne. Le bloc contient les deux couleurs, `ShowProvince` et la nouvelle déclaration de `RouteView`. Le code existant reprend directement à `public override void Render(DrawingContext dc)`. Le paramètre facultatif permet à l’appel local de garder ses deux arguments.
-
-```csharp
-    private static readonly IBrush Azure = Brush.Parse("#54E1FF");
-    private static readonly IBrush Amber = Brush.Parse("#FFB443");
-
-    private void ShowProvince(TacticalAdvancePlaytest playtest)
-    {
-        var overview = playtest.CaptureOverview();
-        var panel = new Grid { ColumnDefinitions = new ColumnDefinitions("*,280") };
-        panel.Children.Add(new RouteView(playtest.Tracking, playtest.Terrain, overview)
-        {
-            MaxWidth = 560, MaxHeight = 560
-        });
-
-        var legend = new StackPanel
-        {
-            Spacing = 12, Margin = new Thickness(12, 0, 20, 0),
-            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
-        };
-        Grid.SetColumn(legend, 1);
-        panel.Children.Add(legend);
-        void Line(string text, int size, IBrush color, bool bold = false)
-        {
-            var label = Label(text, size, bold);
-            label.Foreground = color;
-            legend.Children.Add(label);
+            var actors = activity.Events.Where(e => Belongs(e.Shooter)).Select(e => e.Shooter).ToArray();
+            _involved.UnionWith(actors);
+            int killed = 0, wounded = 0;
+            foreach (var entry in applied.Companies)
+            {
+                if (!Belongs(entry.Target) || entry.Casualties.Total == 0) continue;
+                _involved.Add(entry.Target);
+                killed += entry.Casualties.KilledInAction;
+                wounded += entry.Casualties.WoundedInAction;
+            }
+            return new TacticalSideReport(actors.Distinct(ReferenceEqualityComparer.Instance).Count(),
+                actors.Length, killed, wounded, side.GetCurrentResourceTotals().Personnel.Available);
         }
 
-        // Les deux couleurs sont propres à la démo Azur / Ambre.
-        var muted = Brush.Parse("#B4CAD4");
-        int azureCount = overview.Markers.Count(m => m.SameDivision);
-        Line("VUE PROVINCIALE", 12, muted, true);
-        Line($"{overview.Markers.Count} compagnies", 22, Brushes.White, true);
-        Line($"●   Division Azur      {azureCount}", 15, Azure, true);
-        Line($"●   Division Ambre   {overview.Markers.Count - azureCount}", 15, Amber, true);
-        legend.Children.Add(new Separator());
-        Line("◎   COMPAGNIE SUIVIE", 12, Brushes.White, true);
-        Line(playtest.Tracking.Formation, 13, muted);
-        Line(playtest.Tracking.Sector, 17, Azure, true);
-        Line("Bois en vert   ·   Courbes de 10 m", 12, muted);
-
-        _province.Content = new Border
-        {
-            Background = Brush.Parse("#102735"), CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12), Child = panel
-        };
+        Report = new TacticalEncounterReport(hour, Read(azure), Read(amber));
     }
-
-    private sealed class RouteView(TacticalAdvanceSnapshot s, TacticalLocalTerrain terrain,
-        TacticalProvinceSnapshot? overview = null) : Control
-    {
+}
 ```
 
-**Bloc 8 · Cadrage** · [lignes 283 à 288](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L283)
+**Bloc 3 · Fabrique commune au client et aux tests** ([avant la ligne 47](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L47))
 
-Dans `Render`, remplacer les lignes de `var points = ...` à `double centerX = ...` inclus. Garder la fonction locale `Point Project(TacticalPoint p)` juste en dessous. Elle applique aux deux vues une échelle identique sur les axes X et Y.
+Insérer ce bloc entre la fin de `TacticalLocalTerrain` et le commentaire XML de `TacticalAdvancePlaytest`. Il reprend les [deux méthodes du client](../src/WoF.Client/Prototype/TacticalDemoScenario.cs#L101) en un seul exemplaire après la section 3. Le bloc est complet pour permettre le collage. En cas de déplacement manuel, rendre les deux méthodes publiques, ajouter `bool encounter = false`, conserver la seconde division dans `second` et la passer au constructeur seulement pour la rencontre. Garder la graine et les compositions existantes.
 
 ```csharp
-            double centerX, centerY, scale;
-            if (overview is { } province)
+
+// Le client et les tests rejouent exactement la même province.
+public static class TacticalPlaytestFactory
+{
+    public static TacticalAdvancePlaytest CreateProvincePlaytest(bool encounter = false)
+    {
+        var engine = new SimulationEngine();
+        var azure = new Country(1, "Azur");
+        var amber = new Country(2, "Ambre");
+        var province = new Province(1, "Plaine de test", TerrainType.Plains, amber);
+        var neighbor = new Province(2, "Province voisine", TerrainType.Plains, azure);
+        province.ConnectTo(neighbor);
+
+        // La voisine indique le bord d'entrée. Seule la grille du champ est demandée au cache.
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(province, [new ProvinceNeighborBorder(neighbor.Id, 90, roadLevel: 1)]);
+        catalog.SetBorders(neighbor, [new ProvinceNeighborBorder(province.Id, 270, roadLevel: 1)]);
+
+        var first = CreateDivision("Division Azur", azure, province, supplied: true, withRegiment: true);
+        engine.AddDivision(first);
+        var second = CreateDivision("Division Ambre", amber, province, supplied: true);
+        engine.AddDivision(second);
+        engine.Diplomacy.DeclareWar(azure, amber);
+        engine.Engagements.DetectProvinceEngagements(engine.Divisions, engine.Clock.CurrentHour);
+        var engagement = engine.Engagements.ActiveEngagements.Single();
+
+        var cache = new ProvinceBattlefieldGridCache(catalog);
+        var field = cache.GetOrGenerate(engagement);
+        if (!EngagementBattleBuilder.TryBuild(
+                field, engagement, out var preparation, out var refusal, engine.Diplomacy))
+        {
+            throw new InvalidOperationException($"La bataille de test ne peut pas être préparée ({refusal}).");
+        }
+
+        // Le scénario moteur effectue lui-même le rattachement et conserve la jauge.
+        return new TacticalAdvancePlaytest(engine, preparation, first.Battalions[0],
+            encounter ? second : null);
+    }
+
+    public static Division CreateDivision(
+        string name,
+        Country country,
+        Province province,
+        bool supplied = false,
+        bool withRegiment = false)
+    {
+        const int battalionCount = 4;
+        const int companiesPerBattalion = 4;
+        const int personnelPerCompany = 100;
+
+        var division = new Division(
+            name,
+            province,
+            fuel: 100,
+            ammunition: 100,
+            country: country,
+            composition: new DivisionComposition(
+                manpower:
+                    battalionCount *
+                    companiesPerBattalion *
+                    personnelPerCompany,
+                infantryEquipment: supplied ? battalionCount * companiesPerBattalion * personnelPerCompany : 0,
+                artillery: 0,
+                tanks: 0));
+
+        var regiment = withRegiment ? new Regiment(1, "Régiment 1") : null;
+        for (int b = 1; b <= battalionCount; b++)
             {
-                // La vue d'ensemble reste cadrée sur les limites du terrain.
-                centerX = province.CenterXMeters;
-                centerY = province.CenterYMeters;
-                scale = Math.Min((w - 32) / province.WidthMeters, (h - 32) / province.HeightMeters);
+            var battalion = new Battalion(
+                b,
+                $"Bataillon {b}",
+                BattalionType.Infantry);
+
+            for (int c = 1; c <= companiesPerBattalion; c++)
+            {
+                battalion.AddCompany(new Company(
+                    c,
+                    $"Compagnie {c}",
+                    CompanyType.Infantry,
+                    new CompanyComposition(
+                        manpower: personnelPerCompany,
+                        infantryEquipment: supplied ? personnelPerCompany : 0,
+                        ammunition: supplied ? new AmmunitionTotals(smallArms: 1_000) : default)));
+            }
+
+            if (regiment is null)
+                division.AddBattalion(battalion);
+            else
+                regiment.AddBattalion(battalion);
+        }
+
+        if (regiment is not null)
+            division.AddRegiment(regiment);
+        division.EnableHierarchicalResources();
+
+        return division;
+    }
+}
+
+```
+
+**Bloc 4 · Choix conservé par le scénario** ([lignes 67 à 69](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L67))
+
+Remplacer la ligne vide et la signature du constructeur public. Conserver l’accolade ouvrante et le corps qui suivent. Les appels à trois arguments gardent le comportement du témoin.
+
+```csharp
+    private readonly Division? _amber;
+    private TacticalEncounterHour? _encounterHour;
+    public bool IsEncounter => _amber is not null;
+    public TacticalEncounterReport? LastEncounter => _encounterHour?.Report;
+
+    public TacticalAdvancePlaytest(SimulationEngine engine,
+        EngagementBattlePreparation preparation, Battalion battalion)
+        : this(engine, preparation, battalion, null) { }
+
+    internal TacticalAdvancePlaytest(SimulationEngine engine,
+        EngagementBattlePreparation preparation, Battalion battalion, Division? amber)
+```
+
+**Bloc 5 · Un seul placement initial différent** ([avant la ligne 87](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L87))
+
+Insérer après le calcul de `targetCell`, juste avant le commentaire de rattachement. Vérifier la préparation avant de la recopier, conformément à [EngagementBattlePreparation.cs:36–67](../src/WoF.Simulation/Military/Combat/Tactical/EngagementBattlePreparation.cs#L36). Le voisin choisi appartient à ce scénario précis. La grille, la compagnie, ses ressources et ses parents restent les mêmes. Une place indisponible est une erreur de scène.
+
+```csharp
+        // Seule la rencontre change un placement initial. La réserve garde son objectif.
+        _amber = amber;
+        if (amber is not null)
+        {
+            preparation.EnsureCurrent();
+            var prepared = preparation.Companies.ToArray();
+            int slot = Array.FindIndex(prepared, p => p.Role == CompanyDeploymentRole.FrontLine
+                && ReferenceEquals(p.Battalion.ParentDivision, amber));
+            int cell = grid.GetNeighborIndex(front.Cell, 3);
+            if (slot < 0 || cell < 0 || cell == targetCell || prepared.Any(p => p.Cell == cell))
+                throw new InvalidOperationException("Placement de rencontre indisponible.");
+
+            double x = grid.GetCenterXMeters(cell), y = grid.GetCenterYMeters(cell);
+            if (!grid.TryGetGroundElevation(x, y, out double z))
+                throw new InvalidOperationException("Altitude de rencontre inconnue.");
+
+            prepared[slot] = prepared[slot] with
+            {
+                Cell = cell, Point = new TacticalPoint(x, y, z),
+                GrandSectorId = preparation.Field.Partition.GetSectorOfCell(cell).Id
+            };
+            preparation = new EngagementBattlePreparation(preparation.Engagement, preparation.Zones, prepared);
+        }
+
+```
+
+**Bloc 6 · Participation sur la carte** ([ligne 123](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L123))
+
+Dans `CaptureOverview`, remplacer la fin de la construction du marqueur. Chaque capture conserve la valeur de l’heure considérée.
+
+```csharp
+            ReferenceEquals(d, _company), _encounterHour?.Involves(d) == true)).ToArray();
+```
+
+**Bloc 7 · Lecture à la fin du tick** ([avant la ligne 139](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L139))
+
+Dans `Advance`, insérer immédiatement après `_engine.Tick()` et avant le suivi du mouvement. Le scénario remplace le bilan à chaque tick, même si la lecture renvoie `null`.
+
+```csharp
+            // Lire les phases achevées avant tout retour anticipé, y compris au dernier tick.
+            if (_amber is not null)
+            {
+                var history = _built.Battle.DirectFire;
+                _encounterHour = TacticalEncounterHour.Capture(Hour, _order.Division, _amber,
+                    _orchestrator.LastResult, history.LastPhase, history.LastCasualtyPhase);
+            }
+```
+
+## 3. src/WoF.Client/Prototype/TacticalDemoScenario.cs
+
+**Bloc 8 · Imports de l’inspection statique** ([lignes 1 à 9](../src/WoF.Client/Prototype/TacticalDemoScenario.cs#L1))
+
+Remplacer tous les imports. L’import statique conserve les appels à `CreateDivision` dans `CreateSnapshot`.
+
+```csharp
+using WoF.Simulation.Diplomacy;
+using WoF.Simulation.Military.Combat;
+using WoF.Simulation.Military.Combat.Tactical;
+using WoF.Simulation.World;
+using static WoF.Simulation.Military.Combat.Tactical.TacticalPlaytestFactory;
+```
+
+**Bloc 9 · Retirer les anciennes méthodes** ([lignes 100 à 192](../src/WoF.Client/Prototype/TacticalDemoScenario.cs#L100))
+
+Après la dernière accolade de `CreateSnapshot` à la ligne 99, remplacer toute la fin du fichier par cette seule accolade de classe. Les deux méthodes figurent désormais dans la fabrique de la section 2.
+
+```csharp
+}
+```
+
+## 4. src/WoF.Client/Prototype/TacticalBattleWindow.cs
+
+**Bloc 10 · Bouton de rencontre** ([avant la ligne 27](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L27))
+
+Insérer après le champ `_openProvince`.
+
+```csharp
+    private readonly Button _openEncounter = new() { Content = "Rencontre Azur–Ambre" };
+```
+
+**Bloc 11 · Ordre des boutons** ([avant la ligne 75](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L75))
+
+Insérer après `actions.Children.Add(_openProvince)`.
+
+```csharp
+        actions.Children.Add(_openEncounter);
+```
+
+**Bloc 12 · Bascule réutilisable** ([ligne 135](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L135))
+
+Remplacer uniquement la ligne qui déclare le gestionnaire de `_switchView.Click`. Garder son corps, de l’accolade ouvrante jusqu’à la ligne qui vide `_province.Content`.
+
+```csharp
+        void ToggleView()
+```
+
+**Bloc 13 · Raccorder la bascule** ([ligne 144](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L144))
+
+Remplacer le `};` qui ferme ce même gestionnaire, juste avant `Content = root`.
+
+```csharp
+        }
+        _switchView.Click += (_, _) => ToggleView();
+```
+
+**Bloc 14 · Ouverture et redémarrage** ([lignes 154 à 156](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L154))
+
+Remplacer les trois branchements qui précèdent `Closed`. La rencontre s’ouvre sur la province. Le bouton de redémarrage relit le choix courant.
+
+```csharp
+        _openProvince.Click += (_, _) => StartProvincePlaytest();
+        _openEncounter.Click += (_, _) =>
+        {
+            StartProvincePlaytest(encounter: true);
+            ToggleView();
+        };
+        _nextHour.Click += (_, _) => AdvanceProvincePlaytest();
+        _restart.Click += (_, _) => StartProvincePlaytest(_playtest?.IsEncounter == true);
+```
+
+**Bloc 15 · Créer la partie** ([lignes 162 à 165](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L162))
+
+Remplacer le début de `StartProvincePlaytest` jusqu’à la création du scénario incluse. Conserver la capture, la libération de l’ancien scénario et le rafraîchissement qui suivent.
+
+```csharp
+    private void StartProvincePlaytest(bool encounter = false)
+    {
+        // Recommencer conserve le choix de la démo et la vue en cours.
+        var playtest = TacticalPlaytestFactory.CreateProvincePlaytest(encounter);
+```
+
+**Bloc 16 · Masquer les deux choix une fois en partie** ([ligne 187](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L187))
+
+Dans `RefreshBattle`, remplacer l’affectation de `_openProvince.IsVisible`.
+
+```csharp
+        _openProvince.IsVisible = _openEncounter.IsVisible = _playtest is null;
+```
+
+**Bloc 17 · Résumé dans les deux vues** ([lignes 203 à 205](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L203))
+
+Dans `RefreshBattle`, conserver `string status` et remplacer les affectations de `_mode.Text` et `_summary.Text` du scénario de province.
+
+```csharp
+            if (playtest.IsEncounter)
+            {
+                _title.Text = $"Rencontre Azur–Ambre   ·   H{playtest.Hour}";
+                _mode.Text = $"Débogage   ·   {status}   ·   {counts}";
+                _summary.Text = playtest.LastEncounter is { } report
+                    ? $"Bilan de H{report.Hour}   ·   Salves exécutées   {report.Azure.Salvos + report.Amber.Salvos}"
+                    : "Aucun bilan pour cette heure";
             }
             else
             {
-                var points = s.Route.Append(s.Origin).Append(s.Destination).Append(s.Position).ToArray();
-                double west = points.Min(p => p.XMeters), east = points.Max(p => p.XMeters);
-                double south = points.Min(p => p.YMeters), north = points.Max(p => p.YMeters);
-                centerX = (west + east) / 2;
-                centerY = (south + north) / 2;
-                scale = Math.Min((w - 92) / Math.Max(1, east - west),
-                                 (h - 86) / Math.Max(1, north - south));
+                _mode.Text = $"Débogage — bataille de province · {status}";
+                _summary.Text = $"Heure {playtest.Hour} · {playtest.CellCount:N0} hexagones générés · {counts}\n" +
+                    $"Cases évaluées pour le contrôle : {playtest.AssessedCells:N0}";
             }
 ```
 
-**Bloc 9 · Marqueurs, nord et distance** · [ligne 312](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L312)
+**Bloc 18 · Tableau à droite de la carte** ([lignes 330 à 338](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L330))
 
-Après la fermeture de la fonction locale `Caption` et avant `var done = new Pen(teal, 3);`, insérer la branche provinciale. Son `return` laisse à la vue locale le dessin détaillé de l’itinéraire.
-
-```csharp
-            if (overview is not null)
-            {
-                // Tracer le cercle avant les points pour ne masquer aucun voisin.
-                var tracked = overview.Markers.Single(m => m.IsTracked);
-                dc.DrawEllipse(null, new Pen(Brushes.White, 1.6), Project(tracked.Position), 8, 8);
-                var selectedEdge = new Pen(Brushes.White, 0.9);
-                var edge = new Pen(sea, 0.65);
-                foreach (var marker in overview.Markers)
-                {
-                    var color = marker.SameDivision ? Azure : Amber;
-                    // Réduire uniquement les points proches, sans décaler leur centre.
-                    double radius = 3.4;
-                    foreach (var other in overview.Markers)
-                    {
-                        double distance = marker.Position.HorizontalDistanceTo(other.Position);
-                        if (distance > 0) radius = Math.Min(radius, 0.4 * distance * scale);
-                    }
-                    dc.DrawEllipse(color, marker.IsTracked ? selectedEdge : edge,
-                        Project(marker.Position), radius, radius);
-                }
-
-                Caption("N ↑", new Point(22, 17), pale);
-                double bar = 5_000 * scale;
-                dc.DrawLine(new Pen(Brushes.White, 2), new Point(16, h - 10), new Point(16 + bar, h - 10));
-                Caption("5 km", new Point(16 + bar / 2, h - 24), Brushes.White);
-                return;
-            }
-
-```
-
-Le rayon maximal est de 3,4 unités d’affichage. La limite à 40 % de la distance projetée au voisin le plus proche laisse un espace entre les deux disques. La couleur et le centre restent attachés à la compagnie. Deux positions strictement superposées ne sont pas séparées par cette règle.
-
-**Bloc 10 · Alignement de la méthode** · [ligne 339](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L339)
-
-La première ligne de `DrawTerrain` est très décalée dans le commit de départ. Remplacer cette première ligne uniquement pour l’aligner sur `Render`. Conserver la ligne suivante `double centerX, double centerY, double scale)`.
+Dans `ShowProvince`, remplacer les lignes de légende de `VUE PROVINCIALE` à `Bois en vert` incluses. Garder les couleurs et `azureCount` juste au-dessus. Une compagnie ayant seulement subi des pertes porte un losange, sans augmenter le nombre de compagnies actives.
 
 ```csharp
-        private void DrawTerrain(DrawingContext dc, double w, double h,
-```
-
-**Bloc 11 · Lecture des lisières** · [lignes 362 à 367](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L362)
-
-Dans `DrawTerrain`, remplacer de `int spacing = ...` jusqu’à la seconde boucle `for (int i = ...)` incluse. Conserver l’accolade d’ouverture et le corps de la boucle en dessous. La vue locale garde ses 9 × 9 échantillons. Le fond provincial utilise les 3 × 3 échantillons voisins, car chaque pixel couvre davantage de terrain.
-
-```csharp
-            int spacing = overview is null ? Math.Max(1, (int)Math.Round(15 / dx)) : 1;
-            int reach = overview is null ? 4 * spacing : 1;
-            double Forest(int row, int col)
-            {
-                int trees = 0, count = 0;
-                for (int j = row - reach; j <= row + reach; j += spacing)
-                for (int i = col - reach; i <= col + reach; i += spacing)
-```
-
-**Bloc 12 · Courbes de niveau** · [lignes 392 à 396](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L392)
-
-Remplacer le commentaire `// Une courbe discrète tous les 2 m...` et les quatre lignes suivantes, jusqu’à `double distance = ...` inclus. Conserver le calcul de `shade` et les couleurs.
-
-```csharp
-                        // Espacer les courbes sur la carte de toute la province.
-                        double east = ground[row, Math.Min(col + 1, width - 1)]?.ElevationMeters ?? z;
-                        double south = ground[Math.Min(row + 1, height - 1), col]?.ElevationMeters ?? z;
-                        double slope = Math.Abs(east - z) + Math.Abs(south - z);
-                        double distance = Math.Abs(Math.IEEERemainder(z, overview is null ? 2 : 10));
-```
-
-**Bloc 13 · Légende du relief** · [ligne 407](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L407)
-
-Remplacer la seule condition `if (w >= 225)` après `dc.DrawImage(...)`. La vue provinciale a déjà sa légende dans le panneau latéral.
-
-```csharp
-            if (overview is null && w >= 225)
-```
-
-## 4. tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs
-
-Le [scénario xUnit, lignes 41 à 53](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs#L41) installe les deux divisions à H1, avec des [identifiants locaux réutilisés, lignes 78 à 84](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleTestScenario.cs#L78). Il comporte moins de compagnies que la démo. Le premier test compare les déploiements réels de ce scénario, sans imposer le nombre 32.
-
-La [démo avance d’une liaison par heure, lignes 78 à 81](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L78). Le deuxième test prépare donc un point intermédiaire après l’acceptation à H3. Il utilise [GetGroundPoint, ligne 548](../src/WoF.Simulation/Military/Combat/Tactical/TacticalGeometryMap.cs#L548) puis [MoveCompanyAlongConnection, ligne 491](../src/WoF.Simulation/Military/Combat/Tactical/TacticalGeometryMap.cs#L491) et s’arrête à la lecture. Le troisième test suit le véritable tick H3 → H4 sans préparation intermédiaire.
-
-**Bloc 14 · Trois cas xUnit** · [ligne 426](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L426)
-
-Insérer les trois tests entre la fin de `AdvancePlaytestTerrainStopsAtTheProvinceEdge` et l’attribut `[Fact]` de `StalePreparationDoesNotSwitchCombatMode`. Les imports et la méthode `Prepare` existent déjà.
-
-```csharp
-    [Fact]
-    public void AdvancePlaytestOverviewKeepsBothDivisionsWithRepeatedCompanyIds()
-    {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
-        var battalion = scenario.First.Battalions[0];
-        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), battalion);
-        var built = RegisteredHour(scenario.System, scenario.Battle).PreparedBattle!;
-        var deployments = built.Battle.Deployments;
-        var reserve = Assert.Single(built.Battle.GetBattalionDeployments(battalion),
-            d => d.Role == CompanyDeploymentRole.Reserve);
-        var view = demo.CaptureOverview();
-
-        // Les deux divisions possèdent une compagnie avec le numéro de la réserve.
-        Assert.Contains(deployments, d => d.Company.Id == reserve.Company.Id
-            && ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, scenario.Second));
-        Assert.Equal(deployments.Count, view.Markers.Count);
-        Assert.Single(view.Markers, m => m.IsTracked);
-        for (int i = 0; i < deployments.Count; i++)
+        if (playtest.IsEncounter)
         {
-            var d = deployments[i];
-            var marker = view.Markers[i];
-            Assert.Equal(built.Map.GetPosition(d)!.Point, marker.Position);
-            Assert.Equal(ReferenceEquals(d, reserve), marker.IsTracked);
-            Assert.Equal(ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, scenario.First),
-                marker.SameDivision);
+            legend.Spacing = 7;
+            Line("VUE PROVINCIALE", 12, muted, true);
+            var report = playtest.LastEncounter;
+            Line(report is null ? "En attente" : $"Bilan de H{report.Hour}", 21, Brushes.White, true);
+            var table = new Grid { ColumnDefinitions = new ColumnDefinitions("*,56,56") };
+            legend.Children.Add(table);
+
+            // Un tiret distingue le bilan absent d'une heure achevée à zéro.
+            void Row(string name, string a, string b)
+            {
+                int row = table.RowDefinitions.Count;
+                table.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+                void Cell(int column, string value, IBrush color)
+                {
+                    var text = Label(value, 13, column > 0);
+                    text.Foreground = color;
+                    text.Margin = new Thickness(0, 3);
+                    if (column > 0) text.TextAlignment = TextAlignment.Right;
+                    Grid.SetRow(text, row);
+                    Grid.SetColumn(text, column);
+                    table.Children.Add(text);
+                }
+                Cell(0, name, muted);
+                Cell(1, a, Azure);
+                Cell(2, b, Amber);
+            }
+            void Count(string name, Func<TacticalSideReport, int> read) =>
+                Row(name, report is null ? "—" : read(report.Azure).ToString("N0"),
+                          report is null ? "—" : read(report.Amber).ToString("N0"));
+
+            Row("Division", "Azur", "Ambre");
+            Count("Compagnies actives", s => s.ActiveCompanies);
+            Count("Salves", s => s.Salvos);
+            Count("Tués", s => s.Killed);
+            Count("Blessés", s => s.Wounded);
+            Count("Disponibles", s => s.Available);
+            legend.Children.Add(new Separator());
+            Line("◆   Salve ou perte à cette heure", 13, Brushes.White, true);
+            Line("◎   Réserve suivie • Azur", 13, Azure, true);
+            Line(playtest.Tracking.Sector, 13, muted);
         }
+        else
+        {
+            Line("VUE PROVINCIALE", 12, muted, true);
+            Line($"{overview.Markers.Count} compagnies", 22, Brushes.White, true);
+            Line($"●   Division Azur      {azureCount}", 15, Azure, true);
+            Line($"●   Division Ambre   {overview.Markers.Count - azureCount}", 15, Amber, true);
+            legend.Children.Add(new Separator());
+            Line("◎   COMPAGNIE SUIVIE", 12, Brushes.White, true);
+            Line(playtest.Tracking.Formation, 13, muted);
+            Line(playtest.Tracking.Sector, 17, Azure, true);
+            Line("Bois en vert   ·   Courbes de 10 m", 12, muted);
+        }
+```
+
+**Bloc 19 · Losanges des compagnies impliquées** ([avant la ligne 401](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L401))
+
+Dans `RouteView.Render`, insérer après le tracé du cercle de suivi et avant `var selectedEdge`. Le petit trait relie chaque losange au point physique. Les points sont dessinés en dernier.
+
+```csharp
+                // Un repère par compagnie impliquée. Garder les points à leur position physique.
+                foreach (var m in overview.Markers.Where(m => m.Involved))
+                {
+                    var p = Project(m.Position);
+                    var top = m.SameDivision ? new Point(p.X, p.Y - 15) : new Point(p.X - 13, p.Y + 5);
+                    dc.DrawLine(new Pen(Brushes.White, 1), p, top);
+                    using (dc.PushTransform(Matrix.CreateRotation(Math.PI / 4) *
+                        Matrix.CreateTranslation(top.X, top.Y)))
+                        dc.FillRectangle(m.SameDivision ? Azure : Amber, new Rect(-3, -3, 6, 6));
+                }
+```
+
+## 5. tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs
+
+**Bloc 20 · Quatre cas reproductibles** ([avant la ligne 502](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L502))
+
+Insérer ces tests juste avant l’attribut `[Fact]` de `StalePreparationDoesNotSwitchCombatMode`. Les deux premiers exécutent la démo. Le troisième construit des rapports contrôlés sur des compagnies de test pour distinguer des valeurs qui sont identiques dans la démo. Le dernier isole une heure incomplète.
+
+```csharp
+    [Fact]
+    public void AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl()
+    {
+        using var control = TacticalPlaytestFactory.CreateProvincePlaytest();
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        Assert.False(control.IsEncounter);
+        Assert.True(demo.IsEncounter);
+        Assert.Equal(0, demo.Hour);
+        Assert.Null(demo.LastEncounter);
+        var before = demo.CaptureOverview().Markers;
+        var original = control.CaptureOverview().Markers;
+        Assert.Equal(32, before.Count);
+        Assert.Equal(16, before.Count(m => m.SameDivision));
+        Assert.DoesNotContain(before, m => m.Involved);
+        var change = Assert.Single(original.Zip(before), pair => pair.First != pair.Second);
+        Assert.False(change.First.SameDivision);
+        Assert.False(change.Second.SameDivision);
+        Assert.Equal(control.Tracking.Destination, demo.Tracking.Destination);
+
+        control.Advance();
+        demo.Advance();
+        Assert.Null(control.LastEncounter);
+        Assert.DoesNotContain(control.CaptureOverview().Markers, m => m.Involved);
+        // Témoin pour cette graine. Les deux divisions agissent, sans perte à H1.
+        var side = new TacticalSideReport(1, 1, 0, 0, 1600);
+        Assert.Equal(new TacticalEncounterReport(1, side, side), demo.LastEncounter);
+        var actors = demo.CaptureOverview().Markers.Where(m => m.Involved).ToArray();
+        Assert.Single(actors, m => m.SameDivision);
+        Assert.Equal(change.Second.Position, Assert.Single(actors, m => !m.SameDivision).Position);
+        Assert.DoesNotContain(actors, m => m.IsTracked);
+        Assert.DoesNotContain(before, m => m.Involved);
     }
 
     [Fact]
-    public void AdvancePlaytestOverviewReadsThePointBetweenSectors()
+    public void AdvancePlaytestEncounterReplaysEachHourAlongsideTheAdvance()
     {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
-        var battalion = scenario.First.Battalions[0];
-        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), battalion);
-        var built = RegisteredHour(scenario.System, scenario.Battle).PreparedBattle!;
-        var reserve = Assert.Single(built.Battle.GetBattalionDeployments(battalion),
-            d => d.Role == CompanyDeploymentRole.Reserve);
-        demo.Advance(); // H2
-        demo.Advance(); // H3, ordre accepté
-        Assert.True(reserve.IsInTransit);
-
-        // Placer la compagnie à mi-liaison pour la seule lecture de la carte.
-        var a = demo.Tracking.Route[0];
-        var b = demo.Tracking.Route[1];
-        var point = built.Map.GetGroundPoint(reserve.Sector,
-            (a.XMeters + b.XMeters) / 2, (a.YMeters + b.YMeters) / 2);
-        built.Map.MoveCompanyAlongConnection(reserve, point);
-        Assert.NotEqual(demo.Tracking.Position, point);
-        Assert.Equal(point, Assert.Single(demo.CaptureOverview().Markers, m => m.IsTracked).Position);
+        using var first = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        using var replay = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        for (int hour = 1; hour <= 11; hour++)
+        {
+            first.Advance();
+            replay.Advance();
+            var report = Assert.IsType<TacticalEncounterReport>(first.LastEncounter);
+            Assert.Equal(hour, report.Hour);
+            Assert.Equal(1, report.Azure.Salvos);
+            Assert.Equal(1, report.Amber.Salvos);
+            Assert.Equal(report, replay.LastEncounter);
+            Assert.Equal(first.CaptureOverview().Markers.ToArray(), replay.CaptureOverview().Markers.ToArray());
+        }
+        Assert.Equal(4L, first.Tracking.FirstMoveHour);
+        Assert.Equal(11L, first.Tracking.ArrivalHour);
     }
 
     [Fact]
-    public void AdvancePlaytestOverviewMovesOnlyTheTrackedCompanyAndKeepsThePreviousView()
+    public void AdvancePlaytestEncounterReadsAppliedLossesOnceAndClearsTheNextHour()
     {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(engine: engine, withRegiment: true);
-        using var demo = new TacticalAdvancePlaytest(engine, Prepare(scenario), scenario.First.Battalions[0]);
-        demo.Advance(); // H2
-        demo.Advance(); // H3
-        var before = demo.CaptureOverview();
-        var frozen = before.Markers.ToArray();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 10);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var company = scenario.Second.Battalions[0].Companies[0];
+        var target = built.Battle.FindDeployment(company)!;
+        // Une seule mutation physique, limitée à cette fixture. Le bilan ne fait que lire.
+        var losses = new PersonnelCasualtyReport(2, 3, 0);
+        company.Composition!.Manpower.ApplyCasualties(losses);
+        var application = new TacticalCompanyCasualtyApplication(target, losses, 10, 5)
+            { ShelteredLosses = 1, ReserveLosses = 1 };
+        var applied = new TacticalCasualtyPhaseResult(2, [application]);
+        var actor = built.Battle.FindDeployment(scenario.First.Battalions[0].Companies[0])!;
+        // Deux événements distincts d'une même compagnie dans le journal de test.
+        var first = new TacticalFireEvent(2, actor, 1, default, 1, 1);
+        var activity = new TacticalFirePhaseResult(2, [], [first, first with { TargetTrackId = 2 }]);
+        var result = new TacticalHourlyCombatResult(2, 2, 2, 2, 2, 3);
+        TacticalEncounterHour Read() => TacticalEncounterHour.Capture(
+            2, scenario.First, scenario.Second, result, activity, applied)!;
+        var hour = Read();
+        Assert.True(hour.Involves(target));
+        Assert.True(hour.Involves(actor));
+        Assert.Equal(new TacticalSideReport(1, 2, 0, 0, 40), hour.Report.Azure);
+        Assert.Equal(new TacticalSideReport(0, 0, 2, 3, 35), hour.Report.Amber);
+        Assert.Equal(hour.Report, Read().Report);
+        Assert.Equal(5, company.Composition.Manpower.Current);
 
-        demo.Advance(); // H4, premier déplacement réel
-        var after = demo.CaptureOverview();
-        Assert.Equal(frozen, before.Markers.ToArray());
-        var previous = Assert.Single(before.Markers, m => m.IsTracked);
-        var current = Assert.Single(after.Markers, m => m.IsTracked);
-        Assert.NotEqual(previous.Position, current.Position);
-        Assert.Equal(demo.Tracking.Position, current.Position);
-        Assert.Equal(frozen.Where(m => !m.IsTracked), after.Markers.Where(m => !m.IsTracked));
+        // À l'heure suivante, une demande refusée ne produit aucune salve.
+        var denied = new TacticalFireOrderOutcome(TacticalFireOrderStatus.AuthorizationDenied, default);
+        var quiet = TacticalEncounterHour.Capture(3, scenario.First, scenario.Second,
+            new TacticalHourlyCombatResult(3, 1, 0, 0, 0, 0),
+            new TacticalFirePhaseResult(3, [denied], []), new TacticalCasualtyPhaseResult(3, []))!;
+        Assert.False(quiet.Involves(actor));
+        Assert.False(quiet.Involves(target));
+        Assert.Equal(new TacticalSideReport(0, 0, 0, 0, 35), quiet.Report.Amber);
+        Assert.Equal(new TacticalSideReport(0, 0, 0, 0, 40), quiet.Report.Azure);
+        Assert.True(hour.Involves(target));
+    }
+
+    [Fact]
+    public void AdvancePlaytestEncounterRejectsMixedHours()
+    {
+        var scenario = new EngagementBattleTestScenario();
+        var result = new TacticalHourlyCombatResult(3, 0, 0, 0, 0, 0);
+        var activity = new TacticalFirePhaseResult(3, [], []);
+        var applied = new TacticalCasualtyPhaseResult(3, []);
+        TacticalEncounterHour? Read(long end, long events, long losses) =>
+            TacticalEncounterHour.Capture(3, scenario.First, scenario.Second,
+                result with { Hour = end }, activity with { Hour = events }, applied with { Hour = losses });
+
+        Assert.NotNull(Read(3, 3, 3));
+        Assert.Null(Read(2, 3, 3));
+        Assert.Null(Read(3, 2, 3));
+        Assert.Null(Read(3, 3, 2));
     }
 
 ```
 
-## 5. Vérification des blocs avant la saisie
+## 6. Vérification des blocs avant la saisie
 
-Le 12 décembre 2026, les 14 blocs ont été insérés dans une copie créée par `git archive e792553` sous Debian WSL. Le SDK de [global.json](../global.json) est le 10.0.401. Les commandes suivantes partent de la racine de la copie. Le dossier vide sert de source locale, avec les paquets déjà présents dans le cache NuGet.
+**Copie de travail.** Sous Debian WSL, extraire `git archive 06111b2` dans un dossier temporaire. Vérifier `dotnet --version` à la racine de la copie avec le [SDK de global.json](../global.json). Le 12 décembre 2026, le SDK utilisé est 10.0.401. Les paquets sont déjà en cache. Le dossier local `cache-vide` sert de source hors ligne. Après la saisie, reprendre les quatre fichiers réellement saisis dans une nouvelle copie avant de relancer les mêmes vérifications.
 
 ```bash
-dotnet --version
-mkdir cache-vide
+mkdir -p cache-vide
 dotnet restore PrototypeWoF.slnx --source "$PWD/cache-vide" -p:NuGetAudit=false
 dotnet build PrototypeWoF.slnx -c Release --no-restore --nologo
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter FullyQualifiedName~AdvancePlaytestOverview
+dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter FullyQualifiedName~AdvancePlaytestEncounter
 dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~EngagementBattleAttachmentTests|FullyQualifiedName~TacticalHourlyCombatDefaultsTests|FullyQualifiedName~TacticalHourlyCombatOrchestratorTests|FullyQualifiedName~TacticalRegimentalOrderRelayTests"
 dotnet test PrototypeWoF.slnx -c Release --no-build
 ```
 
 ### Recette graphique
 
-La recette temporaire de la copie utilise les boutons de la fenêtre Avalonia et le rendu hors écran. Elle contrôle aussi le scénario initial et la vue locale. Aucun code de recette à saisir.
+Dans la copie, l’instrumentation temporaire d’Avalonia ouvre la fenêtre, actionne les boutons et rend le contenu hors écran. La recette de l’avance utilise le nouveau nom de fabrique. L’instrumentation reste hors des fichiers à saisir.
 
-| Étape à reproduire | Observation |
+| Étape | Observation attendue |
 | --- | --- |
-| Démo Tactique | Le bouton de bascule est masqué dans la démonstration indépendante. |
-| Bataille de province à H0, 1 040 × 740 | Choisir le troisième secteur de la liste puis cliquer sur **Vue provinciale**. La carte montre la province entière, 16 points Azur et 16 points Ambre. Le cercle blanc indique la réserve d’Azur. Le compteur reste à H0. |
-| +1 heure jusqu’à H4 | Le point suivi atteint la case 121-85. Les autres compagnies restent en place. Le nord est en haut et la barre représente 5 km. |
-| H8 en 1 040 × 740 puis en 800 × 550 | La compagnie suivie est en 118-86. La voisine à 200 m se trouve à gauche. Vérifier les deux centres colorés dans le cercle, avec un bord blanc sur le point suivi. |
-| À H8, revenir à la vue locale | Retrouver la sélection, la chronologie et les cinq liaisons parcourues sur huit. Retourner à la vue provinciale puis avancer jusqu’à H11. |
-| Recommencer en vue provinciale | Le bouton propose toujours **Vue locale**. La province revient à H0. La vue locale retrouve la position de départ sans itinéraire enregistré. |
+| Démo Tactique → Bataille de province | Le témoin s’ouvre en vue locale. Le trajet, le terrain, la sélection et la carte provinciale restent disponibles. |
+| Rouvrir Démo Tactique → Rencontre Azur–Ambre | Vue provinciale à H0. Les deux boutons de démarrage disparaissent. Aucune compagnie impliquée. Le tableau affiche des tirets. |
+| +1 heure | À H1, deux losanges, un de chaque couleur. Chaque colonne donne 1 compagnie active, 1 salve, 0 tué, 0 blessé et 1 600 disponibles. Le cercle de la réserve est distinct. Vérifier en 1 040 × 740 et en 800 × 550. |
+| Vue locale → Vue provinciale | Même instance et même heure. Le résumé des deux salves reste visible. La carte retrouvée est identique à celle de H1. |
+| Continuer jusqu’à H11 | La réserve a quitté sa case à H4. Elle atteint la case 116-89 à H11. Le bilan correspond à H11. |
+| Recommencer → +1 heure | La rencontre redémarre dans la vue en cours. Les cartes de H0 et H1 sont identiques à celles du premier passage. |
 
-La recette projette les 32 positions de la carte physique à partir des centres extrêmes de la grille. Elle vérifie une couleur de division à chaque centre attendu, le cercle du suivi, le bord nord, le terrain et la barre de 5 km. À H8, les deux centres distants de 200 m sont séparés à l’écran d’environ 4,1 unités en grande fenêtre et 2,6 en compacte. La recette vérifie aussi la surface colorée autour de ces deux points. Elle retrouve une paire à 200 m à H9 et H11.
+### Tests et mutations jetables
 
-L’image provinciale de H8 reste identique après un aller-retour entre les vues. Après redémarrage, celle de H0 est identique à l’image initiale. La comparaison des rendus locaux avec ceux du commit `e792553` donne des images identiques à H0, H3, H6, H11 et en vue compacte à H4.
+Chaque variante part des mêmes quatre sources. La compiler séparément en Release. Pour les variantes moteur, relancer le filtre `AdvancePlaytestEncounter`. Pour le client, rejouer la recette. Une erreur de compilation ne compte pas comme détection.
 
-### Mutations jetables
+| N° | Témoin | Modification isolée qui doit le faire échouer |
+| --- | --- | --- |
+| 1–3 | `AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl` | Désactiver la rencontre, l’imposer au témoin ou effacer la participation sur la carte. |
+| 4–5 | `AdvancePlaytestEncounterReplaysEachHourAlongsideTheAdvance` | Lire systématiquement H1 ou retarder l’ordre de la réserve d’une heure. |
+| 6–7 | `AdvancePlaytestEncounterReadsAppliedLossesOnceAndClearsTheNextHour` | Compter les événements comme autant de compagnies ou utiliser les réponses aux demandes comme décompte des salves. |
+| 8–12 | Même test | Attribuer les pertes à l’autre division, rajouter les sous-totaux, intervertir tués et blessés, lire l’effectif théorique ou omettre la compagnie touchée des marqueurs. |
+| 13–15 | `AdvancePlaytestEncounterRejectsMixedHours` | Supprimer successivement le contrôle d’heure du résultat, de l’activité ou des pertes appliquées. |
+| 16–18 | Recette des boutons | Ouvrir le témoin au lieu de la rencontre, omettre la bascule initiale ou perdre le scénario au redémarrage. |
+| 19–20 | Recette du tableau | Écrire un zéro à H0 ou afficher les disponibles à la place des blessés. |
+| 21–22 | Recette de la carte | Marquer uniquement la réserve ou inverser les couleurs des losanges. |
+| 23–24 | Recette du résumé et de la légende | Omettre les salves d’Ambre dans le total ou retirer la légende des losanges. |
 
-Chaque modification est compilée séparément puis annulée dans la copie.
+**Résultats du 12 décembre 2026 avant saisie.** Le build Release de la copie donne 0 avertissement et 0 erreur. Les 4 nouveaux tests, les 151 tests ciblés et les 1 189 tests de la solution passent, aucun ignoré. Les 24 mutations compilent et sont détectées, dont 15 par xUnit et 9 par la recette Avalonia. Aucune survivante. Après comparaison des quatre fichiers restaurés, la recette repasse. Les cartes de H1 après bascule, de H0 après redémarrage et de H1 après reprise sont identiques aux premières captures correspondantes. Après retrait de l’instrumentation et comparaison de `Program.cs`, le build et les trois suites réussissent de nouveau.
 
-| N° | Modification | Contrôle qui échoue |
-| ---: | --- | --- |
-| 1 | Regrouper les marqueurs par numéro de compagnie | `AdvancePlaytestOverviewKeepsBothDivisionsWithRepeatedCompanyIds` |
-| 2 | Identifier la réserve par son numéro seul | Unicité de la compagnie suivie dans le même test |
-| 3 | Attribuer tous les marqueurs à la division suivie | Appartenance de chaque déploiement dans le même test |
-| 4 | Replacer chaque marqueur au centre de son secteur | `AdvancePlaytestOverviewReadsThePointBetweenSectors` |
-| 5 | Figer le point suivi au départ à partir de H4 | `AdvancePlaytestOverviewMovesOnlyTheTrackedCompanyAndKeepsThePreviousView` |
-| 6 | Réécrire le tableau partagé avec la capture de H3 | Conservation de la capture dans le même test |
-| 7 | Imposer l’échelle locale à la province | Cercle hors de la position attendue à H0 |
-| 8 | Donner la couleur Azur aux deux divisions | Couleur d’un point Ambre à H0 |
-| 9 | Retirer le cercle et le bord blanc | Repérage à H0 |
-| 10 | Conserver le rayon maximal pour les deux voisins | Surface des points à H8 |
-| 11 | Reconstruire la bataille à la bascule | Identité du scénario |
-| 12 | Garder la première image à chaque tick | Position physique à H4 |
-| 13 | Dessiner une barre de 200 m sous le libellé de 5 km | Extrémité de la barre |
-| 14 | Sélectionner le premier secteur au retour | Conservation du troisième secteur à H8 |
-| 15 | Omettre le dessin du terrain provincial | Couleur du fond de carte |
-| 16 | Garder l’image de H11 après Recommencer | Position du cercle à H0 |
+**Portée.** Pendant la recherche de la scène, le relevé instrumenté de H1 à H168 donne à chaque heure une salve par camp, aucune perte et 1 600 disponibles de chaque côté. Le cas de pertes non nulles est vérifié sur un rapport contrôlé dans le test. Aucune modification de la résolution du combat, de la campagne ou de la vue du joueur. Le rendu natif Windows et la saisie dans le dépôt restent à vérifier.
 
-**Résultats de la copie.** Les 16 mutations compilent et sont détectées, dont 6 par xUnit et 10 par la recette Avalonia. Aucune survivante. Les trois sources restaurées sont identiques aux sources testées. La recette repasse. Après retrait de l’instrumentation et comparaison de `Program.cs` avec l’archive, le build Release donne 0 avertissement et 0 erreur. Les 3 nouveaux tests, les 147 tests ciblés et les 1 185 tests de la solution passent, aucun ignoré.
+## 7. Entrée du journal
 
-Ces preuves concernent les blocs avant saisie. Vérifier la saisie en copie après modification des trois fichiers C#. Le bureau Windows et les performances à grande échelle restent à vérifier. Cette démo couvre deux divisions et des positions distinctes. Les superpositions exactes, le zoom libre, la sélection sur la carte, les routes et rivières, le contrôle territorial et le renseignement du joueur restent hors du lot.
-
-## 6. Entrée du journal
-
-La [ligne 9238 de Journaux_Dev.md](../Journaux_Dev.md#L9238) contient déjà localement le hash de `e792553`. Le conserver. Ajouter le bloc suivant à la fin du journal en laissant vide la nouvelle ligne de commit.
+À ajouter à la fin de [Journaux_Dev.md](../Journaux_Dev.md#L9263). Le hash de la vue d’ensemble est déjà renseigné localement. Conserver la ligne du nouveau commit vide.
 
 ```markdown
 # COMMIT #
-### Client — Vue d’ensemble de la bataille provinciale
+### Client — Premier affrontement observable Azur–Ambre
 
-Dans la démo de province, on peut passer du suivi local de la compagnie à une carte de toute la province. La vue Débogage distingue les deux divisions et permet de retrouver la compagnie suivie à la même heure dans les deux vues.
+Dans Démo Tactique, la rencontre Azur–Ambre ouvre la carte provinciale sur une seconde situation de départ. On peut suivre les échanges heure par heure tout en retrouvant l’avance de la réserve. Le bouton Bataille de province conserve le scénario d’origine.
 
 **Règle et modifications**
 
-`TacticalAdvancePlaytest.CaptureOverview` parcourt les déploiements de la bataille dans leur ordre et lit chaque position avec `TacticalGeometryMap.GetPosition`. Un `TacticalCompanyMarker` conserve le point, l’appartenance à la division qui a donné l’ordre et l’indication de suivi. Les deux comparaisons par référence évitent toute confusion entre les compagnies de même numéro. Chaque `TacticalProvinceSnapshot` possède son propre tableau en lecture seule et les dimensions de la province, bords des cases compris.
+La fabrique `TacticalPlaytestFactory` reprend la création de la province et des divisions de `TacticalDemoScenario`. Le client et les tests lancent ainsi le même scénario. Pour la rencontre, la fabrique fournit à `TacticalAdvancePlaytest` la référence de la division Ambre. Après vérification de la préparation, le scénario modifie un seul placement avant le rattachement. La compagnie conserve ses parents et ses ressources. L’objectif de la réserve d’Azur reste identique.
 
-Dans `TacticalBattleWindow`, la bascule masque ou réaffiche les contrôles locaux sans recréer le scénario ni avancer l’horloge. `ShowProvince` prépare la carte et sa légende. `RefreshBattle` renouvelle la capture en vue provinciale après un tick ou un redémarrage. La sélection du secteur reste indépendante du suivi.
+Après chaque tick, `TacticalEncounterHour.Capture` vérifie que le résultat de l’orchestrateur, les événements exécutés et les pertes appliquées portent la même heure. Les compagnies actives sont comptées par référence au sein de leur division. Les tués et les blessés sont rattachés à la compagnie qui subit les pertes. `Division.GetCurrentResourceTotals()` fournit les disponibles après application. La lecture ne modifie aucun effectif.
 
-`RouteView` utilise le même repère pour les points et le terrain. Le cadrage provincial prend les limites de la grille, garde le nord en haut et utilise un repère de 5 km. `DrawTerrain` réduit le voisinage utilisé pour adoucir les bois et espace les courbes de niveau de 10 m dans cette vue. La vue locale conserve son repère de 200 m, ses courbes de 2 m et son trajet détaillé.
+`TacticalAdvancePlaytest.CaptureOverview` reporte sur chaque marqueur la participation de cette heure. `TacticalBattleWindow.ShowProvince` affiche le bilan par division et `RouteView` repère les compagnies qui ont exécuté une salve ou subi une perte. À H0, les tirets distinguent l’absence de bilan d’une heure calme. La bascule conserve l’heure et Recommencer reprend le scénario choisi.
 
 **Tests ajoutés et raison d’être**
 
 | Test | Raison d’être |
 | --- | --- |
-| `AdvancePlaytestOverviewKeepsBothDivisionsWithRepeatedCompanyIds` | Retrouver chaque déploiement des deux divisions et une seule compagnie suivie malgré les numéros répétés. |
-| `AdvancePlaytestOverviewReadsThePointBetweenSectors` | Vérifier qu’une compagnie placée à mi-liaison reste affichée à son point physique. |
-| `AdvancePlaytestOverviewMovesOnlyTheTrackedCompanyAndKeepsThePreviousView` | Suivre le premier déplacement à H4, vérifier les autres points et conserver intacte l’image de H3. |
-| Recette Avalonia en copie | Contrôler le cadrage, les couleurs, la mise à jour des positions, la bascule et le redémarrage. |
+| `AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl` | Comparer les deux départs et retrouver les deux compagnies de l’échange de H1 sans déplacer la réserve. |
+| `AdvancePlaytestEncounterReplaysEachHourAlongsideTheAdvance` | Rejouer la rencontre jusqu’à l’arrivée et comparer les bilans et positions à chaque heure. |
+| `AdvancePlaytestEncounterReadsAppliedLossesOnceAndClearsTheNextHour` | Distinguer une compagnie de ses deux événements, lire les pertes du bon côté une seule fois et vérifier l’heure calme qui suit un refus. |
+| `AdvancePlaytestEncounterRejectsMixedHours` | Écarter un résultat ou une phase de l’heure précédente. |
+| Recette Avalonia en copie | Contrôler les boutons, les deux colonnes, les repères, la bascule et la répétition de la rencontre. |
 
 **Correctifs Post build et tests**
 
-Sur le premier rendu, un rayon commun calculé pour deux compagnies distantes de 200 m rendait tous les marqueurs trop petits. `RouteView` réduit désormais le rayon en fonction du voisin le plus proche de chaque compagnie. Le point suivi conserve un bord blanc et un cercle de repérage. La recette vérifie les deux centres et la surface colorée de la paire à H8 dans les deux tailles de fenêtre.
+Sur le premier rendu, le losange d’Ambre se confondait avec un point voisin. `RouteView` décale les deux losanges dans des directions différentes et relie chacun à sa compagnie. La recette contrôle leur couleur et leur emplacement dans les deux tailles de fenêtre. Le test du placement utilise directement le prédicat de `Assert.Single` pour lever l’avertissement xUnit2031.
 ```

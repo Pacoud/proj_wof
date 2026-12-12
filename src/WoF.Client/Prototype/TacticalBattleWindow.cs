@@ -24,6 +24,7 @@ public sealed class TacticalBattleWindow : Window
     private readonly StackPanel _orders = new() { Spacing = 9 };
     private readonly ListBox _sectorList;
     private readonly Button _openProvince = new() { Content = "Bataille de province" };
+    private readonly Button _openEncounter = new() { Content = "Rencontre Azur–Ambre" };
     private readonly Button _nextHour = new() { Content = "+1 heure" };
     private readonly Button _restart = new() { Content = "Recommencer" };
     private readonly Button _switchView = new() { Content = "Vue provinciale" };
@@ -71,6 +72,7 @@ public sealed class TacticalBattleWindow : Window
             Orientation = Avalonia.Layout.Orientation.Horizontal,
             Spacing = 8
         };
+        actions.Children.Add(_openEncounter);
         actions.Children.Add(_openProvince);
         actions.Children.Add(_nextHour);
         actions.Children.Add(_restart);
@@ -132,7 +134,7 @@ public sealed class TacticalBattleWindow : Window
         root.Children.Add(_province);
 
         // Changer de vue conserve l'instance du scénario, l'heure et la sélection.
-        _switchView.Click += (_, _) =>
+        void ToggleView()
         {
             if (_playtest is not { } playtest) return;
             bool show = !_province.IsVisible;
@@ -141,7 +143,8 @@ public sealed class TacticalBattleWindow : Window
             _switchView.Content = show ? "Vue locale" : "Vue provinciale";
             if (show) ShowProvince(playtest);
             else _province.Content = null;
-        };
+        }
+        _switchView.Click += (_, _) => ToggleView();
 
         Content = root;
 
@@ -152,17 +155,22 @@ public sealed class TacticalBattleWindow : Window
         };
 
         _openProvince.Click += (_, _) => StartProvincePlaytest();
+        _openEncounter.Click += (_, _) =>
+        {
+            StartProvincePlaytest(encounter: true);
+            ToggleView();
+        };
         _nextHour.Click += (_, _) => AdvanceProvincePlaytest();
-        _restart.Click += (_, _) => StartProvincePlaytest();
+        _restart.Click += (_, _) => StartProvincePlaytest(_playtest?.IsEncounter == true);
         Closed += (_, _) => _playtest?.Dispose();
 
         RefreshBattle();
     }
 
-    private void StartProvincePlaytest()
+    private void StartProvincePlaytest(bool encounter = false)
     {
-        // La même fabrique sert à l'ouverture et au redémarrage du scénario.
-        var playtest = TacticalDemoScenario.CreateProvincePlaytest();
+        // Recommencer conserve le choix de la démo et la vue en cours.
+        var playtest = TacticalPlaytestFactory.CreateProvincePlaytest(encounter);
         _snapshot = playtest.Capture();
         _playtest?.Dispose();
         _playtest = playtest;
@@ -184,7 +192,7 @@ public sealed class TacticalBattleWindow : Window
     private void RefreshBattle(int? selectedId = null)
     {
         _title.Text = $"Bataille #{_snapshot.EngagementId}";
-        _openProvince.IsVisible = _playtest is null;
+        _openProvince.IsVisible = _openEncounter.IsVisible = _playtest is null;
         _orders.IsVisible = _playtest is null;
         _nextHour.IsVisible = _playtest is not null;
         _nextHour.IsEnabled = _playtest?.IsActive == true;
@@ -200,9 +208,20 @@ public sealed class TacticalBattleWindow : Window
             if (_province.IsVisible) ShowProvince(playtest);
 
             string status = playtest.IsActive ? "En cours" : "Terminée";
-            _mode.Text = $"Débogage — bataille de province · {status}";
-            _summary.Text = $"Heure {playtest.Hour} · {playtest.CellCount:N0} hexagones générés · {counts}\n" +
-                $"Cases évaluées pour le contrôle : {playtest.AssessedCells:N0}";
+            if (playtest.IsEncounter)
+            {
+                _title.Text = $"Rencontre Azur–Ambre   ·   H{playtest.Hour}";
+                _mode.Text = $"Débogage   ·   {status}   ·   {counts}";
+                _summary.Text = playtest.LastEncounter is { } report
+                    ? $"Bilan de H{report.Hour}   ·   Salves exécutées   {report.Azure.Salvos + report.Amber.Salvos}"
+                    : "Aucun bilan pour cette heure";
+            }
+            else
+            {
+                _mode.Text = $"Débogage — bataille de province · {status}";
+                _summary.Text = $"Heure {playtest.Hour} · {playtest.CellCount:N0} hexagones générés · {counts}\n" +
+                    $"Cases évaluées pour le contrôle : {playtest.AssessedCells:N0}";
+            }
         }
         else
         {
@@ -327,15 +346,61 @@ public sealed class TacticalBattleWindow : Window
         // Les deux couleurs sont propres à la démo Azur / Ambre.
         var muted = Brush.Parse("#B4CAD4");
         int azureCount = overview.Markers.Count(m => m.SameDivision);
-        Line("VUE PROVINCIALE", 12, muted, true);
-        Line($"{overview.Markers.Count} compagnies", 22, Brushes.White, true);
-        Line($"●   Division Azur      {azureCount}", 15, Azure, true);
-        Line($"●   Division Ambre   {overview.Markers.Count - azureCount}", 15, Amber, true);
-        legend.Children.Add(new Separator());
-        Line("◎   COMPAGNIE SUIVIE", 12, Brushes.White, true);
-        Line(playtest.Tracking.Formation, 13, muted);
-        Line(playtest.Tracking.Sector, 17, Azure, true);
-        Line("Bois en vert   ·   Courbes de 10 m", 12, muted);
+        if (playtest.IsEncounter)
+        {
+            legend.Spacing = 7;
+            Line("VUE PROVINCIALE", 12, muted, true);
+            var report = playtest.LastEncounter;
+            Line(report is null ? "En attente" : $"Bilan de H{report.Hour}", 21, Brushes.White, true);
+            var table = new Grid { ColumnDefinitions = new ColumnDefinitions("*,56,56") };
+            legend.Children.Add(table);
+
+            // Un tiret distingue le bilan absent d'une heure achevée à zéro.
+            void Row(string name, string a, string b)
+            {
+                int row = table.RowDefinitions.Count;
+                table.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+                void Cell(int column, string value, IBrush color)
+                {
+                    var text = Label(value, 13, column > 0);
+                    text.Foreground = color;
+                    text.Margin = new Thickness(0, 3);
+                    if (column > 0) text.TextAlignment = TextAlignment.Right;
+                    Grid.SetRow(text, row);
+                    Grid.SetColumn(text, column);
+                    table.Children.Add(text);
+                }
+                Cell(0, name, muted);
+                Cell(1, a, Azure);
+                Cell(2, b, Amber);
+            }
+            void Count(string name, Func<TacticalSideReport, int> read) =>
+                Row(name, report is null ? "—" : read(report.Azure).ToString("N0"),
+                          report is null ? "—" : read(report.Amber).ToString("N0"));
+
+            Row("Division", "Azur", "Ambre");
+            Count("Compagnies actives", s => s.ActiveCompanies);
+            Count("Salves", s => s.Salvos);
+            Count("Tués", s => s.Killed);
+            Count("Blessés", s => s.Wounded);
+            Count("Disponibles", s => s.Available);
+            legend.Children.Add(new Separator());
+            Line("◆   Salve ou perte à cette heure", 13, Brushes.White, true);
+            Line("◎   Réserve suivie • Azur", 13, Azure, true);
+            Line(playtest.Tracking.Sector, 13, muted);
+        }
+        else
+        {
+            Line("VUE PROVINCIALE", 12, muted, true);
+            Line($"{overview.Markers.Count} compagnies", 22, Brushes.White, true);
+            Line($"●   Division Azur      {azureCount}", 15, Azure, true);
+            Line($"●   Division Ambre   {overview.Markers.Count - azureCount}", 15, Amber, true);
+            legend.Children.Add(new Separator());
+            Line("◎   COMPAGNIE SUIVIE", 12, Brushes.White, true);
+            Line(playtest.Tracking.Formation, 13, muted);
+            Line(playtest.Tracking.Sector, 17, Azure, true);
+            Line("Bois en vert   ·   Courbes de 10 m", 12, muted);
+        }
 
         _province.Content = new Border
         {
@@ -398,6 +463,18 @@ public sealed class TacticalBattleWindow : Window
                 // Tracer le cercle avant les points pour ne masquer aucun voisin.
                 var tracked = overview.Markers.Single(m => m.IsTracked);
                 dc.DrawEllipse(null, new Pen(Brushes.White, 1.6), Project(tracked.Position), 8, 8);
+
+                // Un repère par compagnie impliquée. Garder les points à leur position physique.
+                foreach (var m in overview.Markers.Where(m => m.Involved))
+                {
+                    var p = Project(m.Position);
+                    var top = m.SameDivision ? new Point(p.X, p.Y - 15) : new Point(p.X - 13, p.Y + 5);
+                    dc.DrawLine(new Pen(Brushes.White, 1), p, top);
+                    using (dc.PushTransform(Matrix.CreateRotation(Math.PI / 4) *
+                        Matrix.CreateTranslation(top.X, top.Y)))
+                        dc.FillRectangle(m.SameDivision ? Azure : Amber, new Rect(-3, -3, 6, 6));
+                }
+                
                 var selectedEdge = new Pen(Brushes.White, 0.9);
                 var edge = new Pen(sea, 0.65);
                 foreach (var marker in overview.Markers)

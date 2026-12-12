@@ -9259,7 +9259,7 @@ La démo de province permet de situer la compagnie sur le relief dès l’ouvert
 
 Le premier rendu laissait apparaître un contour hexagonal dans la clairière. `DrawTerrain` adoucit la lisière en tenant compte des échantillons voisins pour calculer la teinte. Des courbes tous les 2 m rendent la pente plus lisible. La recette contrôle la distinction entre la clairière et le bois ainsi que la présence de ces courbes. Le calcul du sol et le couvert de la simulation restent inchangés.
 
-# COMMIT #
+# COMMIT 06111b2ad8901312187823ebee69dbd38d7dd883 #
 ### Client — Vue d’ensemble de la bataille provinciale
 
 Dans la démo de province, on peut passer du suivi local de la compagnie à une carte de toute la province. La vue Débogage distingue les deux divisions et permet de retrouver la compagnie suivie à la même heure dans les deux vues.
@@ -9284,3 +9284,30 @@ Dans `TacticalBattleWindow`, la bascule masque ou réaffiche les contrôles loca
 **Correctifs Post build et tests**
 
 Sur le premier rendu, un rayon commun calculé pour deux compagnies distantes de 200 m rendait tous les marqueurs trop petits. `RouteView` réduit désormais le rayon en fonction du voisin le plus proche de chaque compagnie. Le point suivi conserve un bord blanc et un cercle de repérage. La recette vérifie les deux centres et la surface colorée de la paire à H8 dans les deux tailles de fenêtre.
+
+# COMMIT #
+### Client — Premier affrontement observable Azur–Ambre
+
+Dans Démo Tactique, la rencontre Azur–Ambre ouvre la carte provinciale sur une seconde situation de départ. On peut suivre les échanges heure par heure tout en retrouvant l’avance de la réserve. Le bouton Bataille de province conserve le scénario d’origine.
+
+**Règle et modifications**
+
+La fabrique `TacticalPlaytestFactory` reprend la création de la province et des divisions de `TacticalDemoScenario`. Le client et les tests lancent ainsi le même scénario. Pour la rencontre, la fabrique fournit à `TacticalAdvancePlaytest` la référence de la division Ambre. Après vérification de la préparation, le scénario modifie un seul placement avant le rattachement. La compagnie conserve ses parents et ses ressources. L’objectif de la réserve d’Azur reste identique.
+
+Après chaque tick, `TacticalEncounterHour.Capture` vérifie que le résultat de l’orchestrateur, les événements exécutés et les pertes appliquées portent la même heure. Les compagnies actives sont comptées par référence au sein de leur division. Les tués et les blessés sont rattachés à la compagnie qui subit les pertes. `Division.GetCurrentResourceTotals()` fournit les disponibles après application. La lecture ne modifie aucun effectif.
+
+`TacticalAdvancePlaytest.CaptureOverview` reporte sur chaque marqueur la participation de cette heure. `TacticalBattleWindow.ShowProvince` affiche le bilan par division et `RouteView` repère les compagnies qui ont exécuté une salve ou subi une perte. À H0, les tirets distinguent l’absence de bilan d’une heure calme. La bascule conserve l’heure et Recommencer reprend le scénario choisi.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl` | Comparer les deux départs et retrouver les deux compagnies de l’échange de H1 sans déplacer la réserve. |
+| `AdvancePlaytestEncounterReplaysEachHourAlongsideTheAdvance` | Rejouer la rencontre jusqu’à l’arrivée et comparer les bilans et positions à chaque heure. |
+| `AdvancePlaytestEncounterReadsAppliedLossesOnceAndClearsTheNextHour` | Distinguer une compagnie de ses deux événements, lire les pertes du bon côté une seule fois et vérifier l’heure calme qui suit un refus. |
+| `AdvancePlaytestEncounterRejectsMixedHours` | Écarter un résultat ou une phase de l’heure précédente. |
+| Recette Avalonia en copie | Contrôler les boutons, les deux colonnes, les repères, la bascule et la répétition de la rencontre. |
+
+**Correctifs Post build et tests**
+
+Sur le premier rendu, le losange d’Ambre se confondait avec un point voisin. `RouteView` décale les deux losanges dans des directions différentes et relie chacun à sa compagnie. La recette contrôle leur couleur et leur emplacement dans les deux tailles de fenêtre. Le test du placement utilise directement le prédicat de `Assert.Single` pour lever l’avertissement xUnit2031.
