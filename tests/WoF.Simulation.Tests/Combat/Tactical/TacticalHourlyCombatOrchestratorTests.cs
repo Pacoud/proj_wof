@@ -26,7 +26,8 @@ public sealed class TacticalHourlyCombatOrchestratorTests
     private static Division MakeDivision(
         Country country,
         Province province,
-        bool withReserve = false)
+        bool withReserve = false,
+        bool withRegiment = false)
     {
         var division = new Division(
             $"{country.Name} Division",
@@ -65,7 +66,16 @@ public sealed class TacticalHourlyCombatOrchestratorTests
                     ammunition: new AmmunitionTotals(smallArms: 1000))));
         }
 
-        division.AddBattalion(battalion);
+        if (withRegiment)
+        {
+            var regiment = new Regiment(1, "Régiment témoin");
+            regiment.AddBattalion(battalion);
+            division.AddRegiment(regiment);
+        }
+        else
+        {
+            division.AddBattalion(battalion);
+        }        
         division.EnableHierarchicalResources();
 
         return division;
@@ -2544,14 +2554,15 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         BattleSector Destination,
         BattleSector Disconnected);
 
-    private static AdvanceScenario CreateAdvanceScenario(bool movementEnabled = true)
+    private static AdvanceScenario CreateAdvanceScenario(
+            bool movementEnabled = true,
+            bool withRegiment = false)
     {
         var engine = new SimulationEngine();
         var azur = new Country(1, "Azur");
         var ambre = new Country(2, "Ambre");
         var province = new Province(1, "Province témoin");
-        var friendly = MakeDivision(azur, province, withReserve: true);
-        var opposing = MakeDivision(ambre, province);
+        var friendly = MakeDivision(azur, province, withReserve: true, withRegiment: withRegiment);        var opposing = MakeDivision(ambre, province);
         engine.AddDivision(friendly);
         engine.AddDivision(opposing);
         engine.DeclareWar(azur, ambre);
@@ -2755,6 +2766,189 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
         Assert.True(s.Orchestrator.TryOrderAdvance(
             s.Battalion, s.Company, s.Destination, s.Engine.Clock.CurrentHour));
+    }
+
+        // Même bataille pour le réseau, le mouvement et les ticks du moteur.
+    private static (TacticalRegimentalOrderRelay Relay, TacticalRegimentalOrder Order,
+        TacticalCommunicationLink LastLink) CreateAdvanceRelay(
+        AdvanceScenario s, TacticalCommunicationNetwork network)
+    {
+        var battalion = s.Battalion;
+        var regiment = battalion.ParentRegiment!;
+        var division = regiment.ParentDivision!;
+        var order = new TacticalRegimentalOrder(division, regiment, battalion, s.Destination);
+        var middle = network.ForRegiment(regiment);
+        network.AddDirectedLink(network.ForDivision(division), middle,
+            TacticalCommunicationMedium.Courier, delayMinutes: 7);
+        var lastLink = network.AddDirectedLink(middle, network.ForBattalion(battalion),
+            TacticalCommunicationMedium.Courier, delayMinutes: 11);
+        return (new TacticalRegimentalOrderRelay(new TacticalMessageRouter(network)), order, lastLink);
+    }
+
+    [Theory]
+    [InlineData(60, 67, 78, 2)]
+    [InlineData(101, 108, 119, 2)]
+    [InlineData(102, 109, 120, 2)]
+    [InlineData(103, 110, 121, 3)]
+    public void ReceivedAdvanceMovesOnlyTheDesignatedCompanyOnTheNextTick(
+        long sent, long atRegiment, long atBattalion, long hour)
+    {
+        var s = CreateAdvanceScenario(withRegiment: true);
+        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
+        var (relay, order, _) = CreateAdvanceRelay(s, network);
+        var chosen = s.OtherCompany; // La seconde compagnie, décalée de 20 m.
+        var departure = s.Geometry.GetPosition(chosen)!.Point;
+        var stationary = s.Geometry.GetPosition(s.Company)!.Point;
+        var execution = s.Orchestrator.ReactionExecution!;
+
+        // À l'ouverture H1, puis à chaque heure précédant la remise.
+        Assert.Equal(1L, s.Engine.Clock.CurrentHour);
+        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
+        Assert.True(relay.Issue(order, sent));
+        while (s.Engine.Clock.CurrentHour < hour)
+        {
+            s.Engine.Tick();
+            Assert.Empty(execution.PendingMovements);
+            if (s.Engine.Clock.CurrentHour < hour)
+                Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
+        }
+
+        var result = Assert.IsType<TacticalReceivedAdvanceResult>(
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
+        Assert.Same(order, result.Receipt.Order);
+        Assert.Equal(atRegiment, result.Receipt.RegimentReceivedMinute);
+        Assert.Equal(atBattalion, result.Receipt.BattalionReceivedMinute);
+        Assert.Same(chosen, result.Company);
+        Assert.Equal(hour, result.ProcessedHour);
+        Assert.True(result.Accepted);
+        var movement = Assert.Single(execution.PendingMovements);
+        Assert.Same(chosen, movement.Company);
+        Assert.Same(order.Sector, movement.Destination);
+        Assert.Equal(hour, movement.IssuedHour);
+        Assert.True(chosen.IsInTransit);
+        Assert.Equal(departure, s.Geometry.GetPosition(chosen)!.Point);
+        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, chosen));
+
+        // Sur ce trajet oblique, vérifier la progression vers le secteur assigné.
+        s.Engine.Tick();
+        Assert.Equal(hour + 1, s.Engine.Clock.CurrentHour);
+        Assert.Same(movement, Assert.Single(execution.PendingMovements));
+        var target = s.Geometry.GetSectorCenterPoint(order.Sector);
+        var position = s.Geometry.GetPosition(chosen)!.Point;
+        Assert.True(position.HorizontalDistanceTo(target) < departure.HorizontalDistanceTo(target));
+        Assert.Same(s.Battalion, chosen.Company.ParentBattalion);
+        Assert.Equal(stationary, s.Geometry.GetPosition(s.Company)!.Point);
+        Assert.False(s.Company.IsInTransit);
+    }
+
+    [Fact]
+    public void ReceivedAdvanceConsumesOnlyTheRefusedOrderBeforeANewDestination()
+    {
+        var s = CreateAdvanceScenario(withRegiment: true);
+        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
+        var (relay, order, _) = CreateAdvanceRelay(s, network);
+        var unreachable = order with { Sector = s.Disconnected };
+        Assert.True(relay.Issue(unreachable, 60));
+        Assert.True(relay.Issue(order, 61));
+        s.Engine.Tick();
+        s.Engine.Tick(); // Le scénario ne traite la file qu'à H3.
+
+        var refused = Assert.IsType<TacticalReceivedAdvanceResult>(
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+        Assert.Same(unreachable, refused.Receipt.Order);
+        Assert.False(refused.Accepted);
+        Assert.False(s.Company.IsInTransit);
+        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
+
+        var accepted = Assert.IsType<TacticalReceivedAdvanceResult>(
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+        Assert.Same(order, accepted.Receipt.Order);
+        Assert.Equal(79L, accepted.Receipt.BattalionReceivedMinute);
+        Assert.Equal(3L, accepted.ProcessedHour);
+        Assert.True(accepted.Accepted);
+        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+    }
+
+    [Fact]
+    public void ReceivedAdvanceIsConsumedWhenMovementIsDisabled()
+    {
+        var s = CreateAdvanceScenario(movementEnabled: false, withRegiment: true);
+        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
+        var (relay, order, _) = CreateAdvanceRelay(s, network);
+        Assert.True(relay.Issue(order, 60));
+        s.Engine.Tick();
+
+        var result = Assert.IsType<TacticalReceivedAdvanceResult>(
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+        Assert.False(result.Accepted);
+        Assert.Same(order, result.Receipt.Order);
+        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+        Assert.False(s.Company.IsInTransit);
+    }
+
+    [Fact]
+    public void ReceivedAdvanceWaitsForTheCorrectBattleAndCompany()
+    {
+        var s = CreateAdvanceScenario(withRegiment: true);
+        var battle = s.Orchestrator.Battle;
+        using var network = new TacticalCommunicationNetwork(battle);
+        var (relay, order, _) = CreateAdvanceRelay(s, network);
+        Assert.True(relay.Issue(order, 60));
+        s.Engine.Tick();
+        relay.Step(120); // La réception est déjà dans la file.
+
+        var other = CreateAdvanceScenario();
+        other.Engine.Tick(); // Même heure, autre bataille.
+        var opponent = battle.FindDeployment(s.OpposingBattalion.Companies[0])!;
+        Assert.Equal(s.Battalion.Id, s.OpposingBattalion.Id);
+        var duplicate = new CompanyDeployment(
+            battle, s.Company.Company, s.Company.Sector, s.Company.Role);
+        Assert.Throws<InvalidOperationException>(() =>
+            relay.ProcessNextAdvance(other.Orchestrator, s.Battalion, s.Company));
+        Assert.Throws<InvalidOperationException>(() =>
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, opponent));
+        Assert.Throws<InvalidOperationException>(() =>
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, duplicate));
+
+        var result = Assert.IsType<TacticalReceivedAdvanceResult>(
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+        Assert.Same(order, result.Receipt.Order);
+        Assert.True(result.Accepted);
+    }
+
+    [Fact]
+    public void ReceivedAdvanceIsNotTakenAfterTheEngagementEnds()
+    {
+        var s = CreateAdvanceScenario(withRegiment: true);
+        var battle = s.Orchestrator.Battle;
+        using var network = new TacticalCommunicationNetwork(battle);
+        var (relay, order, _) = CreateAdvanceRelay(s, network);
+        Assert.True(relay.Issue(order, 60));
+        s.Engine.Tick();
+        relay.Step(120);
+        Assert.True(battle.Engagement.End(null, s.Engine.Clock.CurrentHour));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+        Assert.Same(order, relay.TakeReceived(s.Battalion)?.Order);
+        Assert.False(s.Company.IsInTransit);
+    }
+
+    [Fact]
+    public void ReceivedAdvanceRequiresDeliveryBeyondTheRegiment()
+    {
+        var s = CreateAdvanceScenario(withRegiment: true);
+        using var network = new TacticalCommunicationNetwork(s.Orchestrator.Battle);
+        var (relay, order, lastLink) = CreateAdvanceRelay(s, network);
+        Assert.True(relay.Issue(order, 60));
+        relay.Step(67);
+        Assert.Equal(67L, relay.GetRegimentReceivedMinute(order.Regiment, order));
+        network.SetOperational(lastLink, false);
+        s.Engine.Tick();
+
+        Assert.Null(relay.ProcessNextAdvance(s.Orchestrator, s.Battalion, s.Company));
+        Assert.Empty(s.Orchestrator.ReactionExecution!.PendingMovements);
+        Assert.False(s.Company.IsInTransit);
     }
 
 }

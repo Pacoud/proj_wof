@@ -9131,7 +9131,7 @@ Un scénario peut maintenant confier à un bataillon un déplacement de compagni
 | `AdvanceLeavesTheOrderSlotAvailableWhileTheCompanyIsRouted` | Vérifier le refus en déroute et la possibilité d’un ordre après ralliement. |
 | `AdvanceRequiresTheCurrentBattleHour` | Vérifier le refus d’un ordre daté du passé ou du futur et l’acceptation à l’heure courante. |
 
-# COMMIT #
+# COMMIT 195e78c04faefda4b23a14279d4da9d63c4a4533 #
 ### Combat — De la division au bataillon, via le régiment
 
 Un scénario peut maintenant faire descendre un ordre d’avance de la division vers un bataillon par son régiment. Les deux destinataires ont chacun leur minute de réception.
@@ -9158,3 +9158,31 @@ Le relais trie les échéances égales par l’ordre de mise en file. Il ajoute 
 **Correctifs Post build et tests**
 
 La mutation inversant les échéances égales survivait avec deux inversions successives, une à chaque étape de remise. Le test `OrdersWithDifferentRegimentReceiptsKeepTheirOrderAtACommonBattalionDeadline` utilise deux minutes de réception au régiment et une seule échéance commune au bataillon. Il vérifie ainsi le départage de la file à la remise finale.
+
+# COMMIT #
+### Combat — De l’ordre reçu à la première avance
+
+Le scénario suit désormais le même ordre de la division jusqu’au premier déplacement de la compagnie du bataillon désignée par le scénario. Il conserve les deux dates de remise et permet de distinguer la mise en transit du premier changement de position.
+
+**Règle et modifications**
+
+Le scénario appelle `TacticalRegimentalOrderRelay.ProcessNextAdvance` à l’ouverture ou après le retour du tick. Il fournit l’orchestrateur, le bataillon destinataire et le déploiement choisi. Le relais vérifie l’identité de la bataille active, puis `TacticalBattle.ContainsDeployment` et le rattachement physique de la compagnie par référence. Une erreur de configuration laisse la réception en file.
+
+Le relais lit l’heure de `TacticalHourlyCombatOrchestrator.LastResult` ou l’heure d’ouverture. Il appelle `Step` jusqu’à la minute correspondante, frontière incluse. Une remise à la minute 78 ou 120 permet ainsi un enregistrement à H2, avec un premier mouvement à H3. Une remise à la minute 121 attend H3 et le premier mouvement passe à H4.
+
+`TakeReceived` retire au plus une réception du bataillon. Le relais transmet son secteur, la compagnie désignée et l’heure de traitement à `TryOrderAdvance`. Le résultat `TacticalReceivedAdvanceResult` associe la réception originale au déploiement et à la décision. Une absence de réception donne un résultat nul. Un mouvement refusé laisse une décision consultable par l’appelant et consomme la réception. Une nouvelle tentative exige un nouvel ordre.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `ReceivedAdvanceMovesOnlyTheDesignatedCompanyOnTheNextTick` | Suivre l’ordre et la deuxième compagnie aux minutes 78, 119, 120 et 121, jusqu’au premier rapprochement du secteur. |
+| `ReceivedAdvanceConsumesOnlyTheRefusedOrderBeforeANewDestination` | Traiter à H3 deux ordres déjà livrés, refuser le secteur isolé puis accepter le nouvel ordre sans antidater son traitement. |
+| `ReceivedAdvanceIsConsumedWhenMovementIsDisabled` | Distinguer une tentative refusée d’une file vide, sans nouvelle tentative. |
+| `ReceivedAdvanceWaitsForTheCorrectBattleAndCompany` | Corriger une erreur de bataille, de bataillon homonyme ou de déploiement et retrouver l’ordre intact. |
+| `ReceivedAdvanceIsNotTakenAfterTheEngagementEnds` | Garder une réception déjà livrée quand l’engagement se termine avant la décision. |
+| `ReceivedAdvanceRequiresDeliveryBeyondTheRegiment` | Vérifier qu’une coupure du dernier trajet empêche la mise en transit malgré la remise au régiment. |
+
+**Correctifs Post build et tests**
+
+Le premier essai du témoin attendait 80 m à vol d’oiseau. La deuxième compagnie part à 20 m de l’axe et le moteur applique le budget de 80 m à la liaison de 200 m avant d’interpoler sa position. Le témoin vérifie donc qu’elle reste immobile à l’enregistrement puis se rapproche du secteur au tick suivant, tandis que l’autre compagnie reste en place. La règle de déplacement est inchangée.

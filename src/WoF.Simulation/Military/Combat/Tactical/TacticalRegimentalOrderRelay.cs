@@ -13,6 +13,12 @@ internal sealed record TacticalRegimentalOrderReceipt(
     long RegimentReceivedMinute,
     long BattalionReceivedMinute);
 
+ internal sealed record TacticalReceivedAdvanceResult(
+    TacticalRegimentalOrderReceipt Receipt,
+    CompanyDeployment Company,
+    long ProcessedHour,
+    bool Accepted);
+
 /// <summary>
 /// Livre un ordre de la division au régiment, puis au bataillon.
 /// </summary>
@@ -113,6 +119,44 @@ internal sealed class TacticalRegimentalOrderRelay
             return receipt;
 
         return null;
+    }
+
+    /// <summary>
+    /// Appel explicite à l'ouverture ou après un cycle achevé.
+    /// Traite au plus un ordre pour le bataillon désigné.
+    /// </summary>
+    internal TacticalReceivedAdvanceResult? ProcessNextAdvance(
+        TacticalHourlyCombatOrchestrator orchestrator,
+        Battalion battalion,
+        CompanyDeployment company)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentNullException.ThrowIfNull(battalion);
+        ArgumentNullException.ThrowIfNull(company);
+
+        // Une erreur de scénario doit laisser la réception disponible.
+        var battle = _network.Battle;
+        if (!ReferenceEquals(orchestrator.Battle, battle)
+            || !battle.Engagement.IsActive
+            || !battle.ContainsDeployment(company)
+            || !ReferenceEquals(company.Company.ParentBattalion, battalion))
+        {
+            throw new InvalidOperationException(
+                "Expected an active battle and a deployed company of the recipient.");
+        }
+
+        // Step conserve les minutes réelles, y compris lors d'un rattrapage.
+        long hour = orchestrator.LastResult?.Hour ?? battle.Engagement.StartHour;
+        Step(checked(hour * 60));
+
+        var receipt = TakeReceived(battalion);
+        if (receipt is null)
+            return null;
+
+        // Un refus clôt la tentative. Seul un nouvel ordre peut la renouveler.
+        bool accepted = orchestrator.TryOrderAdvance(
+            battalion, company, receipt.Order.Sector, hour);
+        return new TacticalReceivedAdvanceResult(receipt, company, hour, accepted);
     }
 
     private bool Dispatch(Packet packet, TacticalCommunicationNode from, long minute)
