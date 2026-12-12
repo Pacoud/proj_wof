@@ -9311,3 +9311,28 @@ Après chaque tick, `TacticalEncounterHour.Capture` vérifie que le résultat de
 **Correctifs Post build et tests**
 
 Sur le premier rendu, le losange d’Ambre se confondait avec un point voisin. `RouteView` décale les deux losanges dans des directions différentes et relie chacun à sa compagnie. La recette contrôle leur couleur et leur emplacement dans les deux tailles de fenêtre. Le test du placement utilise directement le prédicat de `Assert.Single` pour lever l’avertissement xUnit2031.
+
+# COMMIT Correctif # 
+**Audit Azur–Ambre · A3 et A4 — Tirages et bilans horaires**
+
+L’audit de `b7c3aca` a mis en évidence un décalage d’un tirage entre deux suites voisines. Le pas utilisé pour espacer les graines était aussi celui du générateur. Une seconde question concernait le bilan resté à zéro pendant la rencontre. Il fallait suivre un cas de pertes réelles du début à la fin pour vérifier leur prise en compte.
+
+Dans `TacticalDirectFireSystem`, `SalvoSeed` et `TargetSeed` conservent la graine du premier événement de leur phase. Pour les suivants, `DeterministicRandom.Hash` mélange la graine, un domaine propre aux salves ou aux conséquences et le rang. Les tirages voisins ne démarrent plus systématiquement à un pas d’écart.
+
+`ResolvePersonnelLastPhase` cumule les contacts des trois groupes dans un dictionnaire indexé par référence de déploiement. La liste `targetOrder` garde l’ordre de première apparition des cibles. Deux compagnies de même numéro restent distinctes et les salves reçues par une même compagnie ne lui donnent qu’un rang. `ResolvePersonnelEffectsLastPhase` utilise ce rang pour calculer les conséquences.
+
+Les tests suivent les phases du cycle horaire jusqu’au débit du personnel par `TacticalPersonnelCasualtyApplier`. Ils rapprochent cette variation des totaux de `Division.GetCurrentResourceTotals()` et du bilan lu par `TacticalEncounterHour.Capture`. Une salve peut ne produire aucun contact individuel et un contact peut rester sans incapacité durable. Les probabilités de la rencontre restent inchangées.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `EncounterSalvoStreamsDoNotOverlap` | Détecter la reprise des nombres d’une salve voisine. |
+| `EncounterTargetStreamsDoNotOverlap` | Vérifier les suites attribuées aux cibles distinctes. |
+| `EncounterSeedsKeepFirstRankAndSeparateDomains` | Préserver le premier rang et vérifier les deux domaines de hachage aux rangs suivants. |
+| `EncounterNeighbouringBinomialSamplesAreWeaklyCorrelated` | Détecter une dépendance que les moyennes seules peuvent masquer. |
+| `EncounterTargetsFollowFirstAppearanceByReference` | Suivre trois événements vers deux cibles de même numéro et vérifier les graines réellement utilisées. |
+| `EncounterExtraCapturesLeaveTheReplayUnchanged` | Comparer heure par heure deux rencontres avec un nombre différent de lectures. |
+| `EncounterRealLossesReachTheCompanyExactlyOnce` | Retrouver les pertes du tick dans la compagnie physique et vérifier la stabilité des lectures. |
+| `EncounterThreeGroupsReachOnlyTheAffectedDivision` | Comparer les pertes des trois groupes aux totaux horaires et au bilan de la bonne division. |
+| `EncounterSalvoCanLeaveBothSidesIntact` | Conserver les effectifs quand les contacts restent sans incapacité durable. |

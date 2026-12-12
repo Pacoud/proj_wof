@@ -96,7 +96,10 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         double cohesionRecoveryPerHour = 0,
         int roundsPerWeapon = 3,
         TacticalDefenseProfile? defenseProfile = null,
-        SectorFeature sectorFeatures = SectorFeature.None)
+        SectorFeature sectorFeatures = SectorFeature.None,
+        bool secondShooter = false,
+        double woundedProbability = 0,
+        double testRadius = 10)
     {
         var engine = new SimulationEngine(cohesionRecoveryPerHour);
 
@@ -104,7 +107,7 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         var germany = new Country(2, "Germany");
         var province = new Province(1, "Battlefield");
 
-        var french = MakeDivision(france, province);
+        var french = MakeDivision(france, province, withReserve: secondShooter);
         var german = MakeDivision(germany, province);
 
         engine.AddDivision(french);
@@ -181,6 +184,15 @@ public sealed class TacticalHourlyCombatOrchestratorTests
                 reserve: 0,
                 exposedDepthMeters: 1));
 
+        if (secondShooter)
+        {
+            // Les cibles des trois événements doivent se succéder dans l’ordre B, A, B.
+            var extra = battle.DeployCompany(french.Battalions[0].Companies[1],
+                sector, CompanyDeploymentRole.FrontLine);
+            geometry.PlaceCompany(extra, new TacticalPoint(0, 10, 100),
+                facingDegrees: 90, frontageMeters: 20);
+            battle.PersonnelExposure.Set(extra, new TacticalPersonnelExposure(25, 0, 75, 20));
+        }
         var perception = new TacticalPerceptionState(battle);
         var signatures = new TacticalSignatureFrame(battle);
 
@@ -207,13 +219,13 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             hit: new TacticalHitProfile(
                 minimumDispersionMeters: 0.001,
                 dispersionAt100Meters: 0,
-                effectiveTargetRadiusMeters: 10),
+                effectiveTargetRadiusMeters: testRadius),
             defense: defenseProfile ?? new TacticalDefenseProfile(
                 1, 1, 1, 0, 0, 0),
 
                 effects: new TacticalPersonnelEffectProfile(
                 killedProbability,
-                woundedUnavailableProbability: 0),
+                woundedUnavailableProbability: woundedProbability),
                 maxWeaponsPerCompany: 10,
                 roundsPerWeapon: roundsPerWeapon,
                 baseSeed: 12345,
@@ -610,6 +622,232 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         Assert.Equal(100, reserve.Company.Composition!.Manpower.Current);
     }
 
+        // T1 et T2. On compare des suites prolongées. Un événement réel
+    // peut n'avoir besoin que du premier nombre de sa suite.
+    [Fact]
+    public void EncounterSalvoStreamsDoNotOverlap() =>
+        CheckStreams(TacticalDirectFireSystem.SalvoSeed);
+
+    [Fact]
+    public void EncounterTargetStreamsDoNotOverlap() =>
+        CheckStreams(TacticalDirectFireSystem.TargetSeed);
+
+    private static void CheckStreams(Func<ulong, int, ulong> derive)
+    {
+        for (int i = 0; i < 168; i++)
+        {
+            ulong phase = DeterministicRandom.Hash(12345, i);
+            var seen = new HashSet<ulong>();
+            for (int rank = 0; rank < 3; rank++)
+            {
+                ulong state = derive(phase, rank);
+                for (int draw = 0; draw < 8; draw++)
+                    Assert.True(seen.Add(DeterministicRandom.NextUInt64(ref state)));
+            }
+        }
+    }
+
+    [Fact]
+    public void EncounterSeedsKeepFirstRankAndSeparateDomains()
+    {
+        // Même entrée pour isoler l'effet du domaine.
+        const ulong seed = 42;
+        Assert.Equal(seed, TacticalDirectFireSystem.SalvoSeed(seed, 0));
+        Assert.Equal(seed, TacticalDirectFireSystem.TargetSeed(seed, 0));
+        for (int rank = 1; rank <= 2; rank++)
+        {
+            Assert.Equal(DeterministicRandom.Hash(seed, 0x53414C56, rank),
+                TacticalDirectFireSystem.SalvoSeed(seed, rank));
+            Assert.Equal(DeterministicRandom.Hash(seed, 0x45464654, rank),
+                TacticalDirectFireSystem.TargetSeed(seed, rank));
+        }
+    }
+
+    [Fact]
+    public void EncounterNeighbouringBinomialSamplesAreWeaklyCorrelated()
+    {
+        // Un défaut de dépendance peut laisser les deux moyennes intactes.
+        const int count = 100_000;
+        double sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ulong phase = DeterministicRandom.Hash(12345, i);
+            double x = TacticalImpactResolver.SampleBinomial(40, 0.1,
+                TacticalDirectFireSystem.SalvoSeed(phase, 0));
+            double y = TacticalImpactResolver.SampleBinomial(40, 0.1,
+                TacticalDirectFireSystem.SalvoSeed(phase, 1));
+            sx += x;
+            sy += y;
+            xx += x * x;
+            yy += y * y;
+            xy += x * y;
+        }
+
+        double r = (count * xy - sx * sy)
+            / Math.Sqrt((count * xx - sx * sx) * (count * yy - sy * sy));
+        Assert.InRange(sx / count, 3.96, 4.04);
+        Assert.InRange(sy / count, 3.96, 4.04);
+        Assert.InRange(Math.Abs(r), 0, 0.02);
+    }
+    [Fact]
+    public void EncounterTargetsFollowFirstAppearanceByReference()
+    {
+        var s = CreateScenario(secondShooter: true, killedProbability: 0.3, testRadius: 1);
+        s.Signatures.Set(s.French, new TacticalUnitSignature(
+            TacticalActivity.Stationary, TacticalConcealment.None));
+        Assert.Equal(s.French.Company.Id, s.German.Company.Id);
+        // Éviter les probabilités égales à 0 ou 1 dans ce témoin de dérivation.
+        s.Battle.PersonnelExposure.Set(s.French, new TacticalPersonnelExposure(25, 75, 0, 5));
+        s.Battle.PersonnelExposure.Set(s.German, new TacticalPersonnelExposure(25, 75, 0, 100));
+        s.Engine.Tick();
+
+        var fire = s.Battle.DirectFire;
+        var contacts = fire.LastPersonnelPhase!;
+        var effects = fire.LastPersonnelEffectsPhase!;
+        Assert.Collection(contacts.Events,
+            e => Assert.Same(s.German, e.RealTarget),
+            e => Assert.Same(s.French, e.RealTarget),
+            e => Assert.Same(s.German, e.RealTarget));
+        Assert.Collection(contacts.Targets,
+            t => Assert.Same(s.German, t.Target),
+            t => Assert.Same(s.French, t.Target));
+        Assert.Equal(contacts.Events[0].ContactEvents + contacts.Events[2].ContactEvents,
+            contacts.Targets[0].ContactEvents);
+
+        // Vérifier aussi les deux appels réels, au-delà des méthodes de dérivation.
+        for (int i = 0; i < contacts.Events.Count; i++)
+        {
+            var e = contacts.Events[i];
+            ulong seed = TacticalDirectFireSystem.SalvoSeed(contacts.Seed, i);
+            Assert.Equal(TacticalImpactResolver.SampleBinomial(
+                e.RoundsExpended, e.ProbabilityPerRound, seed), e.ContactEvents);
+        }
+        Assert.Equal(2, effects.Targets.Count);
+        for (int i = 0; i < contacts.Targets.Count; i++)
+        {
+            ulong seed = TacticalDirectFireSystem.TargetSeed(effects.Seed, i);
+            Assert.Equal(TacticalPersonnelEffectResolver.Resolve(contacts.Targets[i],
+                new TacticalPersonnelEffectProfile(0.3, 0), seed), effects.Targets[i]);
+        }
+    }
+
+    [Fact]
+    public void EncounterExtraCapturesLeaveTheReplayUnchanged()
+    {
+        using var first = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        using var replay = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        Assert.True(first.IsActive);
+        Assert.Null(first.LastEncounter);
+        Assert.Null(replay.LastEncounter);
+        for (int hour = 1; hour <= 32 && first.IsActive; hour++)
+        {
+            // Seule la deuxième partie reçoit ces lectures entre les heures.
+            _ = replay.Capture();
+            _ = replay.CaptureOverview();
+            first.Advance();
+            replay.Advance();
+            var report = Assert.IsType<TacticalEncounterReport>(first.LastEncounter);
+            Assert.Equal(hour, report.Hour);
+            Assert.Equal(report, replay.LastEncounter);
+            Assert.Equal(first.IsActive, replay.IsActive);
+            Assert.Equal(first.Tracking.Position, replay.Tracking.Position);
+            Assert.Equal(first.CaptureOverview().Markers.ToArray(),
+                replay.CaptureOverview().Markers.ToArray());
+        }
+    }
+        // Même lecture que dans la rencontre, alimentée par les phases du vrai tick.
+    private static TacticalEncounterReport ReadEncounter(Scenario s)
+    {
+        var fire = s.Battle.DirectFire;
+        long hour = s.Engine.Clock.CurrentHour;
+        Assert.Equal(hour, fire.LastPersonnelPhase?.Hour);
+        Assert.Equal(hour, fire.LastPersonnelEffectsPhase?.Hour);
+        var capture = TacticalEncounterHour.Capture(hour, s.FrenchDivision, s.GermanDivision,
+            s.Orchestrator.LastResult, fire.LastPhase, fire.LastCasualtyPhase);
+        Assert.NotNull(capture);
+        return capture.Report;
+    }
+
+    [Fact]
+    public void EncounterRealLossesReachTheCompanyExactlyOnce()
+    {
+        var s = CreateScenario(killedProbability: 0.3, woundedProbability: 0.4);
+        var pool = s.German.Company.Composition!.Manpower;
+        int before = pool.Current;
+        s.Engine.Tick();
+
+        var fire = s.Battle.DirectFire;
+        var contact = Assert.Single(fire.LastPersonnelPhase!.Events);
+        var effect = Assert.Single(fire.LastPersonnelEffectsPhase!.Targets);
+        var applied = Assert.Single(fire.LastCasualtyPhase!.Companies);
+        Assert.Same(s.German, contact.RealTarget);
+        Assert.Same(s.German, effect.Target);
+        Assert.Same(s.German, applied.Target);
+        Assert.True(contact.ContactEvents > 0);
+        Assert.Equal(contact.ContactEvents, effect.ContactEvents);
+        Assert.True(effect.Killed > 0 && effect.WoundedUnavailable > 0);
+        Assert.Equal(effect.Killed, applied.Casualties.KilledInAction);
+        Assert.Equal(effect.WoundedUnavailable, applied.Casualties.WoundedInAction);
+        int expected = before - effect.Killed - effect.WoundedUnavailable;
+        Assert.Equal((before, expected), (applied.AvailableBefore, applied.AvailableAfter));
+        Assert.Equal(expected, pool.Current);
+        var report = ReadEncounter(s);
+        Assert.Equal(expected, report.Amber.Available);
+        Assert.Equal(report, ReadEncounter(s));
+        Assert.Equal(expected, pool.Current);
+    }
+
+    [Fact]
+    public void EncounterThreeGroupsReachOnlyTheAffectedDivision()
+    {
+        // Répartition propre au test, pour exercer les trois groupes en une heure.
+        var s = CreateScenario(killedProbability: 0.3, woundedProbability: 0.4, testRadius: 1,
+            defenseProfile: new TacticalDefenseProfile(1, 1, 1, 0, 0, 0,
+                shelterInterceptionFraction: 0, reserveDepthMeters: 3, reserveDefiladeFraction: 0));
+        s.Battle.PersonnelExposure.Set(s.German, new TacticalPersonnelExposure(25, 35, 40, 200));
+        s.Engine.Tick();
+
+        var fire = s.Battle.DirectFire;
+        var e = Assert.Single(fire.LastPersonnelEffectsPhase!.Targets);
+        Assert.True(e.Killed + e.WoundedUnavailable > 0);
+        Assert.True(e.Sheltered.TotalOperationalCasualties > 0);
+        Assert.True(e.Reserve.TotalOperationalCasualties > 0);
+        int killed = e.Killed + e.Sheltered.Killed + e.Reserve.Killed;
+        int wounded = e.WoundedUnavailable + e.Sheltered.WoundedUnavailable + e.Reserve.WoundedUnavailable;
+        int remaining = 100 - killed - wounded;
+        var a = Assert.Single(fire.LastCasualtyPhase!.Companies);
+        Assert.Equal(e.Sheltered.TotalOperationalCasualties, a.ShelteredLosses);
+        Assert.Equal(e.Reserve.TotalOperationalCasualties, a.ReserveLosses);
+        Assert.Equal((killed, wounded), (a.Casualties.KilledInAction, a.Casualties.WoundedInAction));
+        var result = s.Orchestrator.LastResult!.Value;
+        Assert.Equal((killed, wounded), (result.Killed, result.Wounded));
+        var totals = s.GermanDivision.GetCurrentResourceTotals().Personnel;
+        Assert.Equal((killed, wounded, remaining),
+            (totals.KilledInAction, totals.WoundedUnavailable, totals.Available));
+        Assert.Equal(remaining, s.German.Company.Composition!.Manpower.Current);
+        var report = ReadEncounter(s);
+        Assert.Equal(new TacticalSideReport(1, 1, 0, 0, 100), report.Azure);
+        Assert.Equal(new TacticalSideReport(0, 0, killed, wounded, remaining), report.Amber);
+    }
+
+    [Fact]
+    public void EncounterSalvoCanLeaveBothSidesIntact()
+    {
+        // Le témoin produit des contacts sans incapacité durable.
+        var s = CreateScenario(killedProbability: 0);
+        s.Engine.Tick();
+        var fire = s.Battle.DirectFire;
+        Assert.Single(fire.LastPhase!.Events);
+        Assert.True(Assert.Single(fire.LastPersonnelPhase!.Events).ContactEvents > 0);
+        Assert.Equal(0, Assert.Single(fire.LastPersonnelEffectsPhase!.Targets).TotalOperationalCasualties);
+        Assert.Equal(0, Assert.Single(fire.LastCasualtyPhase!.Companies).Casualties.Total);
+        var report = ReadEncounter(s);
+        Assert.Equal(new TacticalSideReport(1, 1, 0, 0, 100), report.Azure);
+        Assert.Equal(new TacticalSideReport(0, 0, 0, 0, 100), report.Amber);
+        Assert.Equal(report, ReadEncounter(s));
+        Assert.Equal(100, s.German.Company.Composition!.Manpower.Current);
+    }
+    
     [Fact]
     public void Tick_AutomaticallyExecutesCompleteTacticalPipeline()
     {

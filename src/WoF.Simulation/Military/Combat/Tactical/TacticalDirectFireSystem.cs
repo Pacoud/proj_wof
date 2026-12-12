@@ -1,6 +1,7 @@
 
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military.Composition;
+using WoF.Simulation.Core;
 
 namespace WoF.Simulation.Military.Combat.Tactical;
 
@@ -329,7 +330,13 @@ internal sealed class TacticalDirectFireSystem
             TargetFacingDegrees: targetPosition.FacingDegrees);
     }
 
+    // Le rang zéro garde la graine fournie par sa phase.
+    // Les autres départs ne suivent plus le pas du générateur.
+    internal static ulong SalvoSeed(ulong seed, int index) =>
+        index == 0 ? seed : DeterministicRandom.Hash(seed, 0x53414C56, index);
 
+    internal static ulong TargetSeed(ulong seed, int index) =>
+        index == 0 ? seed : DeterministicRandom.Hash(seed, 0x45464654, index);
 
     private readonly record struct TargetGroupContacts(
         TacticalPersonnelGroupSummary FrontLine,
@@ -395,12 +402,14 @@ internal sealed class TacticalDirectFireSystem
         var totals = new Dictionary<CompanyDeployment, TargetGroupContacts>(
             ReferenceEqualityComparer.Instance);
 
+        var targetOrder = new List<CompanyDeployment>();
+
         for (int i = 0; i < _lastSnapshots.Length; i++)
         {
             var snapshot = _lastSnapshots[i];
 
-            ulong salvoSeed = unchecked(
-                seed + (ulong)i * 0x9E3779B97F4A7C15UL);
+            ulong salvoSeed = SalvoSeed(seed, i);
+
 
             var contact = TacticalPersonnelContactResolver.Resolve(
                 snapshot,
@@ -411,9 +420,15 @@ internal sealed class TacticalDirectFireSystem
             events[i] = contact;
 
             var salvo = TargetGroupContacts.From(contact);
-            totals[contact.RealTarget] = totals.TryGetValue(contact.RealTarget, out var current)
-                ? current.Add(salvo)
-                : salvo;
+            if (totals.TryGetValue(contact.RealTarget, out var current))
+            {
+                totals[contact.RealTarget] = current.Add(salvo);
+            }
+            else
+            {
+                totals.Add(contact.RealTarget, salvo);
+                targetOrder.Add(contact.RealTarget);
+            }
         }
 
         // Evaluation des personnes distinctes sur
@@ -423,11 +438,13 @@ internal sealed class TacticalDirectFireSystem
         var targets = new List<TacticalPersonnelTargetSummary>(
             totals.Count);
 
-        foreach (var entry in totals)
+        // Les conséquences utiliseront cet ordre de première apparition.
+        foreach (var target in targetOrder)
         {
-            var frontLine = entry.Value.FrontLine;
+            var groups = totals[target];
+            var frontLine = groups.FrontLine;
             targets.Add(new TacticalPersonnelTargetSummary(
-                Target: entry.Key,
+                Target: target,
                 ExposedPersonnel: frontLine.Personnel,
                 ContactEvents: frontLine.ContactEvents,
                 ExpectedDistinctPersonnel:
@@ -435,8 +452,8 @@ internal sealed class TacticalDirectFireSystem
                         frontLine.Personnel,
                         frontLine.ContactEvents))
             {
-                Sheltered = entry.Value.Sheltered,
-                Reserve = entry.Value.Reserve
+                Sheltered = groups.Sheltered,
+                Reserve = groups.Reserve
             });
         }
 
@@ -502,8 +519,8 @@ internal sealed class TacticalDirectFireSystem
                     "Effect target belongs to another tactical battle.");
             }
 
-            ulong targetSeed = unchecked(
-                seed + (ulong)i * 0x9E3779B97F4A7C15UL);
+            ulong targetSeed = TargetSeed(seed, i);
+
 
             results[i] = TacticalPersonnelEffectResolver.Resolve(
                 target,
