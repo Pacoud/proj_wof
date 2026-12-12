@@ -9061,7 +9061,7 @@ Une division qui arrive dans une province où une bataille tactique de province 
 | `ProvinceReinforcementWithNoMappedBorderWaitsWithoutPartialAdmission` | Vérifier qu’un bord absent déclenche l’attente et laisse la division entière hors de la bataille. |
 | `ProvinceReinforcementWaitsForItsWholeLotThenRetriesTheSameBorder` | Vérifier qu’une case libre sur deux ne suffit pas et que la relance pose les deux compagnies sur le bord d’origine. |
 
-# COMMIT #
+# COMMIT 4c5fed99310c501fb947def6e02c9d922f6589c4 #
 ### Combat — Une carte de bataille à cheval sur deux provinces
 
 Un scénario peut maintenant créer une carte commune avec deux bandes de provinces. Le même itinéraire peut partir d’une province et se terminer dans l’autre.
@@ -9108,7 +9108,7 @@ La fenêtre de démonstration tactique peut maintenant ouvrir un scénario auton
 
 La compilation du client a signalé `CS1061` sur l’appel à `AttachPreparedTacticalBattle`. La surcharge avec `out TacticalBattlefieldControlGauge` doit être publique pour que l’appel depuis `WoF.Client` soit accessible. Le correctif rétablit le mot-clé `public` prévu dans le bloc moteur.
 
-# COMMIT #
+# COMMIT 7ee74d93c9d40a29eac59edfaac7143f46bb6ae1 #
 ### Combat — Un premier ordre d’avance
 
 Un scénario peut maintenant confier à un bataillon un déplacement de compagnie vers un secteur désigné. La compagnie progresse au pas horaire et conserve son rattachement.
@@ -9130,3 +9130,31 @@ Un scénario peut maintenant confier à un bataillon un déplacement de compagni
 | `AdvanceRequiresTheActualDeploymentAndDestination` | Vérifier l’appartenance de la compagnie déployée et de la destination. |
 | `AdvanceLeavesTheOrderSlotAvailableWhileTheCompanyIsRouted` | Vérifier le refus en déroute et la possibilité d’un ordre après ralliement. |
 | `AdvanceRequiresTheCurrentBattleHour` | Vérifier le refus d’un ordre daté du passé ou du futur et l’acceptation à l’heure courante. |
+
+# COMMIT #
+### Combat — De la division au bataillon, via le régiment
+
+Un scénario peut maintenant faire descendre un ordre d’avance de la division vers un bataillon par son régiment. Les deux destinataires ont chacun leur minute de réception.
+
+**Règle et modifications**
+
+`TacticalRegimentalOrderRelay.Issue` vérifie les rattachements et l’appartenance du secteur au champ de bataille par référence. Le relais utilise `TacticalMessageRouter` pour faire parvenir le paquet au régiment. `Step` traite les liaisons arrivées à échéance et vérifie leur disponibilité. À la remise au régiment, le relais enregistre la minute, désigne le bataillon comme destinataire et calcule le trajet suivant à partir de cette minute, même lors d’un rattrapage.
+
+Le relais trie les échéances égales par l’ordre de mise en file. Il ajoute la réception à la file du bataillon destinataire, qui retire son ordre avec `TakeReceived`. Une rupture de transmission arrête l’envoi et conserve la trace d’une remise déjà faite au régiment. Le raccordement au moteur de déplacement viendra dans un autre lot.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+| --- | --- |
+| `OrderReachesEachRecipientAtItsScheduledMinute` | Vérifier les deux dates, au pas exact et en rattrapage, ainsi que la remise au seul bataillon destinataire. |
+| `TransitThroughTheBattalionDoesNotDeliverTheOrder` | Distinguer le passage physique par le bataillon de sa réception après le régiment. |
+| `InterruptedLinkDropsTheOrderDespiteTheDirectShortcut` | Vérifier qu’une coupure de l’un des deux trajets interrompt l’envoi, même avec un lien direct. |
+| `MissingFirstRoutePreventsIssue` et `MissingSecondRoutePreservesOnlyTheRegimentReceipt` | Vérifier le refus à l’émission et la conservation de la remise au régiment si le second trajet manque. |
+| `ReceiptCanBeTakenOnceAndTheSameOrderCannotBeIssuedAgain` | Vérifier le retrait unique et le refus d’une deuxième émission du même ordre. |
+| `DistinctOrdersDueAtTheSameMinuteKeepTheirIssueOrder` | Vérifier le départage stable d’ordres distincts de même contenu. |
+| `OrderRequiresTheActualDivisionRegimentAndBattalionChain` et `OrderRequiresTheActualSectorOfThisBattlefield` | Vérifier les rattachements et le secteur malgré des numéros identiques. |
+| `CommunicationUsesMinutesAtOrAfterTheBattleAndLastStep` | Vérifier l’ouverture de la bataille et la progression du temps des transmissions. |
+
+**Correctifs Post build et tests**
+
+La mutation inversant les échéances égales survivait avec deux inversions successives, une à chaque étape de remise. Le test `OrdersWithDifferentRegimentReceiptsKeepTheirOrderAtACommonBattalionDeadline` utilise deux minutes de réception au régiment et une seule échéance commune au bataillon. Il vérifie ainsi le départage de la file à la remise finale.
