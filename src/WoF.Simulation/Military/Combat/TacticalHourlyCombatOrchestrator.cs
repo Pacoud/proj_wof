@@ -1,4 +1,4 @@
-
+using WoF.Simulation.Core;
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military.Composition;
 using WoF.Simulation.Military.Organization;
@@ -362,6 +362,16 @@ internal sealed class TacticalHourlyCombatOrchestrator
         return movement.TryOrderAdvance(battalion, company, destination, issuedHour);
     }
 
+    // Chaque phase horaire utilise un domaine de hachage propre.
+    // Évite l'annulation XOR et le décalage Gamma au rang zéro entre phases et heures.
+    private const long PersonnelContactsPhaseDomain = 0x434E5443; // « CNTC »
+    private const long PersonnelEffectsPhaseDomain = 0x45464650;  // « EFFP »
+
+    internal static ulong PersonnelContactsPhaseSeed(ulong baseSeed, long hour) =>
+        DeterministicRandom.Hash(baseSeed, PersonnelContactsPhaseDomain, hour);
+
+    internal static ulong PersonnelEffectsPhaseSeed(ulong baseSeed, long hour) =>
+        DeterministicRandom.Hash(baseSeed, PersonnelEffectsPhaseDomain, hour);
 
     /// <summary>
     /// Controle les conditions connues avant
@@ -569,17 +579,13 @@ internal sealed class TacticalHourlyCombatOrchestrator
                 fireStart);
         }
 
-        ulong phaseSeed = unchecked(
-            _settings.BaseSeed
-            + (ulong)hour * 0x9E3779B97F4A7C15UL);
-
         // 4. Contacts entre projectiles et personnel.
         var contactsMark = timer?.Start();
 
         _battle.DirectFire.ResolvePersonnelLastPhase(
             _settings.Hit,
             _settings.Defense,
-            seed: phaseSeed ^ 0xA0761D6478BD642FUL);
+            seed: PersonnelContactsPhaseSeed(_settings.BaseSeed, hour));
 
         if (contactsMark is { } contactsStart)
         {
@@ -593,7 +599,7 @@ internal sealed class TacticalHourlyCombatOrchestrator
 
         _battle.DirectFire.ResolvePersonnelEffectsLastPhase(
             _settings.Effects,
-            seed: phaseSeed ^ 0xE7037ED1A0B428DBUL);
+            seed: PersonnelEffectsPhaseSeed(_settings.BaseSeed, hour));
 
         if (effectsMark is { } effectsStart)
         {

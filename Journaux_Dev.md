@@ -9337,7 +9337,7 @@ Les tests suivent les phases du cycle horaire jusqu’au débit du personnel par
 | `EncounterThreeGroupsReachOnlyTheAffectedDivision` | Comparer les pertes des trois groupes aux totaux horaires et au bilan de la bonne division. |
 | `EncounterSalvoCanLeaveBothSidesIntact` | Conserver les effectifs quand les contacts restent sans incapacité durable. |
 
-# COMMIT Correctif (Second) #
+# COMMIT Correctif (Second) d6469b0dfec70a8b7f5d15e4bc4d5d5c4331a21b #
 **Audit Azur–Ambre · A1, A2, A5, A6 et A7 — Réaction et décrochage des bataillons**
 
 La rencontre se poursuivait sans réaction collective visible. Les bataillons n’avaient aucun secteur prioritaire et la démo désactivait l’approbation des renforts. Le correctif distingue l’appel de la réserve, le repli du bataillon dans la province et la retraite de la division qui termine la rencontre.
@@ -9372,3 +9372,23 @@ La rencontre autorise `TacticalHourlyCombatOrchestrator` à soumettre chaque dem
 | `EncounterUnsafeExitLeavesTheBattleUntouched` | Conserver l’heure, les participants et l’historique quand la voisine devient hostile. |
 | `EncounterLossesAccumulateAcrossQuietHours` | Additionner séparément les tués et les blessés au fil des heures, y compris les heures calmes. |
 | `EncounterHistoryIsDatedAndReadOnlyAcrossReplays` | Comparer les transitions datées et les états des compagnies malgré des nombres de lectures différents. |
+
+# COMMIT #
+**Hygiène PRNG (A-03) et clôture documentaire `d6469b0` — Graines de phases horaires indépendantes**
+
+À la suite de l’audit indépendant de `d6469b0`, ce lot d’hygiène supprime la collision inter-phases et la corrélation inter-heures au rang zéro dans `TacticalHourlyCombatOrchestrator`, et clôt la passation temporaire Azur–Ambre avant le chantier d’architecture du commandement.
+
+**Règle et modifications**
+
+`TacticalHourlyCombatOrchestrator` introduit deux domaines de hachage distincts, `PersonnelContactsPhaseDomain` (`0x434E5443`, « CNTC ») et `PersonnelEffectsPhaseDomain` (`0x45464650`, « EFFP »), exposés via `PersonnelContactsPhaseSeed(ulong baseSeed, long hour)` et `PersonnelEffectsPhaseSeed(ulong baseSeed, long hour)`. Les deux méthodes délèguent à `DeterministicRandom.Hash(baseSeed, domaine, hour)` pour obtenir deux graines indépendantes à chaque heure.
+
+Dans `TacticalHourlyCombatOrchestrator.Run(long hour)`, l’ancien calcul `phaseSeed = _settings.BaseSeed + (ulong)hour * 0x9E3779B97F4A7C15UL` suivi de `^ 0xA0761D6478BD642FUL` et `^ 0xE7037ED1A0B428DBUL` est remplacé par des appels directs aux deux méthodes hachées. Comme `TacticalPersonnelContactResolver` et `TacticalPersonnelEffectResolver` réutilisent ces mêmes constantes XOR au rang zéro (où `SalvoSeed(seed, 0) == seed` et `TargetSeed(seed, 0) == seed`), le hachage par domaine garantit qu’aucune annulation XOR n’aligne `Salvo0.Sheltered` sur `Target0.Killed` et qu’aucun pas `Gamma` ne décale d’un rang les tirages `Target0.Killed` d’une heure sur la suivante. Le déterminisme et les dérivations par rang (`SALV`, `EFFT`) sont conservés. Les deux `[InlineData]` de `ExposureAfterPartialOrTotalLossIsCompletedBeforeTheNextFire` sont recalés (64 coups → 23 tués sur 25, 96 coups → 25 tués sur 25) pour garder exactement les cas de perte partielle et totale avec les nouvelles graines.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+|---|---|
+| `HourlyPhaseSeedsUseDistinctHashedDomains` | Vérifier les deux domaines `CNTC` et `EFFP` et la sensibilité des deux graines à `baseSeed` et `hour`. |
+| `RankZeroContactAndEffectStreamsDoNotCollideAcrossPhases` | Vérifier sur 168 heures l’absence de collision au rang zéro entre les flux de contacts et les flux d’effets après application des constantes XOR des résolveurs. |
+| `RankZeroConsecutiveHourKilledStreamsAreWeaklyCorrelated` | Détecter sur 100 000 paires d’heures consécutives toute réapparition du chevauchement par pas `Gamma` sur le flux `Target0.Killed`. |
+| `RunPassesHashedPhaseSeedsToPersonnelAndEffectPhases` | Confirmer de bout en bout que `Run` transmet bien les deux graines hachées distinctes et variables selon l’heure aux phases stockées dans `DirectFire`. |

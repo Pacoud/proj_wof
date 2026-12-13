@@ -347,16 +347,15 @@ public sealed class TacticalHourlyCombatOrchestratorTests
     
     // Complément horaire à partir de la répartition courante.
     [Theory]
-    [InlineData(8, 24, 19)]
-    [InlineData(9, 25, 18)]
+    [InlineData(8, 23, 19)]
+    [InlineData(12, 25, 18)]
     public void ExposureAfterPartialOrTotalLossIsCompletedBeforeTheNextFire(
         int roundsPerWeapon,
         int firstKilled,
         int nextExposed)
     {
         // H=2, graine de l'aide 12345 et 8 armes. Le tir atteint
-        // 24 exposés avec 64 coups et les 25 exposés avec 72 coups.
-        // Ce témoin isole la ligne. Le défilement maximal autorisé
+        // 23 exposés avec 64 coups et les 25 exposés avec 96 coups.
         // laisse zéro contact avec la réserve pour les deux cas testés.
         var defense = new TacticalDefenseProfile(
             1, 1, 1, 0, 0, 0,
@@ -689,6 +688,113 @@ public sealed class TacticalHourlyCombatOrchestratorTests
         Assert.InRange(sy / count, 3.96, 4.04);
         Assert.InRange(Math.Abs(r), 0, 0.02);
     }
+
+        [Fact]
+    public void HourlyPhaseSeedsUseDistinctHashedDomains()
+    {
+        const ulong baseSeed = 42;
+        const ulong highBitBase = baseSeed ^ (1UL << 62);
+        const long hour = 7;
+        const long highBitHour = hour | (1L << 60);
+
+        ulong contacts = TacticalHourlyCombatOrchestrator.PersonnelContactsPhaseSeed(baseSeed, hour);
+        ulong effects = TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(baseSeed, hour);
+
+        Assert.Equal(DeterministicRandom.Hash(baseSeed, 0x434E5443, hour), contacts);
+        Assert.Equal(DeterministicRandom.Hash(baseSeed, 0x45464650, hour), effects);
+        Assert.NotEqual(contacts, effects);
+        Assert.NotEqual(contacts, TacticalHourlyCombatOrchestrator.PersonnelContactsPhaseSeed(highBitBase, hour));
+        Assert.NotEqual(contacts, TacticalHourlyCombatOrchestrator.PersonnelContactsPhaseSeed(baseSeed, highBitHour));
+        Assert.NotEqual(effects, TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(highBitBase, hour));
+        Assert.NotEqual(effects, TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(baseSeed, highBitHour));
+    }
+
+    [Fact]
+    public void RankZeroContactAndEffectStreamsDoNotCollideAcrossPhases()
+    {
+        // Vérifie l'absence de collision au rang zéro avec les constantes XOR des resolveurs.
+        const ulong baseSeed = 12345;
+        const ulong c1 = 0xA0761D6478BD642FUL;
+        const ulong c2 = 0xE7037ED1A0B428DBUL;
+        const ulong c3 = 0x8EBC6AF09C88C6E3UL;
+
+        for (long hour = 1; hour <= 168; hour++)
+        {
+            ulong salvo0 = TacticalDirectFireSystem.SalvoSeed(
+                TacticalHourlyCombatOrchestrator.PersonnelContactsPhaseSeed(baseSeed, hour), 0);
+            ulong target0 = TacticalDirectFireSystem.TargetSeed(
+                TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(baseSeed, hour), 0);
+
+            ulong[] starts =
+            [
+                salvo0, salvo0 ^ c1, salvo0 ^ c2,
+                target0 ^ c1, target0 ^ c2, target0 ^ c3
+            ];
+
+            var seen = new HashSet<ulong>();
+            foreach (ulong start in starts)
+            {
+                ulong state = start;
+                for (int draw = 0; draw < 8; draw++)
+                    Assert.True(seen.Add(DeterministicRandom.NextUInt64(ref state)));
+            }
+        }
+    }
+
+    [Fact]
+    public void RankZeroConsecutiveHourKilledStreamsAreWeaklyCorrelated()
+    {
+        const ulong baseSeed = 12345;
+        const ulong c2 = 0xE7037ED1A0B428DBUL;
+        const int count = 100_000;
+        double sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
+
+        for (long hour = 1; hour <= count; hour++)
+        {
+            ulong a = TacticalDirectFireSystem.TargetSeed(
+                TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(baseSeed, hour), 0) ^ c2;
+            ulong b = TacticalDirectFireSystem.TargetSeed(
+                TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(baseSeed, hour + 1), 0) ^ c2;
+            double x = TacticalImpactResolver.SampleBinomial(40, 0.1, a);
+            double y = TacticalImpactResolver.SampleBinomial(40, 0.1, b);
+            sx += x;
+            sy += y;
+            xx += x * x;
+            yy += y * y;
+            xy += x * y;
+        }
+
+        double r = (count * xy - sx * sy)
+            / Math.Sqrt((count * xx - sx * sx) * (count * yy - sy * sy));
+        Assert.InRange(sx / count, 3.96, 4.04);
+        Assert.InRange(sy / count, 3.96, 4.04);
+        Assert.InRange(Math.Abs(r), 0, 0.02);
+    }
+
+    [Fact]
+    public void RunPassesHashedPhaseSeedsToPersonnelAndEffectPhases()
+    {
+        var s = CreateScenario(killedProbability: 0.3, woundedProbability: 0.3);
+        const ulong baseSeed = 12345;
+
+        s.Engine.Tick();
+        long h1 = s.Engine.Clock.CurrentHour;
+        ulong c1 = s.Battle.DirectFire.LastPersonnelPhase!.Seed;
+        ulong e1 = s.Battle.DirectFire.LastPersonnelEffectsPhase!.Seed;
+        Assert.Equal(TacticalHourlyCombatOrchestrator.PersonnelContactsPhaseSeed(baseSeed, h1), c1);
+        Assert.Equal(TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(baseSeed, h1), e1);
+        Assert.NotEqual(c1, e1);
+
+        s.Engine.Tick();
+        long h2 = s.Engine.Clock.CurrentHour;
+        ulong c2 = s.Battle.DirectFire.LastPersonnelPhase!.Seed;
+        ulong e2 = s.Battle.DirectFire.LastPersonnelEffectsPhase!.Seed;
+        Assert.Equal(TacticalHourlyCombatOrchestrator.PersonnelContactsPhaseSeed(baseSeed, h2), c2);
+        Assert.Equal(TacticalHourlyCombatOrchestrator.PersonnelEffectsPhaseSeed(baseSeed, h2), e2);
+        Assert.NotEqual(c1, c2);
+        Assert.NotEqual(e1, e2);
+    }
+    
     [Fact]
     public void EncounterTargetsFollowFirstAppearanceByReference()
     {
