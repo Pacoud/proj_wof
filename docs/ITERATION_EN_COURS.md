@@ -1,501 +1,1201 @@
-# WoF — Azur–Ambre · 1/2 · Tirages déterministes et cohérence des bilans
+# WoF — Azur–Ambre · 2/2 · Réaction et décrochage des bataillons
 
-[Reprise](ETAT_PROJET.md) · [Décision du 12 décembre 2026](CONCEPTION_CHAMP_DE_BATAILLE.md#L288) · [Déterminisme](CONCEPTION_WOF.md#L245)
+[Reprise](ETAT_PROJET.md) · [Décision du 12 décembre 2026](CONCEPTION_CHAMP_DE_BATAILLE.md#L292) · [Décrochage et fin d’engagement](CONCEPTION_WOF.md#L75)
 
-**Départ `b7c3aca3cabca863c124bd5eef9315cced94fdef`** sur `Combat_Refonte_Universel`. Le guide de la rencontre initiale reste dans `b7c3aca:docs/ITERATION_EN_COURS.md`.
+**Départ `edb823ad7dfb656af91ae4da17b9d367981687eb`** sur `Combat_Refonte_Universel`. Le premier guide reste consultable avec `git show edb823a:docs/ITERATION_EN_COURS.md`.
 
-## 1. Saisie et résultat attendu
+## 1. Saisie et comportement attendu
 
-La saisie du lot A3 et A4 a été vérifiée le 12 décembre 2026. Le guide conserve les blocs du moteur (§2), des tests (§3) et le complément au journal (§5). Le lot totalise six fichiers. Aucun changement dans le client, le générateur général ou les profils du jeu.
+Le créateur a validé le 12 décembre 2026 ce deuxième et dernier lot, exceptionnellement étendu à dix fichiers. Saisir les blocs C# des §2 à 7 puis le complément au journal du §9. Le guide, la Reprise et la conception du champ de bataille sont déjà mis à jour. Aucun fichier à créer. Conserver les imports, l’encodage et les fins de ligne de chaque fichier.
 
-Les numéros de ligne désignent le **commit de départ**. Après une insertion, suivre le nom de la méthode et les repères textuels. Conserver les fins de ligne des fichiers C#. Les trois derniers blocs vont à la suite dans l’ordre indiqué. Le §4 distingue les vérifications avant et après saisie.
+Les numéros de ligne désignent **le commit de départ**. Après les premières insertions, suivre les repères textuels. Deux blocs à la même ligne se saisissent à la suite dans l’ordre du guide. Les fragments qui ouvrent ou ferment une méthode sont à compiler une fois le fichier terminé.
 
-### Pourquoi les suites se chevauchent
+| Chemin de lecture | Ce qu’on doit pouvoir observer |
+|---|---|
+| Démo d’avance | Le témoin garde son unique avance scénarisée, sans attribution de secteurs prioritaires. |
+| Rencontre standard | Les bataillons réagissent à l’état de leur secteur. Un renfort peut suffire à empêcher un décrochage. |
+| Rencontre → H0 → « Essayer avec Azur éprouvé » | La première compagnie de front du premier bataillon d’Azur commence à 75 de cohésion et sa réserve à 0. Seules ces deux conditions initiales changent. La réserve peut récupérer avant son engagement. |
+| « Ordonner la retraite d’Azur (+1 h) » | L’ordre de division consomme une dernière heure si le départ est autorisé. L’historique conserve la bataille complète. |
 
-Dans [TacticalDirectFireSystem.cs:402–409](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L402), la graine suivante se trouve un pas plus loin dans la même suite. [DeterministicRandom.cs:17–26](../src/WoF.Simulation/Core/DeterministicRandom.cs#L17) avance exactement de ce pas avant chaque tirage. Ainsi, si la première suite commence par A, B, C, la suivante commence par B, C. Cette égalité se voit en prolongeant les suites, même si les événements du jeu consomment chacun un seul nombre. [Le calcul des graines par cible](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L505) reprend la même formule.
+**A1 et A2.** [TacticalBattalionAssessmentSystem.cs:167–209](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L167) distingue la capacité de la première ligne du secteur et la cohésion pondérée du bataillon. Les [seuils du profil, TacticalHourlyCombatSettings.cs:76–85](../src/WoF.Simulation/Military/Combat/Tactical/TacticalHourlyCombatSettings.cs#L76), restent inchangés. La première attribution suit le placement d’Ambre dans [TacticalAdvancePlaytest.cs:246–273](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L246).
 
-Le rang zéro garde la graine fournie par sa phase. Pour les autres rangs, [le hachage du projet](../src/WoF.Simulation/Core/DeterministicRandom.cs#L83) mélange la graine, le domaine et le rang. Les salves sont déjà rangées dans [la liste des événements exécutés](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L240). Pour leurs conséquences, il faut attribuer un seul rang à chaque cible distincte, même en cas de numéro local commun. Exemple pour trois événements reçus par B, A et B, les deux bilans de cible sont B puis A.
+**Pourquoi attendre deux heures après le renfort.** [TacticalBattalionReactionState.cs:137–163](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L137) peut maintenir une rupture confirmée pendant le rétablissement. Dès que la réserve devient première ligne, [TacticalBattalionReactionState.cs:193–230](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L193) peut émettre une demande de retrait. La rencontre mesure donc à nouveau la capacité pendant deux heures consécutives **strictement sous 30 %**, après l’arrivée effective. Toute heure à 30 % ou davantage interrompt cette série. Un mouvement en cours empêche un deuxième départ.
 
-### Ce que voit le créateur
+**A5.** L’avance est régie par [TacticalReactionExecutionState.cs:208–234](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L208) et la consommation de sa réception par [TacticalRegimentalOrderRelay.cs:152–159](../src/WoF.Simulation/Military/Combat/Tactical/TacticalRegimentalOrderRelay.cs#L152). Conserver ces deux règles. Le renfort passe par [TacticalHourlyCombatOrchestrator.cs:762–834](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L762). Le repli collectif est un ordre distinct du scénario. La décision individuelle de [TacticalReactionExecutionState.cs:333–374](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L333) reste disponible pour ses appelants.
 
-Dans **Démo Tactique → Rencontre Azur–Ambre**, avancer jusqu’à H32. Les compteurs de pertes peuvent encore rester à zéro. Pour distinguer un résultat possible d’une perte oubliée, suivre les contacts individuels, les effets calculés, les pertes appliquées, les disponibles et le bilan de la même heure. Les trois derniers tests contrôlent cette chaîne avec les phases réelles du moteur. Ils complètent [le test de lecture sur rapports construits](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L555).
+**A6.** [SimulationEngine.cs:66–98](../src/WoF.Simulation/Core/SimulationEngine.cs#L66) traite les engagements puis détecte de nouveau les divisions présentes. Le départ doit être physique avant cette détection. [EngagementSystem.cs:1084–1143](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L1084) clôture, archive et libère les participants. [SimulationEngine.cs:429–446](../src/WoF.Simulation/Core/SimulationEngine.cs#L429) attribue déjà la province au vainqueur. Conserver ces traitements et la distinction entre la fin de la bataille et l’arrivée ultérieure dans la province amie.
 
-## 2. src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs
+**A7.** Conserver les cinq lignes horaires de [TacticalBattleWindow.cs:381–386](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L381). Le panneau ajoute des valeurs datées et des cumuls. La mémoire des 24 dernières transitions appartient à la démo. Consulter la carte ne fait jamais avancer le temps.
 
-**Bloc 1** · [ligne 1](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L1)
+## 2. src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs
 
-Remplacer la première ligne vide par cet import.
+### Bloc 1 · Lever la mission
+
+[TacticalBattalionAssessmentSystem.cs:72](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L72) · **Avant la ligne 72.** Après `SetPrioritySector`, permettre au scénario de lever la mission une fois le décrochage accepté.
 
 ```csharp
-using WoF.Simulation.Core;
+    // La prochaine évaluation ne réclamera plus de réserve pour un front abandonné.
+    internal void ClearPrioritySector(Battalion battalion)
+    {
+        if (!_battle.Engagement.IsActive || _battle.GetBattalionDeployments(battalion).Count == 0)
+            throw new InvalidOperationException("No active deployment for this battalion.");
+
+        _priorities.Remove(battalion);
+    }
 ```
 
-**Bloc 2** · [avant la ligne 334](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L334)
+## 3. src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs
 
-Insérer avant `TargetGroupContacts`. Les deux méthodes internes servent aussi aux tests sur les suites de nombres. Les constantes correspondent à « SALV » et « EFFT ». Le rang est celui de la salve exécutée ou de la cible distincte, à partir de zéro.
+### Bloc 2 · Préparer un mouvement sans le démarrer
+
+[TacticalReactionExecutionState.cs:399](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L399) · **Avant la ligne 399.** Entre la signature de `EnqueueMovement` et son accolade ouvrante, insérer ce bloc. Le corps d’origine devient celui de `PrepareMovement`. Les ordres individuels conservent leur chemin d’exécution.
 
 ```csharp
-    // Le rang zéro garde la graine fournie par sa phase.
-    // Les autres départs ne suivent plus le pas du générateur.
-    internal static ulong SalvoSeed(ulong seed, int index) =>
-        index == 0 ? seed : DeterministicRandom.Hash(seed, 0x53414C56, index);
+    {
+        var movement = PrepareMovement(company, target, arrivalRole, reaction,
+            issuedHour, route, destinationPoint);
+        StartMovement(movement);
+        return movement.Order;
+    }
 
-    internal static ulong TargetSeed(ulong seed, int index) =>
-        index == 0 ? seed : DeterministicRandom.Hash(seed, 0x45464654, index);
-
+    // Préparation pure partagée par les ordres individuels et le lot collectif.
+    private ActiveMovement PrepareMovement(
+        CompanyDeployment company, BattleSector target, CompanyDeploymentRole arrivalRole,
+        TacticalBattalionReactionType? reaction, long issuedHour, TacticalSectorRoute route,
+        TacticalPoint? destinationPoint = null)
 ```
 
-**Bloc 3** · [avant la ligne 397](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L397)
+### Bloc 3 · Valider le repli collectif
 
-Insérer après la déclaration de `totals` dans `ResolvePersonnelLastPhase`. Le dictionnaire conserve les sommes, la liste fixe les rangs.
-
-```csharp
-        var targetOrder = new List<CompanyDeployment>();
-```
-
-**Bloc 4** · [lignes 402–403](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L402)
-
-Remplacer le calcul de `salvoSeed` dans la boucle sur les instantanés.
+[TacticalReactionExecutionState.cs:466](../src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs#L466) · **Remplacer les lignes 466 à 474.** Remplacer la fin de l’ancien `EnqueueMovement`, de `_pending.Add(` jusqu’à l’accolade après `return order;`. Garder `EnsureCanAdvance` juste après. Le moteur vérifie l’appartenance et l’occupation sans transmettre au bataillon une liste des adversaires.
 
 ```csharp
-            ulong salvoSeed = SalvoSeed(seed, i);
-```
+        return new ActiveMovement(order, initial.Point);
+    }
 
-**Bloc 5** · [lignes 413–416](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L413)
+    private void StartMovement(ActiveMovement movement)
+    {
+        var company = movement.Order.Company;
+        _pending.Add(company, movement);
+        company.SetInTransit(true);
+        _battle.DefensiveState.Clear(company);
+    }
 
-Remplacer les quatre lignes de `var salvo` à `: salvo;` inclus. Le premier passage fixe le rang, les suivants complètent le même bilan.
+    // Les destinations sont fixées à H0 dans l'ordre des déploiements du bataillon.
+    // L'ordre collectif ne consomme ni une réception d'avance ni une décision par compagnie.
+    internal bool TryWithdrawBattalion(EngagementBattleBuildResult built, Battalion battalion,
+        IReadOnlyList<BattleSector> destinations, long hour)
+    {
+        EnsureActive();
+        if (!ReferenceEquals(built.Battle, _battle) || built.InitialZones is not { } zones
+            || hour != _lastAdvancedHour || battalion.ParentDivision is not { } division)
+            return false;
 
-```csharp
-            var salvo = TargetGroupContacts.From(contact);
-            if (totals.TryGetValue(contact.RealTarget, out var current))
+        var rear = zones.EnteringDivisions.Any(d => ReferenceEquals(d, division))
+            ? zones.EnteringRearSectorIds
+            : zones.FacingDivisions.Any(d => ReferenceEquals(d, division))
+                ? zones.FacingRearSectorIds : Array.Empty<int>();
+        var units = _battle.GetBattalionDeployments(battalion);
+        if (units.Count == 0 || units.Count != destinations.Count) return false;
+
+        var used = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+        var planned = new List<ActiveMovement>();
+        for (int i = 0; i < units.Count; i++)
+        {
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0) continue;
+            var target = destinations[i];
+            if (!_battle.ContainsDeployment(unit) || unit.IsInTransit || _pending.ContainsKey(unit)
+                || !_battle.Battlefield.ContainsSector(target) || !used.Add(target)
+                || !rear.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(target)).Id)
+                || IsEnemyOccupied(target, unit))
+                return false;
+
+            // Une réserve déjà à sa place n'a pas besoin d'un trajet de longueur zéro.
+            if (ReferenceEquals(unit.Sector, target))
             {
-                totals[contact.RealTarget] = current.Add(salvo);
+                if (unit.Role != CompanyDeploymentRole.Reserve) return false;
+                continue;
             }
+
+            try
+            {
+                var route = FindGeometricRoute(unit, target);
+                planned.Add(PrepareMovement(unit, target, CompanyDeploymentRole.Reserve,
+                    TacticalBattalionReactionType.RequestWithdrawal, hour, route));
+            }
+            catch (InvalidOperationException)
+            {
+                // Une route ou une géométrie manque. Aucune compagnie n'est partie.
+                return false;
+            }
+        }
+
+        if (used.Count == 0) return false;
+        foreach (var movement in planned) StartMovement(movement);
+        _battle.BattalionAssessments.ClearPrioritySector(battalion);
+        return true;
+    }
+```
+
+## 4. src/WoF.Simulation/Military/Combat/EngagementSystem.cs
+
+### Bloc 4 · Appliquer le départ de la division
+
+[EngagementSystem.cs:723](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L723) · **Avant la ligne 723.** Dans la branche tactique de `ProcessEngagements`, juste après la liste locale `participants`, avant le commentaire sur la fin de bataille. Le rapport final conserve les deux participants réels.
+
+```csharp
+            // Le dernier cycle tactique est achevé. Seule la liste qui détermine
+            // le vainqueur exclut la division dont le départ est effectif.
+            if (_withdrawals.Remove(engagement, out var order) && CanDepart(engagement, order))
+            {
+                var departing = order.Division;
+                departing.BeginRetreat([order.Destination]);
+                if (!departing.TryStartRetreatMovement(order.Destination, order.Plan))
+                    throw new InvalidOperationException("Validated retreat could not start.");
+                departing.ConfirmNextSegmentStarted();
+                participants.RemoveAll(d => ReferenceEquals(d, departing));
+            }
+```
+
+### Bloc 5 · Recevoir une demande de retraite
+
+[EngagementSystem.cs:1084](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L1084) · **Avant la ligne 1084.** Avant `ResolveEngagementIfPossible`. La commande est limitée à une bataille provinciale préparée à deux divisions. Le scénario fournit la voisine amie et le plan physique. Le système vérifie de nouveau le départ au moment d’appliquer l’ordre.
+
+```csharp
+    private sealed record Withdrawal(Division Division, Province Destination, MovementPlan Plan,
+        IReadOnlyList<Division> Divisions);
+
+    private readonly Dictionary<Engagement, Withdrawal> _withdrawals =
+        new(ReferenceEqualityComparer.Instance);
+
+    internal bool TryRequestDeparture(Engagement engagement, Division division,
+        Province destination, MovementPlan plan, IReadOnlyList<Division> divisions)
+    {
+        var order = new Withdrawal(division, destination, plan, divisions);
+        return CanDepart(engagement, order) && _withdrawals.TryAdd(engagement, order);
+    }
+
+    private bool CanDepart(Engagement engagement, Withdrawal order)
+    {
+        var unit = order.Division;
+        if (!engagement.IsActive || engagement.Type != EngagementType.ProvinceBattle
+            || engagement.Province is not { } origin || engagement.Participants.Count != 2
+            || !_hourlyTacticalRegistrations.TryGetValue(engagement, out var entry)
+            || entry.PreparedBattle is null || unit.Country is null
+            || !engagement.Participants.Any(d => ReferenceEquals(d, unit))
+            || engagement.Participants.Any(d => d.IsBroken || d.IsInTransit || d.IsRetreating
+                || !ReferenceEquals(d.CurrentEngagement, engagement)
+                || !ReferenceEquals(d.CurrentProvince, origin)
+                || !order.Divisions.Any(other => ReferenceEquals(other, d)))
+            || !origin.IsNeighbourOf(order.Destination)
+            || !ReferenceEquals(order.Destination.Controller, unit.Country)
+            || order.Plan.DurationHours <= 0 || !double.IsFinite(order.Plan.FuelPerHour)
+            || order.Plan.FuelPerHour < 0)
+            return false;
+
+        // Validation physique dans le moteur, sans exposer de position adverse à l'interface.
+        return !order.Divisions.Any(d => ReferenceEquals(d.CurrentProvince, order.Destination)
+            && (d.Country is null || _diplomacy.AreAtWar(unit.Country, d.Country)));
+    }
+```
+
+## 5. src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs
+
+### Bloc 6 · Décrire les instantanés
+
+[TacticalAdvancePlaytest.cs:31](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L31) · **Avant la ligne 31.** Après `TacticalEncounterReport`, ajouter ces valeurs de lecture. La liste n’expose aucun déploiement modifiable. Le champ `Sector` désigne la case actuellement occupée.
+
+```csharp
+// Instantanés de débogage. Les cumuls changent à la fin du tick uniquement.
+public readonly record struct EncounterLosses(int Killed, int Wounded)
+{
+    internal EncounterLosses Add(TacticalSideReport hour) =>
+        new(Killed + hour.Killed, Wounded + hour.Wounded);
+}
+
+public sealed record EncounterCompany(string Name, CompanyDeploymentRole Role,
+    double Cohesion, string Sector, TacticalPoint Position, string? Destination);
+
+public sealed record EncounterBattalion(bool Azure, string Name, string? Priority,
+    double Cohesion, double? Readiness, string State, string Action,
+    IReadOnlyList<EncounterCompany> Companies);
+```
+
+### Bloc 7 · Accepter une variante facultative
+
+[TacticalAdvancePlaytest.cs:103](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L103) · **Remplacer la ligne 103.** Remplacer uniquement la signature de la fabrique. Le cas complémentaire est désactivé par défaut.
+
+```csharp
+    public static TacticalAdvancePlaytest CreateProvincePlaytest(bool encounter = false, bool weakened = false)
+```
+
+### Bloc 8 · Préparer le cas éprouvé
+
+[TacticalAdvancePlaytest.cs:133](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L133) · **Remplacer les lignes 133 à 135.** En fin de fabrique, remplacer les trois lignes à partir de `// Le scénario moteur`. Cette variante de débogage change deux valeurs initiales et laisse chaque décision au moteur.
+
+```csharp
+        var battalion = first.Battalions[0];
+        if (encounter && weakened)
+        {
+            // Le premier bataillon d'Azur commence avec une réserve éprouvée.
+            var units = preparation.Companies.Where(p => ReferenceEquals(p.Battalion, battalion));
+            units.First(p => p.Role == CompanyDeploymentRole.FrontLine).Company.Cohesion = 75;
+            units.Single(p => p.Role == CompanyDeploymentRole.Reserve).Company.Cohesion = 0;
+        }
+        return new TacticalAdvancePlaytest(engine, preparation, battalion, encounter ? second : null)
+        {
+            Weakened = encounter && weakened
+        };
+```
+
+### Bloc 9 · Conserver les transitions
+
+[TacticalAdvancePlaytest.cs:222](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L222) · **Avant la ligne 222.** Dans `TacticalAdvancePlaytest`, après `LastEncounter`, conserver un suivi séparé pour chaque objet bataillon. Les champs privés décrivent ses décisions, les lectures exposées sont figées.
+
+```csharp
+    private sealed class Mission(Battalion battalion, bool azure, BattleSector[] rear)
+    {
+        internal readonly Battalion Battalion = battalion;
+        internal readonly bool Azure = azure;
+        internal readonly BattleSector[] Rear = rear;
+        internal string Label => $"{(Azure ? "Azur" : "Ambre")} · {Battalion.Name}";
+        internal TacticalSectorMovementOrder? Reinforcement;
+        internal int? CriticalAfterArrival;
+        internal bool Withdrawing;
+        internal bool Stopped;
+        internal string State = "En attente";
+        internal string Action = "Aucun mouvement de réaction";
+    }
+
+    private readonly List<Mission> _missions = [];
+    private readonly Queue<string> _events = new();
+    public IReadOnlyList<string> Events => Array.AsReadOnly(_events.ToArray());
+    public IReadOnlyList<EncounterBattalion> Battalions { get; private set; } = [];
+    public EncounterLosses AzureLosses { get; private set; }
+    public EncounterLosses AmberLosses { get; private set; }
+    public bool Weakened { get; internal init; }
+    public string EncounterStatus { get; private set; } = "En cours";
+
+    private void Record(string message)
+    {
+        if (_events.Count == 24) _events.Dequeue();
+        _events.Enqueue($"H{Hour} · {message}");
+    }
+```
+
+### Bloc 10 · Activer les renforts de la rencontre
+
+[TacticalAdvancePlaytest.cs:270](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L270) · **Remplacer les lignes 270 à 273.** À l’attachement, remplacer le commentaire et l’appel qui impose `false`. L’avance témoin conserve ses réglages.
+
+```csharp
+        // Une liaison par heure dans les deux démos. Seule la rencontre approuve les renforts.
+        _built = engine.Engagements.AttachPreparedTacticalBattle(preparation,
+            new TacticalReactionMovementProfile(ProvinceHexGrid.SpacingMeters),
+            allowAutomaticReinforcements: IsEncounter);
+```
+
+### Bloc 11 · Initialiser à H0
+
+[TacticalAdvancePlaytest.cs:296](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L296) · **Avant la ligne 296.** À la fin du constructeur interne, après la création de `Tracking`, avant l’accolade fermante.
+
+```csharp
+        if (IsEncounter) PrepareMissions();
+```
+
+### Bloc 12 · Attribuer les missions et les places arrière
+
+[TacticalAdvancePlaytest.cs:317](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L317) · **Avant la ligne 317.** Avant `Advance`, ajouter la préparation. La première compagnie de chaque front détermine la mission après le déplacement initial d’Ambre. La réserve marque le point de rassemblement de son bataillon. Les autres places, distinctes, sont choisies par distance puis indice dans l’arrière du camp. Une zone trop petite donnera un refus au moment du repli.
+
+```csharp
+    private void PrepareMissions()
+    {
+        var battle = _built.Battle;
+        var layout = _built.Layout;
+        var zones = _built.InitialZones!;
+        var taken = battle.Deployments.Select(d => layout.GetCellIndex(d.Sector)).ToHashSet();
+        var seen = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
+
+        foreach (var deployment in battle.Deployments)
+        {
+            var battalion = deployment.Company.ParentBattalion!;
+            if (!seen.Add(battalion)) continue;
+            var units = battle.GetBattalionDeployments(battalion);
+            var front = units.FirstOrDefault(d => d.Role == CompanyDeploymentRole.FrontLine);
+            if (front is null) continue;
+            battle.BattalionAssessments.SetPrioritySector(battalion, front.Sector);
+
+            var reserve = units.Single(d => d.Role == CompanyDeploymentRole.Reserve);
+            var origin = layout.GetCellCenter(reserve.Sector);
+            var rear = zones.EnteringDivisions.Any(d => ReferenceEquals(d, battalion.ParentDivision))
+                ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+            var free = layout.CellIndices.Where(cell => !taken.Contains(cell)
+                    && rear.Contains(layout.Partition.GetSectorOfCell(cell).Id))
+                .OrderBy(cell => layout.GetCellCenter(layout.GetSector(cell)).HorizontalDistanceTo(origin))
+                .ThenBy(cell => cell).Take(units.Count - 1).ToArray();
+
+            var places = new List<BattleSector>();
+            int next = 0;
+            foreach (var unit in units)
+            {
+                if (ReferenceEquals(unit, reserve)) places.Add(reserve.Sector);
+                else if (next < free.Length)
+                {
+                    int cell = free[next++];
+                    taken.Add(cell);
+                    places.Add(layout.GetSector(cell));
+                }
+            }
+
+            _missions.Add(new Mission(battalion, ReferenceEquals(battalion.ParentDivision, _order.Division),
+                places.ToArray()));
+        }
+
+        // À H0 les missions sont lisibles mais aucune heure de combat n'est publiée.
+        PublishBattalions(battle.BattalionAssessments.EvaluateAll(_orchestrator.BattalionAssessmentProfile!));
+    }
+```
+
+### Bloc 13 · Publier après le relais
+
+[TacticalAdvancePlaytest.cs:317](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L317) · **Remplacer la ligne 317.** À la suite du bloc précédent, remplacer uniquement `public void Advance()`. Le corps d’origine, depuis son accolade ouvrante, devient celui de `AdvanceAndRelay`. Les retours anticipés du relais n’empêchent plus la publication finale.
+
+```csharp
+    public void Advance()
+    {
+        if (!IsActive) return;
+        AdvanceAndRelay();
+        if (!IsEncounter) return;
+
+        if (LastEncounter is { } report)
+        {
+            AzureLosses = AzureLosses.Add(report.Azure);
+            AmberLosses = AmberLosses.Add(report.Amber);
+        }
+
+        // L'avance historique garde ses dates. Le point suivi reste celui de la compagnie.
+        Tracking = Tracking with { Position = _built.Map.GetPosition(_company)!.Point,
+            Role = _company.Role, Sector = _company.Sector.Name };
+
+        if (!IsActive)
+        {
+            EncounterStatus = _order.Division.IsRetreating && !_order.Division.IsBroken
+                ? "Terminée · retraite d’Azur" : "Terminée · fin d’engagement";
+            Record(EncounterStatus);
+        }
+        else
+        {
+            EncounterStatus = LastEncounter is null ? "En cours · bilan absent"
+                : LastEncounter.Azure.Salvos + LastEncounter.Amber.Salvos == 0
+                    ? "En cours · heure sans salve" : "En cours · échanges";
+        }
+
+        if (_orchestrator.LastBattalionReactionPhase is { } phase && phase.Hour == Hour)
+        {
+            if (IsActive)
+                foreach (var mission in _missions)
+                    UpdateMission(mission, phase.Battalions.Single(r =>
+                        ReferenceEquals(r.Battalion, mission.Battalion)));
+            PublishBattalions(_orchestrator.LastBattalionAssessments);
+        }
+        else Battalions = [];
+    }
+
+    private void AdvanceAndRelay()
+```
+
+### Bloc 14 · Suivre la réaction et le mouvement
+
+[TacticalAdvancePlaytest.cs:399](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L399) · **Avant la ligne 399.** Avant `Dispose`, ajouter la gestion des transitions. La décision suit le rapport de l’heure et l’ordre accepté par référence. Le compteur commence après l’arrivée et repart de zéro à chaque heure au-dessus ou au niveau du seuil de risque. Un mouvement refusé ou interrompu reste identifiable.
+
+```csharp
+    private void UpdateMission(Mission m, TacticalBattalionReactionReport report)
+    {
+        var units = _built.Battle.GetBattalionDeployments(m.Battalion);
+        void Change(string action)
+        {
+            if (m.Action == action) return;
+            m.Action = action;
+            Record($"{m.Label} · {action}");
+        }
+
+        if (m.Withdrawing)
+        {
+            if (units.Any(d => d.IsInTransit)) return;
+            bool arrived = units.Select((d, i) => d.Company.Composition!.Manpower.Current <= 0
+                || (ReferenceEquals(d.Sector, m.Rear[i]) && d.Role == CompanyDeploymentRole.Reserve)).All(x => x);
+            m.State = arrived ? "À l’arrière" : "Repli interrompu";
+            Change(arrived ? "Décrochage terminé" : "Décrochage bloqué");
+            return;
+        }
+
+        string state = report.State switch
+        {
+            TacticalBattalionFrontState.Holding => "Tient",
+            TacticalBattalionFrontState.Threatened => "Menacé",
+            TacticalBattalionFrontState.RuptureConfirmed => "Rupture confirmée",
+            _ => "Sans mission"
+        };
+        if (state != m.State)
+        {
+            m.State = state;
+            Record($"{m.Label} · {state}");
+        }
+
+        if (report.NewRequest?.Type == TacticalBattalionReactionType.Reinforce)
+        {
+            Change("Réserve demandée");
+            var decision = _orchestrator.LastAutomaticReinforcementPhase!.Decisions
+                .Single(d => ReferenceEquals(d.Request, report.NewRequest));
+            m.Reinforcement = decision.Movement;
+            if (m.Reinforcement is not null)
+                Change("Réserve engagée");
             else
+                Change("Réserve indisponible");
+        }
+
+        if (m.Reinforcement is { } order)
+        {
+            var end = _orchestrator.LastMovementPhase?.Completed
+                .SingleOrDefault(c => ReferenceEquals(c.Order, order));
+            if (end is null) return;
+            m.Reinforcement = null;
+            if (end.Outcome == TacticalMovementOutcome.Arrived)
             {
-                totals.Add(contact.RealTarget, salvo);
-                targetOrder.Add(contact.RealTarget);
+                m.CriticalAfterArrival = 0;
+                Change("Réserve arrivée");
+                return; // L'heure d'arrivée ne compte pas comme une heure d'observation.
+            }
+            Change("Renfort interrompu");
+        }
+
+        if (report.State != TacticalBattalionFrontState.RuptureConfirmed)
+        {
+            if (m.CriticalAfterArrival.HasValue) Change("Secteur rétabli");
+            m.CriticalAfterArrival = null;
+            m.Stopped = false;
+            return;
+        }
+
+        if (m.Stopped || units.Any(d => d.IsInTransit)) return;
+        // La rupture peut persister par hystérésis malgré la remontée de la capacité.
+        bool critical = report.SectorReadiness < _orchestrator.BattalionAssessmentProfile!.RiskThreshold;
+        if (m.CriticalAfterArrival is int hours)
+        {
+            m.CriticalAfterArrival = critical ? hours + 1 : 0;
+            if (m.CriticalAfterArrival < 2) return;
+        }
+        else if (!critical) return;
+
+        if (!_orchestrator.ReactionExecution!.TryWithdrawBattalion(_built, m.Battalion, m.Rear, Hour))
+        {
+            m.Stopped = true;
+            Change("Décrochage bloqué");
+            return;
+        }
+        m.Withdrawing = true;
+        m.State = "En repli";
+        Change("Décrochage en cours");
+    }
+```
+
+### Bloc 15 · Lire les formations et ordonner la retraite
+
+[TacticalAdvancePlaytest.cs:399](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L399) · **Avant la ligne 399.** À la suite, avant `Dispose`. Copier les valeurs pour la vue, sans conserver d’ancienne mission sur une ligne en repli. La commande de retraite valide le départ avant de consommer une heure.
+
+```csharp
+    private void PublishBattalions(IReadOnlyList<TacticalBattalionAssessment> assessments)
+    {
+        var movements = _orchestrator.ReactionExecution!.PendingMovements;
+        Battalions = Array.AsReadOnly(_missions.Select(m =>
+        {
+            var assessment = assessments.Single(a => ReferenceEquals(a.Battalion, m.Battalion));
+            var companies = _built.Battle.GetBattalionDeployments(m.Battalion).Select(d =>
+                new EncounterCompany(d.Company.Name, d.Role, d.Company.Cohesion, d.Sector.Name,
+                    _built.Map.GetPosition(d)!.Point, IsActive ? movements.SingleOrDefault(
+                        move => ReferenceEquals(move.Company, d))?.Destination.Name : null)).ToArray();
+            return new EncounterBattalion(m.Azure, m.Battalion.Name,
+                m.Withdrawing ? null : assessment.PrioritySector?.Name, assessment.Cohesion,
+                m.Withdrawing ? null : assessment.PrioritySectorReadiness, m.State, m.Action,
+                Array.AsReadOnly(companies));
+        }).ToArray());
+    }
+
+    public bool TryRetreatAzure()
+    {
+        if (!IsEncounter || !IsActive || _order.Division.CurrentProvince is not { } origin
+            || origin.Neighbours.Count != 1) return false;
+
+        var destination = origin.Neighbours[0];
+        var plan = MovementSystem.CreateMovementPlan(origin, destination, _engine.SupplyNetwork.Links,
+            _order.Division.Type);
+        if (!_engine.Engagements.TryRequestDeparture(_built.Battle.Engagement, _order.Division,
+                destination, plan, _engine.Divisions))
+            return false;
+
+        Advance();
+        return !IsActive && _order.Division.IsRetreating && !_order.Division.IsBroken;
+    }
+```
+
+## 6. src/WoF.Client/Prototype/TacticalBattleWindow.cs
+
+### Bloc 16 · Déclarer les contrôles
+
+[TacticalBattleWindow.cs:30](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L30) · **Avant la ligne 30.** Après le champ `_restart`, ajouter la commande et la mémoire du défilement.
+
+```csharp
+    private readonly Button _retreat = new() { Content = "Ordonner la retraite d’Azur (+1 h)" };
+    private ScrollViewer? _encounterScroll;
+```
+
+### Bloc 17 · Placer le bouton
+
+[TacticalBattleWindow.cs:80](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L80) · **Avant la ligne 80.** Après `actions.Children.Add(_switchView);` dans le constructeur.
+
+```csharp
+        actions.Children.Add(_retreat);
+```
+
+### Bloc 18 · Réagir aux commandes
+
+[TacticalBattleWindow.cs:164](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L164) · **Remplacer la ligne 164.** Remplacer l’abonnement du bouton `_restart` et brancher la retraite. L’ordre exécute déjà la dernière heure. La fenêtre se limite ensuite à une lecture.
+
+```csharp
+        _restart.Click += (_, _) => StartProvincePlaytest(_playtest?.IsEncounter == true,
+            _playtest?.Weakened == true);
+        _retreat.Click += (_, _) =>
+        {
+            if (_playtest is not { IsActive: true, IsEncounter: true } demo) return;
+            int? selected = (_sectorList.SelectedItem as SectorRow)?.Sector.Id;
+            bool accepted = demo.TryRetreatAzure();
+            _snapshot = demo.Capture();
+            RefreshBattle(selected);
+            if (!accepted && demo.IsActive) _summary.Text = "Retraite refusée · départ impossible";
+        };
+```
+
+### Bloc 19 · Conserver la variante
+
+[TacticalBattleWindow.cs:170](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L170) · **Remplacer les lignes 170 à 173.** Remplacer le début de `StartProvincePlaytest` jusqu’à l’appel de la fabrique inclus.
+
+```csharp
+    private void StartProvincePlaytest(bool encounter = false, bool weakened = false)
+    {
+        // La variante est conservée au redémarrage, sans historique ni défilement résiduel.
+        _encounterScroll = null;
+        var playtest = TacticalPlaytestFactory.CreateProvincePlaytest(encounter, weakened);
+```
+
+### Bloc 20 · Limiter la commande à la rencontre
+
+[TacticalBattleWindow.cs:199](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L199) · **Avant la ligne 199.** Dans `RefreshBattle`, juste après `_nextHour.IsEnabled`.
+
+```csharp
+        _retreat.IsVisible = _playtest?.IsEncounter == true;
+        _retreat.IsEnabled = _playtest?.IsActive == true;
+```
+
+### Bloc 21 · Afficher la situation
+
+[TacticalBattleWindow.cs:213](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L213) · **Remplacer les lignes 213 à 214.** Changer les deux premières lignes du bloc `if (playtest.IsEncounter)` de `RefreshBattle`.
+
+```csharp
+                string variant = playtest.Weakened ? " · Azur éprouvé" : "";
+                _title.Text = $"Rencontre Azur–Ambre{variant}   ·   H{playtest.Hour}";
+                _mode.Text = $"Débogage   ·   {playtest.EncounterStatus}   ·   {counts}";
+```
+
+### Bloc 22 · Distinguer arrivée et position actuelle
+
+[TacticalBattleWindow.cs:271](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L271) · **Remplacer la ligne 271.** Dans `ShowAdvance`, distinguer la date historique de l’arrivée et la case actuelle du même déploiement.
+
+```csharp
+            AdvanceStage.Arrived when s.Position != s.Destination => "Avance terminée · position actuelle",
+            AdvanceStage.Arrived => "Arrivée",
+```
+
+### Bloc 23 · Faire défiler la légende
+
+[TacticalBattleWindow.cs:337](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L337) · **Remplacer les lignes 337 à 338.** Dans `ShowProvince`, remplacer les deux lignes qui placent directement `legend` dans `panel`. Garder la carte fixe et restaurer le défilement lors du passage à l’heure suivante.
+
+```csharp
+        Control side = legend;
+        if (playtest.IsEncounter)
+        {
+            var offset = _encounterScroll?.Offset ?? default;
+            legend.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
+            var scroll = new ScrollViewer
+            {
+                // Le fond du panneau est sombre, y compris si le bureau utilise le thème clair.
+                Content = new ThemeVariantScope
+                {
+                    RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark, Child = legend
+                },
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
+            };
+            scroll.Loaded += (_, _) => scroll.Offset = offset;
+            side = _encounterScroll = scroll;
+        }
+        Grid.SetColumn(side, 1);
+        panel.Children.Add(side);
+```
+
+### Bloc 24 · Afficher les cumuls, les transitions et les formations
+
+[TacticalBattleWindow.cs:387](../src/WoF.Client/Prototype/TacticalBattleWindow.cs#L387) · **Remplacer les lignes 387 à 390.** Juste après `Count("Disponibles", ...)`, remplacer le séparateur et les trois lignes de légende jusqu’à `Line(playtest.Tracking.Sector, 13, muted);` inclus. Le tableau conserve ses lignes existantes. Afficher les événements récents en premier et compter les positions superposées sans déplacer les points.
+
+```csharp
+            string Total(int value) => report is null ? "—" : value.ToString("N0");
+            Row("Tués cumulés", Total(playtest.AzureLosses.Killed), Total(playtest.AmberLosses.Killed));
+            Row("Blessés cumulés", Total(playtest.AzureLosses.Wounded), Total(playtest.AmberLosses.Wounded));
+
+            if (playtest.Hour == 0)
+            {
+                var variant = new Button
+                {
+                    Content = playtest.Weakened ? "Revenir au cas standard" : "Essayer avec Azur éprouvé"
+                };
+                variant.Click += (_, _) => StartProvincePlaytest(true, !playtest.Weakened);
+                legend.Children.Add(variant);
+                Line(playtest.Weakened ? "Azur 1 · cohésions initiales 75 et 0 (réserve)"
+                    : "Variante disponible à H0 pour observer le décrochage.", 12, muted);
+            }
+
+            Line("◆   Salve ou perte à cette heure", 12, muted);
+            Line($"◎   Suivi Azur · {playtest.Tracking.Sector}", 12, Azure);
+            // Garder les coordonnées physiques, signaler les positions superposées.
+            int shared = overview.Markers.GroupBy(m => m.Position).Count(g => g.Count() > 1);
+            if (shared > 0) Line($"Positions partagées sur la carte · {shared}", 12, muted);
+            Line("DERNIERS CHANGEMENTS", 12, muted, true);
+            if (playtest.Events.Count == 0) Line("Aucune heure écoulée", 12, muted);
+            foreach (string entry in playtest.Events.Reverse())
+                Line(entry, 12, Brushes.White);
+
+            foreach (var b in playtest.Battalions)
+            {
+                var color = b.Azure ? Azure : Amber;
+                legend.Children.Add(new Separator());
+                Line($"{(b.Azure ? "Azur" : "Ambre")} · {b.Name}", 15, color, true);
+                Line($"{b.State} · {b.Action}", 13, Brushes.White, true);
+                Line($"Cohésion {b.Cohesion:N1} %", 13, muted);
+                Line(b.Priority is null ? "Mission levée"
+                    : $"Priorité {b.Priority} · capacité {b.Readiness:N1} %", 13, muted);
+                foreach (var company in b.Companies)
+                {
+                    string route = company.Destination is null ? "" : $" → {company.Destination}";
+                    Line($"{company.Name} · {RoleText(company.Role)} · {company.Cohesion:N1} %", 12, color);
+                    Line($"{company.Sector}{route} · ({company.Position.XMeters:N0}, " +
+                        $"{company.Position.YMeters:N0}) m", 12, muted);
+                }
             }
 ```
 
-**Bloc 6** · [lignes 426–441](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L426)
+## 7. tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs
 
-Remplacer la boucle `foreach (var entry in totals)` en entier. Conserver la création de `targets` juste avant et celle de `result` juste après.
+### Bloc 25 · Vérifier missions et témoin
 
-```csharp
-        // Les conséquences utiliseront cet ordre de première apparition.
-        foreach (var target in targetOrder)
-        {
-            var groups = totals[target];
-            var frontLine = groups.FrontLine;
-            targets.Add(new TacticalPersonnelTargetSummary(
-                Target: target,
-                ExposedPersonnel: frontLine.Personnel,
-                ContactEvents: frontLine.ContactEvents,
-                ExpectedDistinctPersonnel:
-                    TacticalPersonnelContactResolver.ExpectedDistinct(
-                        frontLine.Personnel,
-                        frontLine.ContactEvents))
-            {
-                Sheltered = groups.Sheltered,
-                Reserve = groups.Reserve
-            });
-        }
-```
-
-**Bloc 7** · [lignes 505–506](../src/WoF.Simulation/Military/Combat/Tactical/TacticalDirectFireSystem.cs#L505)
-
-Dans `ResolvePersonnelEffectsLastPhase`, remplacer le calcul de `targetSeed`. Plusieurs salves reçues par la même compagnie ont déjà été regroupées à cette étape.
+[EngagementBattleAttachmentTests.cs:501](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L501) · **Avant la ligne 501.** Dans `EngagementBattleAttachmentTests`, avant le `[Fact]` de `AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl`. Insérer tous les blocs de tests à cet endroit dans l’ordre indiqué. Réutiliser `ReadField`, `SetCriticalSector` et `Relocate` de la classe.
 
 ```csharp
-            ulong targetSeed = TargetSeed(seed, i);
-```
+    // Observations des objets physiques de la démo, sans les exposer à Avalonia.
+    private static EngagementBattleBuildResult BuiltFor(TacticalAdvancePlaytest demo) =>
+        ReadField<EngagementBattleBuildResult>(demo, "_built");
 
-## 3. tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs
+    private static Battalion AzureOne(TacticalAdvancePlaytest demo) =>
+        ReadField<CompanyDeployment>(demo, "_company").Company.ParentBattalion!;
 
-**Bloc 8** · [ligne 99](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L99)
+    private static EncounterBattalion RowForAzure(TacticalAdvancePlaytest demo) =>
+        Assert.Single(demo.Battalions, b => b.Azure && b.Name == AzureOne(demo).Name);
 
-À la fin de la signature de `CreateScenario`, remplacer la ligne du paramètre `sectorFeatures`. Les appels existants conservent leurs valeurs par défaut.
-
-```csharp
-        SectorFeature sectorFeatures = SectorFeature.None,
-        bool secondShooter = false,
-        double woundedProbability = 0,
-        double testRadius = 10)
-```
-
-**Bloc 9** · [ligne 107](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L107)
-
-Remplacer la création de `french` dans `CreateScenario`. Le paramètre `withReserve` ajoute une seconde compagnie physique au bataillon de test.
-
-```csharp
-        var french = MakeDivision(france, province, withReserve: secondShooter);
-```
-
-**Bloc 10** · [avant la ligne 184](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L184)
-
-Insérer avant la création de `perception` dans `CreateScenario`. La troisième compagnie est déployée après les deux premières, uniquement pour T5.
-
-```csharp
-        if (secondShooter)
-        {
-            // Les cibles des trois événements doivent se succéder dans l’ordre B, A, B.
-            var extra = battle.DeployCompany(french.Battalions[0].Companies[1],
-                sector, CompanyDeploymentRole.FrontLine);
-            geometry.PlaceCompany(extra, new TacticalPoint(0, 10, 100),
-                facingDegrees: 90, frontageMeters: 20);
-            battle.PersonnelExposure.Set(extra, new TacticalPersonnelExposure(25, 0, 75, 20));
-        }
-
-```
-
-**Bloc 11** · [ligne 210](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L210)
-
-Dans le profil de test, remplacer la ligne du rayon. Ce paramètre permet d’employer un second réglage pour T5 et T8 sans modifier les profils du jeu.
-
-```csharp
-                effectiveTargetRadiusMeters: testRadius),
-```
-
-**Bloc 12** · [ligne 216](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L216)
-
-Dans le constructeur de `TacticalPersonnelEffectProfile` de la même méthode, remplacer uniquement la ligne de la probabilité de blessure.
-
-```csharp
-                woundedUnavailableProbability: woundedProbability),
-```
-
-**Bloc 13** · [avant la ligne 613](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L613)
-
-Ajouter T1 à T4 avant le `[Fact]` de `Tick_AutomaticallyExecutesCompleteTacticalPipeline`. Le seuil de corrélation est une borne de régression sur cet échantillon fixe.
-
-```csharp
-    // T1 et T2. On compare des suites prolongées. Un événement réel
-    // peut n'avoir besoin que du premier nombre de sa suite.
-    [Fact]
-    public void EncounterSalvoStreamsDoNotOverlap() =>
-        CheckStreams(TacticalDirectFireSystem.SalvoSeed);
-
-    [Fact]
-    public void EncounterTargetStreamsDoNotOverlap() =>
-        CheckStreams(TacticalDirectFireSystem.TargetSeed);
-
-    private static void CheckStreams(Func<ulong, int, ulong> derive)
+    private static void Until(TacticalAdvancePlaytest demo, Func<bool> reached, int limit = 40)
     {
-        for (int i = 0; i < 168; i++)
+        for (int i = 0; i < limit && !reached() && demo.IsActive; i++) demo.Advance();
+        Assert.True(reached(), $"Condition non atteinte à H{demo.Hour}.");
+    }
+
+    [Fact]
+    public void EncounterMissionsUseEightActualFronts()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var battle = BuiltFor(demo).Battle;
+        Assert.Empty(demo.Events);
+        Assert.Equal(8, demo.Battalions.Count);
+        Assert.Equal(4, demo.Battalions.Count(b => b.Azure));
+        Assert.All(demo.Battalions, b => Assert.NotNull(b.Priority));
+        demo.Advance();
+        var reports = battle.BattalionReactions.LastPhase!.Battalions;
+        Assert.Equal(8, reports.Count);
+        foreach (var r in reports)
         {
-            ulong phase = DeterministicRandom.Hash(12345, i);
-            var seen = new HashSet<ulong>();
-            for (int rank = 0; rank < 3; rank++)
-            {
-                ulong state = derive(phase, rank);
-                for (int draw = 0; draw < 8; draw++)
-                    Assert.True(seen.Add(DeterministicRandom.NextUInt64(ref state)));
-            }
+            var front = battle.GetBattalionDeployments(r.Battalion)
+                .First(d => d.Role == CompanyDeploymentRole.FrontLine);
+            Assert.Same(front.Sector, r.Sector);
+            bool azure = ReferenceEquals(r.Battalion.ParentDivision, AzureOne(demo).ParentDivision);
+            var view = Assert.Single(demo.Battalions, b => b.Azure == azure && b.Name == r.Battalion.Name);
+            Assert.Equal(front.Sector.Name, view.Priority);
+            Assert.Equal(r.SectorReadiness, view.Readiness);
         }
     }
 
     [Fact]
-    public void EncounterSeedsKeepFirstRankAndSeparateDomains()
+    public void EncounterControlKeepsOneAdvanceAndNoMission()
     {
-        // Même entrée pour isoler l'effet du domaine.
-        const ulong seed = 42;
-        Assert.Equal(seed, TacticalDirectFireSystem.SalvoSeed(seed, 0));
-        Assert.Equal(seed, TacticalDirectFireSystem.TargetSeed(seed, 0));
-        for (int rank = 1; rank <= 2; rank++)
-        {
-            Assert.Equal(DeterministicRandom.Hash(seed, 0x53414C56, rank),
-                TacticalDirectFireSystem.SalvoSeed(seed, rank));
-            Assert.Equal(DeterministicRandom.Hash(seed, 0x45464654, rank),
-                TacticalDirectFireSystem.TargetSeed(seed, rank));
-        }
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(false, weakened: true);
+        Until(demo, () => demo.Tracking.Stage == AdvanceStage.Arrived);
+        Assert.False(demo.Weakened);
+        Assert.False(demo.TryRetreatAzure());
+        Assert.Empty(demo.Battalions);
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        Assert.Null(hour.LastAutomaticReinforcementPhase);
+        Assert.All(hour.LastBattalionAssessments, a => Assert.Null(a.PrioritySector));
+        var units = hour.Battle.GetBattalionDeployments(AzureOne(demo));
+        var other = units.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        var destination = units.Single(d => d.Role == CompanyDeploymentRole.Reserve).Sector;
+        Assert.NotSame(other.Sector, destination);
+        Assert.False(hour.TryOrderAdvance(AzureOne(demo), other, destination, demo.Hour));
     }
-
-    [Fact]
-    public void EncounterNeighbouringBinomialSamplesAreWeaklyCorrelated()
-    {
-        // Un défaut de dépendance peut laisser les deux moyennes intactes.
-        const int count = 100_000;
-        double sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
-        for (int i = 0; i < count; i++)
-        {
-            ulong phase = DeterministicRandom.Hash(12345, i);
-            double x = TacticalImpactResolver.SampleBinomial(40, 0.1,
-                TacticalDirectFireSystem.SalvoSeed(phase, 0));
-            double y = TacticalImpactResolver.SampleBinomial(40, 0.1,
-                TacticalDirectFireSystem.SalvoSeed(phase, 1));
-            sx += x;
-            sy += y;
-            xx += x * x;
-            yy += y * y;
-            xy += x * y;
-        }
-
-        double r = (count * xy - sx * sy)
-            / Math.Sqrt((count * xx - sx * sx) * (count * yy - sy * sy));
-        Assert.InRange(sx / count, 3.96, 4.04);
-        Assert.InRange(sy / count, 3.96, 4.04);
-        Assert.InRange(Math.Abs(r), 0, 0.02);
-    }
-
 ```
 
-**Bloc 14** · [avant la ligne 613](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L613)
+### Bloc 26 · Suivre la réserve et le bataillon
 
-Ajouter T5 et T6 à la suite du bloc précédent, toujours avant le même `[Fact]`.
+[EngagementBattleAttachmentTests.cs:501](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L501) · **Avant la ligne 501.** Comparer le cas standard et la variante au moment des décisions. Les bornes de boucle empêchent un test bloqué. Aucune heure d’arrivée n’est injectée.
 
 ```csharp
     [Fact]
-    public void EncounterTargetsFollowFirstAppearanceByReference()
+    public void EncounterOneExhaustedCompanyDoesNotBreakTheBattalion()
     {
-        var s = CreateScenario(secondShooter: true, killedProbability: 0.3, testRadius: 1);
-        s.Signatures.Set(s.French, new TacticalUnitSignature(
-            TacticalActivity.Stationary, TacticalConcealment.None));
-        Assert.Equal(s.French.Company.Id, s.German.Company.Id);
-        // Éviter les probabilités égales à 0 ou 1 dans ce témoin de dérivation.
-        s.Battle.PersonnelExposure.Set(s.French, new TacticalPersonnelExposure(25, 75, 0, 5));
-        s.Battle.PersonnelExposure.Set(s.German, new TacticalPersonnelExposure(25, 75, 0, 100));
-        s.Engine.Tick();
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        var initial = RowForAzure(demo);
+        Assert.Equal(0d, initial.Companies.Single(c => c.Role == CompanyDeploymentRole.Reserve).Cohesion);
+        Assert.Equal(75d, initial.Readiness);
+        demo.Advance();
+        Assert.Equal("Tient", RowForAzure(demo).State);
+        Assert.True(RowForAzure(demo).Cohesion > 0);
+        Assert.All(BuiltFor(demo).Battle.Deployments, d => Assert.False(d.IsRouted));
+    }
 
-        var fire = s.Battle.DirectFire;
-        var contacts = fire.LastPersonnelPhase!;
-        var effects = fire.LastPersonnelEffectsPhase!;
-        Assert.Collection(contacts.Events,
-            e => Assert.Same(s.German, e.RealTarget),
-            e => Assert.Same(s.French, e.RealTarget),
-            e => Assert.Same(s.German, e.RealTarget));
-        Assert.Collection(contacts.Targets,
-            t => Assert.Same(s.German, t.Target),
-            t => Assert.Same(s.French, t.Target));
-        Assert.Equal(contacts.Events[0].ContactEvents + contacts.Events[2].ContactEvents,
-            contacts.Targets[0].ContactEvents);
-
-        // Vérifier aussi les deux appels réels, au-delà des méthodes de dérivation.
-        for (int i = 0; i < contacts.Events.Count; i++)
+    [Fact]
+    public void EncounterEffectiveReservePreventsWithdrawal()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var unit = ReadField<CompanyDeployment>(demo, "_company");
+        Until(demo, () => RowForAzure(demo).Action == "Réserve engagée");
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var order = Assert.Single(hour.ReactionExecution!.PendingMovements,
+            m => ReferenceEquals(m.Company, unit));
+        Assert.Equal(TacticalBattalionReactionType.Reinforce, order.Reason);
+        Assert.Same(unit.Company.ParentBattalion, AzureOne(demo));
+        Assert.Equal(AdvanceStage.Arrived, demo.Tracking.Stage);
+        var originalArrival = demo.Tracking.ArrivalHour;
+        Until(demo, () => RowForAzure(demo).Action == "Réserve arrivée");
+        Assert.Same(order.Destination, unit.Sector);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, unit.Role);
+        for (int i = 0; i < 5; i++)
         {
-            var e = contacts.Events[i];
-            ulong seed = TacticalDirectFireSystem.SalvoSeed(contacts.Seed, i);
-            Assert.Equal(TacticalImpactResolver.SampleBinomial(
-                e.RoundsExpended, e.ProbabilityPerRound, seed), e.ContactEvents);
-        }
-        Assert.Equal(2, effects.Targets.Count);
-        for (int i = 0; i < contacts.Targets.Count; i++)
-        {
-            ulong seed = TacticalDirectFireSystem.TargetSeed(effects.Seed, i);
-            Assert.Equal(TacticalPersonnelEffectResolver.Resolve(contacts.Targets[i],
-                new TacticalPersonnelEffectProfile(0.3, 0), seed), effects.Targets[i]);
+            demo.Advance();
+            Assert.True(RowForAzure(demo).Readiness >= 30);
+            Assert.NotNull(RowForAzure(demo).Priority);
+            Assert.Equal(originalArrival, demo.Tracking.ArrivalHour);
+            Assert.Equal(BuiltFor(demo).Map.GetPosition(unit)!.Point, demo.Tracking.Position);
         }
     }
 
     [Fact]
-    public void EncounterExtraCapturesLeaveTheReplayUnchanged()
+    public void EncounterWaitsForReinforcementAndTwoFurtherHours()
     {
-        using var first = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
-        using var replay = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
-        Assert.True(first.IsActive);
-        Assert.Null(first.LastEncounter);
-        Assert.Null(replay.LastEncounter);
-        for (int hour = 1; hour <= 32 && first.IsActive; hour++)
-        {
-            // Seule la deuxième partie reçoit ces lectures entre les heures.
-            _ = replay.Capture();
-            _ = replay.CaptureOverview();
-            first.Advance();
-            replay.Advance();
-            var report = Assert.IsType<TacticalEncounterReport>(first.LastEncounter);
-            Assert.Equal(hour, report.Hour);
-            Assert.Equal(report, replay.LastEncounter);
-            Assert.Equal(first.IsActive, replay.IsActive);
-            Assert.Equal(first.Tracking.Position, replay.Tracking.Position);
-            Assert.Equal(first.CaptureOverview().Markers.ToArray(),
-                replay.CaptureOverview().Markers.ToArray());
-        }
-    }
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        var built = BuiltFor(demo);
+        var battalion = AzureOne(demo);
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        Until(demo, () => RowForAzure(demo).Action == "Réserve engagée");
+        Assert.Contains(demo.Events, e => e.EndsWith("Réserve demandée"));
+        Assert.Single(units, d => d.IsInTransit);
+        Until(demo, () => RowForAzure(demo).Action == "Réserve arrivée");
+        long arrival = demo.Hour;
+        demo.Advance();
+        Assert.True(RowForAzure(demo).Readiness < 30);
+        Assert.NotNull(RowForAzure(demo).Priority);
+        Assert.DoesNotContain(units, d => d.IsInTransit);
+        demo.Advance();
+        Assert.Equal(arrival + 2, demo.Hour);
+        Assert.Equal("En repli", RowForAzure(demo).State);
+        Assert.Null(RowForAzure(demo).Priority);
+        Assert.All(units, d => Assert.True(d.IsInTransit));
+        Assert.All(RowForAzure(demo).Companies, c => Assert.NotNull(c.Destination));
 
+        Until(demo, () => RowForAzure(demo).State == "À l’arrière");
+        var zones = built.InitialZones!;
+        var rear = zones.EnteringDivisions.Contains(battalion.ParentDivision!)
+            ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+        Assert.Equal(units.Count, units.Select(d => d.Sector).Distinct().Count());
+        foreach (var d in units)
+        {
+            Assert.Same(battalion, d.Company.ParentBattalion);
+            Assert.Same(d, built.Battle.FindDeployment(d.Company));
+            Assert.False(d.IsInTransit);
+            Assert.Equal(CompanyDeploymentRole.Reserve, d.Role);
+            int cell = built.Layout.GetCellIndex(d.Sector);
+            Assert.Contains(built.Layout.Partition.GetSectorOfCell(cell).Id, rear);
+            Assert.Equal(built.Layout.GetCellCenter(d.Sector), built.Map.GetPosition(d)!.Point);
+        }
+        demo.Advance();
+        Assert.True(demo.IsActive);
+        Assert.Null(built.Battle.BattalionReactions.LastPhase!.Battalions
+            .Single(r => ReferenceEquals(r.Battalion, battalion)).Sector);
+        Assert.Single(demo.Events, e => e.EndsWith("Décrochage terminé"));
+    }
 ```
 
-**Bloc 15** · [avant la ligne 613](../tests/WoF.Simulation.Tests/Combat/Tactical/TacticalHourlyCombatOrchestratorTests.cs#L613)
+### Bloc 27 · Couvrir les autres transitions
 
-Terminer avec la lecture commune et T7 à T9. Les réglages de ces cas isolés ne sortent pas des tests.
+[EngagementBattleAttachmentTests.cs:501](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L501) · **Avant la ligne 501.** Isoler une interruption dans les deux heures de confirmation, l’absence de réserve et un conflit avec l’avance initiale.
 
 ```csharp
-    // Même lecture que dans la rencontre, alimentée par les phases du vrai tick.
-    private static TacticalEncounterReport ReadEncounter(Scenario s)
+    [Fact]
+    public void EncounterRecoveryInterruptsTheTwoCriticalHours()
     {
-        var fire = s.Battle.DirectFire;
-        long hour = s.Engine.Clock.CurrentHour;
-        Assert.Equal(hour, fire.LastPersonnelPhase?.Hour);
-        Assert.Equal(hour, fire.LastPersonnelEffectsPhase?.Hour);
-        var capture = TacticalEncounterHour.Capture(hour, s.FrenchDivision, s.GermanDivision,
-            s.Orchestrator.LastResult, fire.LastPhase, fire.LastCasualtyPhase);
-        Assert.NotNull(capture);
-        return capture.Report;
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        Until(demo, () => RowForAzure(demo).Action == "Réserve arrivée");
+        demo.Advance();
+        Assert.True(RowForAzure(demo).Readiness < 30);
+        var units = BuiltFor(demo).Battle.GetBattalionDeployments(AzureOne(demo));
+        foreach (var unit in units) unit.Company.Cohesion = 60;
+        demo.Advance();
+        Assert.True(RowForAzure(demo).Readiness >= 30);
+        // Une seule nouvelle heure critique ne suffit pas.
+        foreach (var unit in units) unit.Company.Cohesion = 0;
+        demo.Advance();
+        Assert.NotNull(RowForAzure(demo).Priority);
+        demo.Advance();
+        Assert.Equal("En repli", RowForAzure(demo).State);
     }
 
     [Fact]
-    public void EncounterRealLossesReachTheCompanyExactlyOnce()
+    public void EncounterWithoutReserveWithdrawsOnConfirmedRupture()
     {
-        var s = CreateScenario(killedProbability: 0.3, woundedProbability: 0.4);
-        var pool = s.German.Company.Composition!.Manpower;
-        int before = pool.Current;
-        s.Engine.Tick();
-
-        var fire = s.Battle.DirectFire;
-        var contact = Assert.Single(fire.LastPersonnelPhase!.Events);
-        var effect = Assert.Single(fire.LastPersonnelEffectsPhase!.Targets);
-        var applied = Assert.Single(fire.LastCasualtyPhase!.Companies);
-        Assert.Same(s.German, contact.RealTarget);
-        Assert.Same(s.German, effect.Target);
-        Assert.Same(s.German, applied.Target);
-        Assert.True(contact.ContactEvents > 0);
-        Assert.Equal(contact.ContactEvents, effect.ContactEvents);
-        Assert.True(effect.Killed > 0 && effect.WoundedUnavailable > 0);
-        Assert.Equal(effect.Killed, applied.Casualties.KilledInAction);
-        Assert.Equal(effect.WoundedUnavailable, applied.Casualties.WoundedInAction);
-        int expected = before - effect.Killed - effect.WoundedUnavailable;
-        Assert.Equal((before, expected), (applied.AvailableBefore, applied.AvailableAfter));
-        Assert.Equal(expected, pool.Current);
-        var report = ReadEncounter(s);
-        Assert.Equal(expected, report.Amber.Available);
-        Assert.Equal(report, ReadEncounter(s));
-        Assert.Equal(expected, pool.Current);
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var built = BuiltFor(demo);
+        var battalion = AzureOne(demo).ParentDivision!.Battalions[1];
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        var reserve = units.Single(d => d.Role == CompanyDeploymentRole.Reserve);
+        var sector = units.First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector;
+        Relocate(built, reserve, sector);
+        reserve.ApplyMovementArrival(sector, CompanyDeploymentRole.FrontLine);
+        SetCriticalSector(built.Battle, battalion, sector);
+        demo.Advance();
+        Assert.DoesNotContain(units, d => d.IsInTransit);
+        demo.Advance();
+        Assert.Contains(built.Battle.BattalionReactions.LastPhase!.Requests,
+            r => ReferenceEquals(r.Battalion, battalion)
+                && r.Type == TacticalBattalionReactionType.RequestWithdrawal);
+        Assert.All(units, d => Assert.True(d.IsInTransit));
     }
 
     [Fact]
-    public void EncounterThreeGroupsReachOnlyTheAffectedDivision()
+    public void EncounterDoesNotDoubleBookTheAdvancingReserve()
     {
-        // Répartition propre au test, pour exercer les trois groupes en une heure.
-        var s = CreateScenario(killedProbability: 0.3, woundedProbability: 0.4, testRadius: 1,
-            defenseProfile: new TacticalDefenseProfile(1, 1, 1, 0, 0, 0,
-                shelterInterceptionFraction: 0, reserveDepthMeters: 3, reserveDefiladeFraction: 0));
-        s.Battle.PersonnelExposure.Set(s.German, new TacticalPersonnelExposure(25, 35, 40, 200));
-        s.Engine.Tick();
-
-        var fire = s.Battle.DirectFire;
-        var e = Assert.Single(fire.LastPersonnelEffectsPhase!.Targets);
-        Assert.True(e.Killed + e.WoundedUnavailable > 0);
-        Assert.True(e.Sheltered.TotalOperationalCasualties > 0);
-        Assert.True(e.Reserve.TotalOperationalCasualties > 0);
-        int killed = e.Killed + e.Sheltered.Killed + e.Reserve.Killed;
-        int wounded = e.WoundedUnavailable + e.Sheltered.WoundedUnavailable + e.Reserve.WoundedUnavailable;
-        int remaining = 100 - killed - wounded;
-        var a = Assert.Single(fire.LastCasualtyPhase!.Companies);
-        Assert.Equal(e.Sheltered.TotalOperationalCasualties, a.ShelteredLosses);
-        Assert.Equal(e.Reserve.TotalOperationalCasualties, a.ReserveLosses);
-        Assert.Equal((killed, wounded), (a.Casualties.KilledInAction, a.Casualties.WoundedInAction));
-        var result = s.Orchestrator.LastResult!.Value;
-        Assert.Equal((killed, wounded), (result.Killed, result.Wounded));
-        var totals = s.GermanDivision.GetCurrentResourceTotals().Personnel;
-        Assert.Equal((killed, wounded, remaining),
-            (totals.KilledInAction, totals.WoundedUnavailable, totals.Available));
-        Assert.Equal(remaining, s.German.Company.Composition!.Manpower.Current);
-        var report = ReadEncounter(s);
-        Assert.Equal(new TacticalSideReport(1, 1, 0, 0, 100), report.Azure);
-        Assert.Equal(new TacticalSideReport(0, 0, killed, wounded, remaining), report.Amber);
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        Until(demo, () => demo.Tracking.Stage == AdvanceStage.Moving);
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var execution = hour.ReactionExecution!;
+        var order = Assert.Single(execution.PendingMovements);
+        var battalion = AzureOne(demo);
+        var sector = hour.Battle.GetBattalionDeployments(battalion)
+            .First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector;
+        SetCriticalSector(hour.Battle, battalion, sector);
+        demo.Advance();
+        demo.Advance();
+        Assert.Same(order, Assert.Single(execution.PendingMovements));
+        Assert.Equal("Réserve indisponible", RowForAzure(demo).Action);
+        Assert.Equal(AdvanceStage.Moving, demo.Tracking.Stage);
     }
-
-    [Fact]
-    public void EncounterSalvoCanLeaveBothSidesIntact()
-    {
-        // Le témoin produit des contacts sans incapacité durable.
-        var s = CreateScenario(killedProbability: 0);
-        s.Engine.Tick();
-        var fire = s.Battle.DirectFire;
-        Assert.Single(fire.LastPhase!.Events);
-        Assert.True(Assert.Single(fire.LastPersonnelPhase!.Events).ContactEvents > 0);
-        Assert.Equal(0, Assert.Single(fire.LastPersonnelEffectsPhase!.Targets).TotalOperationalCasualties);
-        Assert.Equal(0, Assert.Single(fire.LastCasualtyPhase!.Companies).Casualties.Total);
-        var report = ReadEncounter(s);
-        Assert.Equal(new TacticalSideReport(1, 1, 0, 0, 100), report.Azure);
-        Assert.Equal(new TacticalSideReport(0, 0, 0, 0, 100), report.Amber);
-        Assert.Equal(report, ReadEncounter(s));
-        Assert.Equal(100, s.German.Company.Composition!.Manpower.Current);
-    }
-
 ```
 
-## 4. Vérification des blocs et de la saisie
+### Bloc 28 · Refuser le lot entier
 
-**12 décembre 2026 · Debian WSL · SDK 10.0.401 · Release.** Dans une archive de `b7c3aca` complétée par les blocs ci-dessus, le build donne 0 avertissement et 0 erreur. Les 9 nouveaux tests, les 181 tests ciblés qui les comprennent et les 1 198 tests de la solution passent, aucun ignoré. La [Reprise](ETAT_PROJET.md) consigne la vérification indépendante des fichiers saisis, avec les mêmes résultats avant et après restauration des mutations.
+[EngagementBattleAttachmentTests.cs:501](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L501) · **Avant la ligne 501.** Vérifier le refus collectif sur la dernière destination, puis le cas positif. La compagnie adverse est déplacée uniquement dans la préparation du test.
 
-### Mutations jetables
+```csharp
+    [Fact]
+    public void EncounterInvalidLastDestinationStartsNobody()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        using var other = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        demo.Advance();
+        var built = BuiltFor(demo);
+        var battalion = AzureOne(demo);
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var execution = hour.ReactionExecution!;
+        var zones = built.InitialZones!;
+        var rear = zones.EnteringDivisions.Contains(battalion.ParentDivision!)
+            ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+        var layout = built.Layout;
+        var places = layout.CellIndices.Where(i => rear.Contains(layout.Partition.GetSectorOfCell(i).Id))
+            .Select(layout.GetSector).Where(s => built.Battle.Deployments.All(d => !ReferenceEquals(d.Sector, s)))
+            .Take(units.Count).ToArray();
+        var last = places[^1];
+        void Refused(BattleSector invalid)
+        {
+            places[^1] = invalid;
+            Assert.False(execution.TryWithdrawBattalion(built, battalion, places, demo.Hour));
+            Assert.Empty(execution.PendingMovements);
+            Assert.All(units, d => Assert.False(d.IsInTransit));
+            Assert.NotNull(built.Battle.BattalionAssessments.Evaluate(battalion,
+                hour.BattalionAssessmentProfile!).PrioritySector);
+        }
+        Refused(places[0]);
+        Refused(BuiltFor(other).Layout.GetSector(layout.GetCellIndex(last)));
+        Refused(units.First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector);
+        var opponent = built.Battle.Deployments.First(d =>
+            !ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, battalion.ParentDivision));
+        var origin = opponent.Sector;
+        Relocate(built, opponent, last);
+        Refused(last);
+        Relocate(built, opponent, origin);
+        Assert.True(execution.TryWithdrawBattalion(built, battalion, places, demo.Hour));
+        Assert.Equal(units.Count, execution.PendingMovements.Count);
+    }
+```
 
-Les 21 mutations ont compilé et ont été détectées par xUnit. Aucune survivante. Chaque modification est isolée puis retirée. M12 et M13 ont été rejouées après correction du repérage des fins de ligne dans le script temporaire. T1 et T4 détectent la même mutation M01, comptée une seule fois.
+### Bloc 29 · Distinguer calme et départ réel
 
-| Test | Modification à introduire dans la copie et raison de l’échec |
-| --- | --- |
-| T1 · `EncounterSalvoStreamsDoNotOverlap` | M01. Dans `SalvoSeed`, rétablir `unchecked(seed + (ulong)index * 0x9E3779B97F4A7C15UL)`. Sur trois rangs, les huit premiers nombres de chaque suite ne doivent pas se répéter dans le témoin. |
-| T2 · `EncounterTargetStreamsDoNotOverlap` | M02. Même substitution dans `TargetSeed`. Le second contrôle protège la dérivation par cible indépendamment de celle des salves. |
-| T3 · `EncounterSeedsKeepFirstRankAndSeparateDomains` | M03. Utiliser « SALV » dans `TargetSeed`. M04 puis M05. Renvoyer `seed + 1` au rang zéro, d’abord pour les salves puis pour les cibles. |
-| T4 · `EncounterNeighbouringBinomialSamplesAreWeaklyCorrelated` | M01. Les deux moyennes restent proches de 4, mais la corrélation dépasse la borne. |
-| T5 · `EncounterTargetsFollowFirstAppearanceByReference` | M06 et M07. Passer directement `seed` à la place du résultat de chaque dérivation, une à la fois. M08. Insérer les nouvelles cibles en tête. M09. Chercher la première cible de même numéro local pour le cumul. M10. Conserver le cumul précédent sans ajouter la dernière salve. |
-| T6 · `EncounterExtraCapturesLeaveTheReplayUnchanged` | M11. Faire avancer la partie dans `Capture()`. M21. À la première capture, remplacer la graine de base utilisée par l’orchestrateur par `DeterministicRandom.Hash(baseSeed, 1)`. Le bilan diverge à H2 pour M21. |
-| T7 · `EncounterRealLossesReachTheCompanyExactlyOnce` | M12 et M13. Supprimer puis, séparément, doubler [le débit physique](../src/WoF.Simulation/Military/Combat/Tactical/TacticalPersonnelCasualtyApplier.cs#L166). |
-| T8 · `EncounterThreeGroupsReachOnlyTheAffectedDivision` | M14. Omettre les tués de la réserve. M15. Mettre les pertes à l’abri à zéro dans le rapport. M16. Inverser les divisions à la lecture. M17. Compter deux fois les blessés. M18. Mettre à zéro le total des tués de l’orchestrateur. |
-| T9 · `EncounterSalvoCanLeaveBothSidesIntact` | M19. Imposer un tué à partir d’une personne atteinte. M20. Retirer un homme à chaque lecture du bilan. Le cas témoin doit conserver tous ses disponibles. |
+[EngagementBattleAttachmentTests.cs:501](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L501) · **Avant la ligne 501.** Couvrir le calme, la vraie sortie de province et les refus. Le test fait avancer le moteur après la clôture pour détecter une réouverture et vérifier l’arrivée physique.
 
-### Résultats sur les tirages
+```csharp
+    [Fact]
+    public void EncounterQuietHourLeavesBothDivisionsEngaged()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        Until(demo, () => demo.LastEncounter is { Azure.Salvos: 0, Amber.Salvos: 0 });
+        Assert.True(demo.IsActive);
+        Assert.Equal("En cours · heure sans salve", demo.EncounterStatus);
+        var engagement = BuiltFor(demo).Battle.Engagement;
+        Assert.All(engagement.Participants, d => Assert.Same(engagement, d.CurrentEngagement));
+    }
 
-T4 compare 100 000 paires de tirages binomiaux de paramètres `n = 40` et `p = 0,1`. Chaque paire utilise `DeterministicRandom.Hash(12345, i)` pour `i` de 0 à 99 999 et les rangs 0 et 1. La recette a aussi recalculé la série avec l’ancienne formule.
+    [Fact]
+    public void EncounterExplicitDepartureClosesOnceAndReachesSafety()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var engine = ReadField<SimulationEngine>(demo, "_engine");
+        var engagement = BuiltFor(demo).Battle.Engagement;
+        var azure = AzureOne(demo).ParentDivision!;
+        var province = engagement.Province!;
+        var destination = Assert.Single(province.Neighbours);
+        var organization = azure.Organization;
+        Assert.True(demo.TryRetreatAzure());
+        Assert.False(demo.IsActive);
+        Assert.Equal("Terminée · retraite d’Azur", demo.EncounterStatus);
+        Assert.Equal(1L, demo.Hour);
+        Assert.Equal(demo.Hour, demo.LastEncounter!.Hour);
+        Assert.False(azure.IsBroken);
+        Assert.Equal(organization, azure.Organization);
+        Assert.Null(azure.CurrentProvince);
+        Assert.True(azure.IsRetreating);
+        Assert.Same(destination, azure.Transit!.Destination);
+        Assert.Same(engagement.WinnerCountry, province.Controller);
+        Assert.NotSame(azure.Country, engagement.WinnerCountry);
+        Assert.All(engagement.Participants, d => Assert.Null(d.CurrentEngagement));
+        Assert.False(engine.Engagements.TryGetHourlyRegistration(engagement, out _));
+        Assert.Same(engagement, Assert.Single(engine.Engagements.EndedThisTick));
+        Assert.Single(engine.Engagements.History.Reports);
+        Assert.False(demo.TryRetreatAzure());
+        demo.Advance();
+        Assert.Equal(1L, demo.Hour);
+        for (int i = 0; i < 12 && azure.IsInTransit; i++)
+        {
+            engine.Tick();
+            Assert.Empty(engine.Engagements.ActiveEngagements);
+        }
+        Assert.Same(destination, azure.CurrentProvince);
+        Assert.False(azure.IsRetreating);
+        Assert.Single(engine.Engagements.History.Reports);
+    }
 
-| Dérivation | Moyenne au rang 0 | Moyenne au rang 1 | Corrélation de Pearson |
-| --- | ---: | ---: | ---: |
-| Ancien pas | 3,99506 | 4,00126 | 0,75265 |
-| Hachage après le premier rang | 3,99506 | 3,99778 | 0,00581 |
+    [Fact]
+    public void EncounterUnsafeExitLeavesTheBattleUntouched()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var engine = ReadField<SimulationEngine>(demo, "_engine");
+        var engagement = BuiltFor(demo).Battle.Engagement;
+        var origin = engagement.Province!;
+        var destination = Assert.Single(origin.Neighbours);
+        var friendly = destination.Controller;
+        destination.ChangeController(origin.Controller);
+        Assert.False(demo.TryRetreatAzure());
+        Assert.Equal(0L, demo.Hour);
+        Assert.Empty(demo.Events);
+        Assert.Empty(engine.Engagements.History.Reports);
+        Assert.All(engagement.Participants, d =>
+        {
+            Assert.Same(engagement, d.CurrentEngagement);
+            Assert.Same(origin, d.CurrentProvince);
+            Assert.False(d.IsRetreating);
+        });
+        destination.ChangeController(friendly);
+        demo.Advance();
+        Assert.True(demo.IsActive);
+    }
+```
 
-**Limite du rang zéro.** Le contrôle porte sur les rangs voisins. Dans chaque phase, le rang zéro garde la graine reçue de [l’orchestrateur](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L572). À la lecture du code, les deux masques XOR appliqués en ordre inverse donnent ainsi la même graine pour [les contacts de réserve de la première salve](../src/WoF.Simulation/Military/Combat/Tactical/TacticalPersonnelContactResolver.cs#L175) et [le décompte des personnes distinctes en ligne de la première cible](../src/WoF.Simulation/Military/Combat/Tactical/TacticalPersonnelEffectResolver.cs#L138). Il faudrait que les deux opérations consomment des tirages pour que cela influe sur le résultat. [Sans contact, le décompte s’arrête immédiatement](../src/WoF.Simulation/Military/Combat/Tactical/TacticalPersonnelEffectResolver.cs#L45). Ce cas ne peut donc pas expliquer le zéro de la rencontre standard. Le lot conserve la compatibilité demandée au rang zéro et ne garantit pas l’indépendance entre toutes les phases.
+### Bloc 30 · Contrôler le bilan et les relectures
 
-### Recette de la rencontre en copie instrumentée
+[EngagementBattleAttachmentTests.cs:501](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L501) · **Avant la ligne 501.** Terminer avec les cumuls et les relectures. Conserver ensuite le `[Fact]` d’origine.
 
-1. Créer une partie neuve avec [`CreateProvincePlaytest(encounter: true)`](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L103). Vérifier que le bilan est absent à H0. Appeler [`Advance()`](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L317) une fois par heure jusqu’à H168. Recommencer à l’identique, puis une troisième fois en intercalant `Capture()` et `CaptureOverview()` avant chaque avance. Faire aussi une partie témoin avec `encounter: false`.
-2. Dans la copie seulement, lire l’orchestrateur et la bataille de la démo. Contrôler les heures de toutes les phases lues. Rapprocher les cibles par référence dans chaque bataille et comparer entre parties les valeurs en ordre de déploiement. Relever les événements, les trois groupes, les conséquences, les pertes, les effectifs, la cohésion, les missions, les demandes, les positions et les deux colonnes du bilan. Vérifier la variation physique de chaque compagnie, puis les agrégats de sa division.
-3. Pour les variantes, remplacer uniquement la graine fournie à [`CreateDefault` dans le rattachement](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L1760) par `DeterministicRandom.Hash(baseSeed, i)` pour `i` de 1 à 16. Reconstruire la rencontre à chaque fois. Ne changer ni le terrain ni les placements ni les probabilités. Ces sondes restent extérieures au dépôt.
+```csharp
+    [Fact]
+    public void EncounterLossesAccumulateAcrossQuietHours()
+    {
+        var total = new EncounterLosses(0, 0).Add(new TacticalSideReport(1, 1, 2, 3, 95));
+        Assert.Equal(new EncounterLosses(2, 3), total.Add(new TacticalSideReport(0, 0, 0, 0, 95)));
+        Assert.Equal(new EncounterLosses(3, 7), total.Add(new TacticalSideReport(0, 0, 1, 4, 90)));
+    }
 
-Les trois parties standard ont donné les mêmes relevés à chaque heure avec la graine de combat `16519524731434421736`. Sur les 168 heures, 336 salves et 1 794 coups comptabilisés, aucun contact individuel et aucune perte. Le témoin d’avance a enregistré zéro salve. Dans les deux scénarios, la réserve est arrivée à H11.
+    [Fact]
+    public void EncounterHistoryIsDatedAndReadOnlyAcrossReplays()
+    {
+        using var a = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        using var b = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        var initial = a.Battalions;
+        for (int i = 1; i <= 32; i++)
+        {
+            a.Advance();
+            _ = a.Capture();
+            _ = a.CaptureOverview();
+            var events = a.Events.ToArray();
+            b.Advance();
+            Assert.Equal(events, a.Events.ToArray());
+            Assert.Equal(events, b.Events.ToArray());
+            Assert.Equal(events.Length, events.Distinct().Count());
+            Assert.InRange(events.Length, 1, 24);
+            Assert.Equal(RowForAzure(a).Companies.ToArray(), RowForAzure(b).Companies.ToArray());
+            Assert.Equal(a.AzureLosses, b.AzureLosses);
+            Assert.Equal(a.AmberLosses, b.AmberLosses);
+        }
+        Assert.All(initial, row => Assert.Equal("En attente", row.State));
+        Assert.All(a.Events, e => Assert.Matches(@"^H\d+ · ", e));
+        Assert.Single(a.Events, e => e.EndsWith("Réserve engagée"));
+        Assert.Single(a.Events, e => e.EndsWith("Décrochage terminé"));
+        Assert.Equal("À l’arrière", RowForAzure(a).State);
+    }
+```
 
-Sur les 16 autres graines, 9 parties n’ont donné aucun contact individuel, 1 a donné un contact sans perte et 6 ont donné des pertes. Les 4 tués et 4 blessés au total se retrouvent dans les applications, les effectifs et les bilans. Avec `i = 2`, les pertes apparaissent à H54, H98 et H168. Ce sont des témoins pour cette version, sans échéance imposée au moteur.
+## 8. Vérifier les blocs puis la saisie
 
-**Interprétation d’A4.** Pour chaque événement de la partie standard, additionner les probabilités marginales des trois groupes données par [TacticalPersonnelContactResolver.cs:177–189](../src/WoF.Simulation/Military/Combat/Tactical/TacticalPersonnelContactResolver.cs#L177). En notant cette somme `p` et le nombre de coups `n`, la somme des `n × p` vaut 0,5087 contact attendu sur le parcours observé. À probabilités fixées, sous l’hypothèse de tirages indépendants, le produit des `(1 − p)ⁿ` donne environ 60,1 % de chances de n’avoir **aucun contact individuel**. C’est un repère théorique conditionnel. La probabilité de n’avoir aucune perte inclut aussi les contacts sans incapacité. Aucune anomalie de propagation observée sur ces essais. Le calibrage historique reste ouvert.
+### Vérification préalable en copie de travail isolée
 
-### Vérification de la saisie et commandes de reproduction
+**Contrôle du 12 décembre 2026 avant saisie.** Dans une archive de `edb823a` sous Debian WSL, SDK 10.0.401, les 30 blocs C# relus depuis ce guide et appliqués aux lignes indiquées reconstituent à l’identique les six fichiers de la copie testée. L’instrumentation temporaire a été retirée avant la compilation finale. Les commandes de restauration, compilation et test figurent plus bas.
 
-Repartir d’une nouvelle archive Git, y reporter les deux fichiers C# saisis et les comparer aux blocs. Depuis cette copie, sous Debian WSL avec le SDK de `global.json`, utiliser les commandes suivantes. L’option `--no-restore` du build ne convient qu’après une restauration dans cette copie.
+| Vérification des blocs | Résultat dans la copie |
+|---|---|
+| Compilation Release de la solution | 0 avertissement, 0 erreur |
+| Nouveaux tests | 14 réussis |
+| Classe `EngagementBattleAttachmentTests`, nouveaux tests compris | 65 réussis |
+| Suite complète, tests ciblés compris | 1 212 réussis, aucun ignoré |
+| Mutations des règles du moteur, une à la fois | 24 compilées, 24 détectées par les tests indiqués, 0 survivante |
+
+**Rencontre standard.** La sonde de la copie a suivi les réactions jusqu’à H336. Les deux premiers bataillons ont appelé leur réserve à H18. Arrivées à H19 pour Azur et H135 pour Ambre. Aucun décrochage collectif sur cette trajectoire. À H336, aucune perte cumulée et bataille toujours active malgré le calme. Après ordre explicite, départ d’Azur et clôture à H337.
+
+**Cas « Azur éprouvé ».** La sonde a relevé la menace à H5, l’appel et l’engagement de la réserve d’Azur à H12, son arrivée à H13, le départ collectif à H15 et la fin du décrochage à H23. À H48 la rencontre restait active. L’ordre de retraite a clos la rencontre à H49.
+
+**Fenêtre Avalonia.** Une recette hors écran sur la copie a actionné les boutons aux formats 1 040 × 740 et 800 × 550. Elle a contrôlé la présence des huit bataillons et des 32 compagnies, les cumuls, le défilement, la bascule des vues, la fin et le retour à H0. Le premier rendu a fait apparaître un contraste insuffisant sur le bouton de la variante en thème clair. Le bloc 23 applique un thème sombre à la légende. La recette a été rejouée avec cette correction. Le défilement de 600 unités est conservé à l’heure suivante aux deux tailles. La recette graphique est distincte des 24 mutations xUnit.
+
+Ces résultats concernent les blocs proposés. La saisie dans le dépôt et le rendu natif sous Windows restent à vérifier.
+
+### Recette reproductible
+
+1. Ouvrir la démo d’avance. Vérifier le départ de l’ordre à H2, l’arrivée physique de la réserve et l’absence de commande de retraite. Revenir au sélecteur en rouvrant la fenêtre.
+2. Ouvrir **Rencontre Azur–Ambre**. À H0, vérifier les tirets du bilan, les huit secteurs prioritaires et les deux groupes de seize compagnies. Avancer sans toucher à la variante. Noter la demande, l’engagement puis l’arrivée de la réserve. Le secteur peut tenir même si une compagnie est épuisée.
+3. Recommencer. À H0, dans le panneau de droite de la vue provinciale, cliquer sur **Essayer avec Azur éprouvé**. Relever le premier bataillon d’Azur à chaque changement. Vérifier que les compagnies gardent leurs points physiques, que le bilan distingue arrivée et décrochage et que la mission disparaît au départ collectif. Une heure sans salve doit laisser le bouton « +1 heure » disponible.
+4. Vérifier la lisibilité à 1 040 × 740 et 800 × 550. Faire défiler le panneau, avancer une heure, basculer deux fois entre les vues. Vérifier les valeurs, le secteur suivi et l’heure. Les 24 dernières transitions sont présentées de la plus récente à la plus ancienne.
+5. Cliquer sur **Ordonner la retraite d’Azur (+1 h)**. Vérifier l’état terminé et le dernier bilan. Les deux commandes d’avancement et de retraite se désactivent. La fenêtre s’arrête au départ de la division. Le test de clôture prolonge le moteur jusqu’à la province voisine.
+6. Recommencer et contrôler l’absence d’historique à H0. Revenir au cas standard par le bouton de la variante. Comparer deux exécutions identiques, dont une avec des lectures supplémentaires. Les heures observées dans une copie sont des repères de recette et ne doivent jamais déclencher une décision dans le code.
+
+### Après saisie du créateur
+
+Vérifier `git log -1`, `git status --short`, la présence des six fichiers C# et du complément au journal. Dans une nouvelle copie du commit de départ complétée par la saisie réelle, sous Debian WSL avec le SDK de [global.json](../global.json), lancer les commandes suivantes depuis la racine.
 
 ```bash
-dotnet build PrototypeWoF.slnx -c Release
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~TacticalHourlyCombatOrchestratorTests.Encounter'
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~TacticalHourlyCombatOrchestratorTests|FullyQualifiedName~EngagementBattleAttachmentTests|FullyQualifiedName~TacticalBinomialSamplingTests|FullyQualifiedName~TacticalPersonnelContactTests|FullyQualifiedName~TacticalPersonnelEffectsTests|FullyQualifiedName~DeterministicRandomTests'
+dotnet restore PrototypeWoF.slnx -p:NuGetAudit=false
+dotnet build PrototypeWoF.slnx -c Release --no-restore --nologo
+dotnet test tests/WoF.Simulation.Tests -c Release --no-build --filter 'FullyQualifiedName~EngagementBattleAttachmentTests.Encounter'
+dotnet test tests/WoF.Simulation.Tests -c Release --no-build --filter 'FullyQualifiedName~EngagementBattleAttachmentTests'
 dotnet test PrototypeWoF.slnx -c Release --no-build
 ```
 
-Sur les sources saisies, les 21 mutations ont chacune provoqué les échecs prévus. La recette instrumentée a reproduit les résultats ci-dessus dans une copie séparée. Après restauration, les 328 empreintes SHA-256 de la copie de test ont été contrôlées et les deux fichiers C# comparés octet par octet à la saisie. Le build Release et les trois suites sont passés de nouveau. Le rendu natif Windows et les décisions sur A1, A2, A5, A6 et A7 restent hors de ce lot.
+Rejouer les mutations ci-dessous une par une dans la copie. Recompiler à chaque fois avec `dotnet test tests/WoF.Simulation.Tests -c Release --no-restore --filter FullyQualifiedName~NomDuTest`. Vérifier que le test prévu échoue réellement. Un défaut de compilation ne compte pas comme détection. Restaurer chaque fichier avant la mutation suivante. Après comparaison des empreintes, rejouer les suites sans mutation et la recette de la fenêtre. Rapporter séparément le nombre de mutants compilés, détectés et survivants.
 
-## 5. Complément à saisir dans Journaux_Dev.md
+| N° | Changement jetable | Test qui doit échouer |
+|---|---|---|
+| 1 | Omettre la première mission dans `TacticalAdvancePlaytest` | `EncounterMissionsUseEightActualFronts` |
+| 2 | Confondre les bataillons de même numéro dans `TacticalAdvancePlaytest` | `EncounterMissionsUseEightActualFronts` |
+| 3 | Activer les missions dans le témoin dans `TacticalAdvancePlaytest` | `EncounterControlKeepsOneAdvanceAndNoMission` |
+| 4 | Accepter une nouvelle avance après arrivée dans `TacticalReactionExecutionState` | `EncounterControlKeepsOneAdvanceAndNoMission` |
+| 5 | Écarter la mission à la première compagnie à zéro dans `TacticalAdvancePlaytest` | `EncounterOneExhaustedCompanyDoesNotBreakTheBattalion` |
+| 6 | Désactiver les renforts de la rencontre dans `TacticalAdvancePlaytest` | `EncounterEffectiveReservePreventsWithdrawal` |
+| 7 | Ignorer la remontée de capacité après renfort dans `TacticalAdvancePlaytest` | `EncounterEffectiveReservePreventsWithdrawal` |
+| 8 | Annoncer le décrochage pendant le trajet du renfort dans `TacticalAdvancePlaytest` | `EncounterWaitsForReinforcementAndTwoFurtherHours` |
+| 9 | Compter l’arrivée comme une heure critique dans `TacticalAdvancePlaytest` | `EncounterWaitsForReinforcementAndTwoFurtherHours` |
+| 10 | Ne déplacer que la première compagnie dans `TacticalReactionExecutionState` | `EncounterWaitsForReinforcementAndTwoFurtherHours` |
+| 11 | Conserver la mission après le départ dans `TacticalReactionExecutionState` | `EncounterWaitsForReinforcementAndTwoFurtherHours` |
+| 12 | Additionner deux heures critiques séparées dans `TacticalAdvancePlaytest` | `EncounterRecoveryInterruptsTheTwoCriticalHours` |
+| 13 | Ignorer le cas sans réserve dans `TacticalAdvancePlaytest` | `EncounterWithoutReserveWithdrawsOnConfirmedRupture` |
+| 14 | Tenter de repartir pendant une avance en cours dans `TacticalAdvancePlaytest` | `EncounterDoesNotDoubleBookTheAdvancingReserve` |
+| 15 | Accepter une destination occupée par le camp adverse dans `TacticalReactionExecutionState` | `EncounterInvalidLastDestinationStartsNobody` |
+| 16 | Accepter deux places identiques dans `TacticalReactionExecutionState` | `EncounterInvalidLastDestinationStartsNobody` |
+| 17 | Démarrer avant la dernière validation dans `TacticalReactionExecutionState` | `EncounterInvalidLastDestinationStartsNobody` |
+| 18 | Fermer l’affichage à la première heure sans salve dans `TacticalAdvancePlaytest` | `EncounterQuietHourLeavesBothDivisionsEngaged` |
+| 19 | Conserver Azur parmi les camps capables de tenir la province dans `EngagementSystem` | `EncounterExplicitDepartureClosesOnceAndReachesSafety` |
+| 20 | Omettre le retrait de l’engagement des registres dans `EngagementSystem` | `EncounterExplicitDepartureClosesOnceAndReachesSafety` |
+| 21 | Autoriser une sortie vers la voisine devenue hostile dans `EngagementSystem` | `EncounterUnsafeExitLeavesTheBattleUntouched` |
+| 22 | Écraser les cumuls à chaque heure dans `TacticalAdvancePlaytest` | `EncounterLossesAccumulateAcrossQuietHours` |
+| 23 | Omettre les dates dans `TacticalAdvancePlaytest` | `EncounterHistoryIsDatedAndReadOnlyAcrossReplays` |
+| 24 | Répéter le décrochage terminé chaque heure dans `TacticalAdvancePlaytest` | `EncounterHistoryIsDatedAndReadOnlyAcrossReplays` |
 
-Dans [l’entrée « Client — Premier affrontement observable Azur–Ambre »](../Journaux_Dev.md#L9289), conserver le titre **Correctifs Post build et tests** déjà présent [ligne 9311](../Journaux_Dev.md#L9311) et le paragraphe sur les losanges. Après ce paragraphe, ajouter une ligne vide puis le bloc suivant. Conserver la ligne `# COMMIT #` existante en l’état. Le correctif prolonge la même entrée.
+**Limites.** Le cas de débogage concerne deux divisions et une sortie amie. Restent hors périmètre le jugement autonome du QG, la reddition, la déroute automatique, la décision générale à partir de la jauge et l’intégration à la campagne. Les contrôles de terrain peuvent refuser un départ ou interrompre un mouvement. Un arrière attribué à H0 ne garantit pas la sécurité future. Les informations de débogage ne servent pas à construire la vue du joueur.
+
+**Clôture après vérification.** Rechercher les formulations périmées dans les documents actifs. Conserver les résultats, les limites et le dernier commit dans la Reprise. Retirer la passation temporaire délimitée dans `ETAT_PROJET.md` uniquement après traitement vérifié des sept constats, sans l’archiver. Relire `git diff -- docs/`. Le créateur garde la main sur le commit et le push.
+
+## 9. Complément à saisir dans Journaux_Dev.md
+
+À la fin de l’entrée de la rencontre, dans la rubrique **Correctifs Post build et tests** déjà ouverte à [Journaux_Dev.md:9311](../Journaux_Dev.md#L9311), après la ligne du test `EncounterSalvoCanLeaveBothSidesIntact`. Ne pas recopier le titre de la rubrique. Conserver les deux références de commits déjà renseignées localement. Coller le contenu du bloc suivant, en laissant la nouvelle ligne de commit vide.
 
 ```markdown
-**Audit Azur–Ambre · A3 et A4 — Tirages et bilans horaires**
+# COMMIT #
+**Audit Azur–Ambre · A1, A2, A5, A6 et A7 — Réaction et décrochage des bataillons**
 
-L’audit de `b7c3aca` a mis en évidence un décalage d’un tirage entre deux suites voisines. Le pas utilisé pour espacer les graines était aussi celui du générateur. Une seconde question concernait le bilan resté à zéro pendant la rencontre. Il fallait suivre un cas de pertes réelles du début à la fin pour vérifier leur prise en compte.
+La rencontre se poursuivait sans réaction collective visible. Les bataillons n’avaient aucun secteur prioritaire et la démo désactivait l’approbation des renforts. Le correctif distingue l’appel de la réserve, le repli du bataillon dans la province et la retraite de la division qui termine la rencontre.
 
-Dans `TacticalDirectFireSystem`, `SalvoSeed` et `TargetSeed` conservent la graine du premier événement de leur phase. Pour les suivants, `DeterministicRandom.Hash` mélange la graine, un domaine propre aux salves ou aux conséquences et le rang. Les tirages voisins ne démarrent plus systématiquement à un pas d’écart.
+**Règle et modifications**
 
-`ResolvePersonnelLastPhase` cumule les contacts des trois groupes dans un dictionnaire indexé par référence de déploiement. La liste `targetOrder` garde l’ordre de première apparition des cibles. Deux compagnies de même numéro restent distinctes et les salves reçues par une même compagnie ne lui donnent qu’un rang. `ResolvePersonnelEffectsLastPhase` utilise ce rang pour calculer les conséquences.
+`TacticalAdvancePlaytest.PrepareMissions` parcourt les bataillons par référence après le placement d’Ambre. `TacticalBattalionAssessmentSystem.SetPrioritySector` désigne la première case de front de chacun. Le scénario réserve à H0 des places distinctes dans l’arrière initial du camp. La variante « Azur éprouvé » modifie uniquement deux cohésions initiales pour rendre un décrochage reproductible.
 
-Les tests suivent les phases du cycle horaire jusqu’au débit du personnel par `TacticalPersonnelCasualtyApplier`. Ils rapprochent cette variation des totaux de `Division.GetCurrentResourceTotals()` et du bilan lu par `TacticalEncounterHour.Capture`. Une salve peut ne produire aucun contact individuel et un contact peut rester sans incapacité durable. Les probabilités de la rencontre restent inchangées.
+La rencontre autorise `TacticalHourlyCombatOrchestrator` à soumettre chaque demande de renfort à `TacticalBattalionReinforcementCommandSystem`. `UpdateMission` suit la décision puis le même ordre de mouvement jusqu’à sa conclusion. L’avance de H2 garde sa propre chronologie. Une rupture sans réserve disponible permet le repli une fois les mouvements terminés. Si le renfort arrive, il faut encore deux heures consécutives sous le seuil de risque après cette arrivée. Une amélioration interrompt la série, même si le rapport indique toujours une rupture.
+
+`TacticalReactionExecutionState.TryWithdrawBattalion` vérifie les places, l’appartenance et les trajets. `PrepareMovement` construit les mouvements sans modifier les compagnies. Une fois tout le lot prêt, `StartMovement` enregistre les départs et `ClearPrioritySector` lève la mission. Les compagnies gardent leur parent et leurs ressources. L’arrivée des compagnies encore présentes dans l’arrière termine le décrochage. Une interruption reste visible.
+
+`TryRetreatAzure` transmet au système d’engagement la destination et le plan de déplacement. `EngagementSystem.TryRequestDeparture` vérifie la sortie vers la voisine amie. La résolution horaire contrôle de nouveau le départ avant le transit. Seule la liste servant au choix du vainqueur exclut la division partie. `ResolveEngagementIfPossible` garde ainsi tous les participants pour le rapport et la libération. La retraite volontaire préserve l’organisation. Le calme seul ne clôture rien.
+
+`TacticalBattleWindow` lit les instantanés de `PublishBattalions`, les pertes horaires et cumulées et les 24 derniers changements. Les lectures du panneau et les bascules de vue laissent la simulation inchangée. Ces informations restent réservées au débogage.
 
 **Tests ajoutés et raison d’être**
 
 | Test | Raison d’être |
-| --- | --- |
-| `EncounterSalvoStreamsDoNotOverlap` | Détecter la reprise des nombres d’une salve voisine. |
-| `EncounterTargetStreamsDoNotOverlap` | Vérifier les suites attribuées aux cibles distinctes. |
-| `EncounterSeedsKeepFirstRankAndSeparateDomains` | Préserver le premier rang et vérifier les deux domaines de hachage aux rangs suivants. |
-| `EncounterNeighbouringBinomialSamplesAreWeaklyCorrelated` | Détecter une dépendance que les moyennes seules peuvent masquer. |
-| `EncounterTargetsFollowFirstAppearanceByReference` | Suivre trois événements vers deux cibles de même numéro et vérifier les graines réellement utilisées. |
-| `EncounterExtraCapturesLeaveTheReplayUnchanged` | Comparer heure par heure deux rencontres avec un nombre différent de lectures. |
-| `EncounterRealLossesReachTheCompanyExactlyOnce` | Retrouver les pertes du tick dans la compagnie physique et vérifier la stabilité des lectures. |
-| `EncounterThreeGroupsReachOnlyTheAffectedDivision` | Comparer les pertes des trois groupes aux totaux horaires et au bilan de la bonne division. |
-| `EncounterSalvoCanLeaveBothSidesIntact` | Conserver les effectifs quand les contacts restent sans incapacité durable. |
+|---|---|
+| `EncounterMissionsUseEightActualFronts` | Rattacher les huit missions aux bons fronts malgré les numéros répétés entre divisions. |
+| `EncounterControlKeepsOneAdvanceAndNoMission` | Préserver la démo témoin et son unique avance acceptée. |
+| `EncounterOneExhaustedCompanyDoesNotBreakTheBattalion` | Distinguer une compagnie à zéro de l’état collectif et vérifier le départ du cas éprouvé. |
+| `EncounterEffectiveReservePreventsWithdrawal` | Suivre la même réserve de l’avance au renfort, puis constater le maintien du bataillon. |
+| `EncounterWaitsForReinforcementAndTwoFurtherHours` | Vérifier l’attente, les deux heures après arrivée, les déplacements, les parents et la levée de mission. |
+| `EncounterRecoveryInterruptsTheTwoCriticalHours` | Remettre le compteur à zéro quand deux heures critiques sont séparées par une amélioration. |
+| `EncounterWithoutReserveWithdrawsOnConfirmedRupture` | Autoriser le décrochage dès confirmation en l’absence de réserve. |
+| `EncounterDoesNotDoubleBookTheAdvancingReserve` | Préserver l’ordre en cours quand la réserve sollicitée est déjà en déplacement. |
+| `EncounterInvalidLastDestinationStartsNobody` | Refuser sans départ partiel une destination répétée, étrangère, hors de l’arrière ou occupée. |
+| `EncounterQuietHourLeavesBothDivisionsEngaged` | Conserver les deux divisions engagées même quand les deux compteurs horaires retombent à zéro. |
+| `EncounterExplicitDepartureClosesOnceAndReachesSafety` | Vérifier le départ réel, le dernier bilan, la libération, le rapport unique et l’arrivée sans nouvelle bataille. |
+| `EncounterUnsafeExitLeavesTheBattleUntouched` | Conserver l’heure, les participants et l’historique quand la voisine devient hostile. |
+| `EncounterLossesAccumulateAcrossQuietHours` | Additionner séparément les tués et les blessés au fil des heures, y compris les heures calmes. |
+| `EncounterHistoryIsDatedAndReadOnlyAcrossReplays` | Comparer les transitions datées et les états des compagnies malgré des nombres de lectures différents. |
 ```

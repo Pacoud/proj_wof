@@ -69,7 +69,14 @@ internal sealed class TacticalBattalionAssessmentSystem
 
         _priorities[battalion] = sector;
     }
+    // La prochaine évaluation ne réclamera plus de réserve pour un front abandonné.
+    internal void ClearPrioritySector(Battalion battalion)
+    {
+        if (!_battle.Engagement.IsActive || _battle.GetBattalionDeployments(battalion).Count == 0)
+            throw new InvalidOperationException("No active deployment for this battalion.");
 
+        _priorities.Remove(battalion);
+    }
     /// <summary>
     /// Recalcule l'etat du bataillon au moment de l'appel.
     /// Aucun cache de cohesion ou de ressources.

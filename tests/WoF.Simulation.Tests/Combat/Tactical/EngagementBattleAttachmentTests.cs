@@ -498,6 +498,356 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(demo.Tracking.Position, current.Position);
         Assert.Equal(frozen.Where(m => !m.IsTracked), after.Markers.Where(m => !m.IsTracked));
     }
+
+        // Observations des objets physiques de la démo, sans les exposer à Avalonia.
+    private static EngagementBattleBuildResult BuiltFor(TacticalAdvancePlaytest demo) =>
+        ReadField<EngagementBattleBuildResult>(demo, "_built");
+
+    private static Battalion AzureOne(TacticalAdvancePlaytest demo) =>
+        ReadField<CompanyDeployment>(demo, "_company").Company.ParentBattalion!;
+
+    private static EncounterBattalion RowForAzure(TacticalAdvancePlaytest demo) =>
+        Assert.Single(demo.Battalions, b => b.Azure && b.Name == AzureOne(demo).Name);
+
+    private static void Until(TacticalAdvancePlaytest demo, Func<bool> reached, int limit = 40)
+    {
+        for (int i = 0; i < limit && !reached() && demo.IsActive; i++) demo.Advance();
+        Assert.True(reached(), $"Condition non atteinte à H{demo.Hour}.");
+    }
+
+    [Fact]
+    public void EncounterMissionsUseEightActualFronts()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var battle = BuiltFor(demo).Battle;
+        Assert.Empty(demo.Events);
+        Assert.Equal(8, demo.Battalions.Count);
+        Assert.Equal(4, demo.Battalions.Count(b => b.Azure));
+        Assert.All(demo.Battalions, b => Assert.NotNull(b.Priority));
+        demo.Advance();
+        var reports = battle.BattalionReactions.LastPhase!.Battalions;
+        Assert.Equal(8, reports.Count);
+        foreach (var r in reports)
+        {
+            var front = battle.GetBattalionDeployments(r.Battalion)
+                .First(d => d.Role == CompanyDeploymentRole.FrontLine);
+            Assert.Same(front.Sector, r.Sector);
+            bool azure = ReferenceEquals(r.Battalion.ParentDivision, AzureOne(demo).ParentDivision);
+            var view = Assert.Single(demo.Battalions, b => b.Azure == azure && b.Name == r.Battalion.Name);
+            Assert.Equal(front.Sector.Name, view.Priority);
+            Assert.Equal(r.SectorReadiness, view.Readiness);
+        }
+    }
+
+    [Fact]
+    public void EncounterControlKeepsOneAdvanceAndNoMission()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(false, weakened: true);
+        Until(demo, () => demo.Tracking.Stage == AdvanceStage.Arrived);
+        Assert.False(demo.Weakened);
+        Assert.False(demo.TryRetreatAzure());
+        Assert.Empty(demo.Battalions);
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        Assert.Null(hour.LastAutomaticReinforcementPhase);
+        Assert.All(hour.LastBattalionAssessments, a => Assert.Null(a.PrioritySector));
+        var units = hour.Battle.GetBattalionDeployments(AzureOne(demo));
+        var other = units.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        var destination = units.Single(d => d.Role == CompanyDeploymentRole.Reserve).Sector;
+        Assert.NotSame(other.Sector, destination);
+        Assert.False(hour.TryOrderAdvance(AzureOne(demo), other, destination, demo.Hour));
+    }
+
+        [Fact]
+    public void EncounterOneExhaustedCompanyDoesNotBreakTheBattalion()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        var initial = RowForAzure(demo);
+        Assert.Equal(0d, initial.Companies.Single(c => c.Role == CompanyDeploymentRole.Reserve).Cohesion);
+        Assert.Equal(75d, initial.Readiness);
+        demo.Advance();
+        Assert.Equal("Tient", RowForAzure(demo).State);
+        Assert.True(RowForAzure(demo).Cohesion > 0);
+        Assert.All(BuiltFor(demo).Battle.Deployments, d => Assert.False(d.IsRouted));
+    }
+
+    [Fact]
+    public void EncounterEffectiveReservePreventsWithdrawal()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var unit = ReadField<CompanyDeployment>(demo, "_company");
+        Until(demo, () => RowForAzure(demo).Action == "Réserve engagée");
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var order = Assert.Single(hour.ReactionExecution!.PendingMovements,
+            m => ReferenceEquals(m.Company, unit));
+        Assert.Equal(TacticalBattalionReactionType.Reinforce, order.Reason);
+        Assert.Same(unit.Company.ParentBattalion, AzureOne(demo));
+        Assert.Equal(AdvanceStage.Arrived, demo.Tracking.Stage);
+        var originalArrival = demo.Tracking.ArrivalHour;
+        Until(demo, () => RowForAzure(demo).Action == "Réserve arrivée");
+        Assert.Same(order.Destination, unit.Sector);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, unit.Role);
+        for (int i = 0; i < 5; i++)
+        {
+            demo.Advance();
+            Assert.True(RowForAzure(demo).Readiness >= 30);
+            Assert.NotNull(RowForAzure(demo).Priority);
+            Assert.Equal(originalArrival, demo.Tracking.ArrivalHour);
+            Assert.Equal(BuiltFor(demo).Map.GetPosition(unit)!.Point, demo.Tracking.Position);
+        }
+    }
+
+    [Fact]
+    public void EncounterWaitsForReinforcementAndTwoFurtherHours()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        var built = BuiltFor(demo);
+        var battalion = AzureOne(demo);
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        Until(demo, () => RowForAzure(demo).Action == "Réserve engagée");
+        Assert.Contains(demo.Events, e => e.EndsWith("Réserve demandée"));
+        Assert.Single(units, d => d.IsInTransit);
+        Until(demo, () => RowForAzure(demo).Action == "Réserve arrivée");
+        long arrival = demo.Hour;
+        demo.Advance();
+        Assert.True(RowForAzure(demo).Readiness < 30);
+        Assert.NotNull(RowForAzure(demo).Priority);
+        Assert.DoesNotContain(units, d => d.IsInTransit);
+        demo.Advance();
+        Assert.Equal(arrival + 2, demo.Hour);
+        Assert.Equal("En repli", RowForAzure(demo).State);
+        Assert.Null(RowForAzure(demo).Priority);
+        Assert.All(units, d => Assert.True(d.IsInTransit));
+        Assert.All(RowForAzure(demo).Companies, c => Assert.NotNull(c.Destination));
+
+        Until(demo, () => RowForAzure(demo).State == "À l’arrière");
+        var zones = built.InitialZones!;
+        var rear = zones.EnteringDivisions.Contains(battalion.ParentDivision!)
+            ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+        Assert.Equal(units.Count, units.Select(d => d.Sector).Distinct().Count());
+        foreach (var d in units)
+        {
+            Assert.Same(battalion, d.Company.ParentBattalion);
+            Assert.Same(d, built.Battle.FindDeployment(d.Company));
+            Assert.False(d.IsInTransit);
+            Assert.Equal(CompanyDeploymentRole.Reserve, d.Role);
+            int cell = built.Layout.GetCellIndex(d.Sector);
+            Assert.Contains(built.Layout.Partition.GetSectorOfCell(cell).Id, rear);
+            Assert.Equal(built.Layout.GetCellCenter(d.Sector), built.Map.GetPosition(d)!.Point);
+        }
+        demo.Advance();
+        Assert.True(demo.IsActive);
+        Assert.Null(built.Battle.BattalionReactions.LastPhase!.Battalions
+            .Single(r => ReferenceEquals(r.Battalion, battalion)).Sector);
+        Assert.Single(demo.Events, e => e.EndsWith("Décrochage terminé"));
+    }
+        [Fact]
+    public void EncounterRecoveryInterruptsTheTwoCriticalHours()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        Until(demo, () => RowForAzure(demo).Action == "Réserve arrivée");
+        demo.Advance();
+        Assert.True(RowForAzure(demo).Readiness < 30);
+        var units = BuiltFor(demo).Battle.GetBattalionDeployments(AzureOne(demo));
+        foreach (var unit in units) unit.Company.Cohesion = 60;
+        demo.Advance();
+        Assert.True(RowForAzure(demo).Readiness >= 30);
+        // Une seule nouvelle heure critique ne suffit pas.
+        foreach (var unit in units) unit.Company.Cohesion = 0;
+        demo.Advance();
+        Assert.NotNull(RowForAzure(demo).Priority);
+        demo.Advance();
+        Assert.Equal("En repli", RowForAzure(demo).State);
+    }
+
+    [Fact]
+    public void EncounterWithoutReserveWithdrawsOnConfirmedRupture()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var built = BuiltFor(demo);
+        var battalion = AzureOne(demo).ParentDivision!.Battalions[1];
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        var reserve = units.Single(d => d.Role == CompanyDeploymentRole.Reserve);
+        var sector = units.First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector;
+        Relocate(built, reserve, sector);
+        reserve.ApplyMovementArrival(sector, CompanyDeploymentRole.FrontLine);
+        SetCriticalSector(built.Battle, battalion, sector);
+        demo.Advance();
+        Assert.DoesNotContain(units, d => d.IsInTransit);
+        demo.Advance();
+        Assert.Contains(built.Battle.BattalionReactions.LastPhase!.Requests,
+            r => ReferenceEquals(r.Battalion, battalion)
+                && r.Type == TacticalBattalionReactionType.RequestWithdrawal);
+        Assert.All(units, d => Assert.True(d.IsInTransit));
+    }
+
+    [Fact]
+    public void EncounterDoesNotDoubleBookTheAdvancingReserve()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        Until(demo, () => demo.Tracking.Stage == AdvanceStage.Moving);
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var execution = hour.ReactionExecution!;
+        var order = Assert.Single(execution.PendingMovements);
+        var battalion = AzureOne(demo);
+        var sector = hour.Battle.GetBattalionDeployments(battalion)
+            .First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector;
+        SetCriticalSector(hour.Battle, battalion, sector);
+        demo.Advance();
+        demo.Advance();
+        Assert.Same(order, Assert.Single(execution.PendingMovements));
+        Assert.Equal("Réserve indisponible", RowForAzure(demo).Action);
+        Assert.Equal(AdvanceStage.Moving, demo.Tracking.Stage);
+    }
+        [Fact]
+    public void EncounterInvalidLastDestinationStartsNobody()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        using var other = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        demo.Advance();
+        var built = BuiltFor(demo);
+        var battalion = AzureOne(demo);
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var execution = hour.ReactionExecution!;
+        var zones = built.InitialZones!;
+        var rear = zones.EnteringDivisions.Contains(battalion.ParentDivision!)
+            ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+        var layout = built.Layout;
+        var places = layout.CellIndices.Where(i => rear.Contains(layout.Partition.GetSectorOfCell(i).Id))
+            .Select(layout.GetSector).Where(s => built.Battle.Deployments.All(d => !ReferenceEquals(d.Sector, s)))
+            .Take(units.Count).ToArray();
+        var last = places[^1];
+        void Refused(BattleSector invalid)
+        {
+            places[^1] = invalid;
+            Assert.False(execution.TryWithdrawBattalion(built, battalion, places, demo.Hour));
+            Assert.Empty(execution.PendingMovements);
+            Assert.All(units, d => Assert.False(d.IsInTransit));
+            Assert.NotNull(built.Battle.BattalionAssessments.Evaluate(battalion,
+                hour.BattalionAssessmentProfile!).PrioritySector);
+        }
+        Refused(places[0]);
+        Refused(BuiltFor(other).Layout.GetSector(layout.GetCellIndex(last)));
+        Refused(units.First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector);
+        var opponent = built.Battle.Deployments.First(d =>
+            !ReferenceEquals(d.Company.ParentBattalion!.ParentDivision, battalion.ParentDivision));
+        var origin = opponent.Sector;
+        Relocate(built, opponent, last);
+        Refused(last);
+        Relocate(built, opponent, origin);
+        Assert.True(execution.TryWithdrawBattalion(built, battalion, places, demo.Hour));
+        Assert.Equal(units.Count, execution.PendingMovements.Count);
+    }
+        [Fact]
+    public void EncounterQuietHourLeavesBothDivisionsEngaged()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        Until(demo, () => demo.LastEncounter is { Azure.Salvos: 0, Amber.Salvos: 0 });
+        Assert.True(demo.IsActive);
+        Assert.Equal("En cours · heure sans salve", demo.EncounterStatus);
+        var engagement = BuiltFor(demo).Battle.Engagement;
+        Assert.All(engagement.Participants, d => Assert.Same(engagement, d.CurrentEngagement));
+    }
+
+    [Fact]
+    public void EncounterExplicitDepartureClosesOnceAndReachesSafety()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var engine = ReadField<SimulationEngine>(demo, "_engine");
+        var engagement = BuiltFor(demo).Battle.Engagement;
+        var azure = AzureOne(demo).ParentDivision!;
+        var province = engagement.Province!;
+        var destination = Assert.Single(province.Neighbours);
+        var organization = azure.Organization;
+        Assert.True(demo.TryRetreatAzure());
+        Assert.False(demo.IsActive);
+        Assert.Equal("Terminée · retraite d’Azur", demo.EncounterStatus);
+        Assert.Equal(1L, demo.Hour);
+        Assert.Equal(demo.Hour, demo.LastEncounter!.Hour);
+        Assert.False(azure.IsBroken);
+        Assert.Equal(organization, azure.Organization);
+        Assert.Null(azure.CurrentProvince);
+        Assert.True(azure.IsRetreating);
+        Assert.Same(destination, azure.Transit!.Destination);
+        Assert.Same(engagement.WinnerCountry, province.Controller);
+        Assert.NotSame(azure.Country, engagement.WinnerCountry);
+        Assert.All(engagement.Participants, d => Assert.Null(d.CurrentEngagement));
+        Assert.False(engine.Engagements.TryGetHourlyRegistration(engagement, out _));
+        Assert.Same(engagement, Assert.Single(engine.Engagements.EndedThisTick));
+        Assert.Single(engine.Engagements.History.Reports);
+        Assert.False(demo.TryRetreatAzure());
+        demo.Advance();
+        Assert.Equal(1L, demo.Hour);
+        for (int i = 0; i < 12 && azure.IsInTransit; i++)
+        {
+            engine.Tick();
+            Assert.Empty(engine.Engagements.ActiveEngagements);
+        }
+        Assert.Same(destination, azure.CurrentProvince);
+        Assert.False(azure.IsRetreating);
+        Assert.Single(engine.Engagements.History.Reports);
+    }
+
+    [Fact]
+    public void EncounterUnsafeExitLeavesTheBattleUntouched()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var engine = ReadField<SimulationEngine>(demo, "_engine");
+        var engagement = BuiltFor(demo).Battle.Engagement;
+        var origin = engagement.Province!;
+        var destination = Assert.Single(origin.Neighbours);
+        var friendly = destination.Controller;
+        destination.ChangeController(origin.Controller);
+        Assert.False(demo.TryRetreatAzure());
+        Assert.Equal(0L, demo.Hour);
+        Assert.Empty(demo.Events);
+        Assert.Empty(engine.Engagements.History.Reports);
+        Assert.All(engagement.Participants, d =>
+        {
+            Assert.Same(engagement, d.CurrentEngagement);
+            Assert.Same(origin, d.CurrentProvince);
+            Assert.False(d.IsRetreating);
+        });
+        destination.ChangeController(friendly);
+        demo.Advance();
+        Assert.True(demo.IsActive);
+    }
+       [Fact]
+    public void EncounterLossesAccumulateAcrossQuietHours()
+    {
+        var total = new EncounterLosses(0, 0).Add(new TacticalSideReport(1, 1, 2, 3, 95));
+        Assert.Equal(new EncounterLosses(2, 3), total.Add(new TacticalSideReport(0, 0, 0, 0, 95)));
+        Assert.Equal(new EncounterLosses(3, 7), total.Add(new TacticalSideReport(0, 0, 1, 4, 90)));
+    }
+
+    [Fact]
+    public void EncounterHistoryIsDatedAndReadOnlyAcrossReplays()
+    {
+        using var a = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        using var b = TacticalPlaytestFactory.CreateProvincePlaytest(true, weakened: true);
+        var initial = a.Battalions;
+        for (int i = 1; i <= 32; i++)
+        {
+            a.Advance();
+            _ = a.Capture();
+            _ = a.CaptureOverview();
+            var events = a.Events.ToArray();
+            b.Advance();
+            Assert.Equal(events, a.Events.ToArray());
+            Assert.Equal(events, b.Events.ToArray());
+            Assert.Equal(events.Length, events.Distinct().Count());
+            Assert.InRange(events.Length, 1, 24);
+            Assert.Equal(RowForAzure(a).Companies.ToArray(), RowForAzure(b).Companies.ToArray());
+            Assert.Equal(a.AzureLosses, b.AzureLosses);
+            Assert.Equal(a.AmberLosses, b.AmberLosses);
+        }
+        Assert.All(initial, row => Assert.Equal("En attente", row.State));
+        Assert.All(a.Events, e => Assert.Matches(@"^H\d+ · ", e));
+        Assert.Single(a.Events, e => e.EndsWith("Réserve engagée"));
+        Assert.Single(a.Events, e => e.EndsWith("Décrochage terminé"));
+        Assert.Equal("À l’arrière", RowForAzure(a).State);
+    }
+     
     [Fact]
     public void AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl()
     {

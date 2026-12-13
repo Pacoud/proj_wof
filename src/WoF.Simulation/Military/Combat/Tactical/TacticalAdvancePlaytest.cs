@@ -28,6 +28,20 @@ public readonly record struct TacticalSideReport(
 
 public sealed record TacticalEncounterReport(long Hour, TacticalSideReport Azure, TacticalSideReport Amber);
 
+// Instantanés de débogage. Les cumuls changent à la fin du tick uniquement.
+public readonly record struct EncounterLosses(int Killed, int Wounded)
+{
+    internal EncounterLosses Add(TacticalSideReport hour) =>
+        new(Killed + hour.Killed, Wounded + hour.Wounded);
+}
+
+public sealed record EncounterCompany(string Name, CompanyDeploymentRole Role,
+    double Cohesion, string Sector, TacticalPoint Position, string? Destination);
+
+public sealed record EncounterBattalion(bool Azure, string Name, string? Priority,
+    double Cohesion, double? Readiness, string State, string Action,
+    IReadOnlyList<EncounterCompany> Companies);
+
 // Les références restent dans le moteur. La vue ne reçoit que des valeurs.
 internal sealed class TacticalEncounterHour
 {
@@ -100,8 +114,7 @@ public sealed class TacticalLocalTerrain
 // Le client et les tests rejouent exactement la même province.
 public static class TacticalPlaytestFactory
 {
-    public static TacticalAdvancePlaytest CreateProvincePlaytest(bool encounter = false)
-    {
+    public static TacticalAdvancePlaytest CreateProvincePlaytest(bool encounter = false, bool weakened = false)    {
         var engine = new SimulationEngine();
         var azure = new Country(1, "Azur");
         var amber = new Country(2, "Ambre");
@@ -130,9 +143,18 @@ public static class TacticalPlaytestFactory
             throw new InvalidOperationException($"La bataille de test ne peut pas être préparée ({refusal}).");
         }
 
-        // Le scénario moteur effectue lui-même le rattachement et conserve la jauge.
-        return new TacticalAdvancePlaytest(engine, preparation, first.Battalions[0],
-            encounter ? second : null);
+        var battalion = first.Battalions[0];
+        if (encounter && weakened)
+        {
+            // Le premier bataillon d'Azur commence avec une réserve éprouvée.
+            var units = preparation.Companies.Where(p => ReferenceEquals(p.Battalion, battalion));
+            units.First(p => p.Role == CompanyDeploymentRole.FrontLine).Company.Cohesion = 75;
+            units.Single(p => p.Role == CompanyDeploymentRole.Reserve).Company.Cohesion = 0;
+        }
+        return new TacticalAdvancePlaytest(engine, preparation, battalion, encounter ? second : null)
+        {
+            Weakened = encounter && weakened
+        };
     }
 
     public static Division CreateDivision(
@@ -219,6 +241,35 @@ public sealed class TacticalAdvancePlaytest : IDisposable
     private TacticalEncounterHour? _encounterHour;
     public bool IsEncounter => _amber is not null;
     public TacticalEncounterReport? LastEncounter => _encounterHour?.Report;
+    
+    private sealed class Mission(Battalion battalion, bool azure, BattleSector[] rear)
+    {
+        internal readonly Battalion Battalion = battalion;
+        internal readonly bool Azure = azure;
+        internal readonly BattleSector[] Rear = rear;
+        internal string Label => $"{(Azure ? "Azur" : "Ambre")} · {Battalion.Name}";
+        internal TacticalSectorMovementOrder? Reinforcement;
+        internal int? CriticalAfterArrival;
+        internal bool Withdrawing;
+        internal bool Stopped;
+        internal string State = "En attente";
+        internal string Action = "Aucun mouvement de réaction";
+    }
+
+    private readonly List<Mission> _missions = [];
+    private readonly Queue<string> _events = new();
+    public IReadOnlyList<string> Events => Array.AsReadOnly(_events.ToArray());
+    public IReadOnlyList<EncounterBattalion> Battalions { get; private set; } = [];
+    public EncounterLosses AzureLosses { get; private set; }
+    public EncounterLosses AmberLosses { get; private set; }
+    public bool Weakened { get; internal init; }
+    public string EncounterStatus { get; private set; } = "En cours";
+
+    private void Record(string message)
+    {
+        if (_events.Count == 24) _events.Dequeue();
+        _events.Enqueue($"H{Hour} · {message}");
+    }
 
     public TacticalAdvancePlaytest(SimulationEngine engine,
         EngagementBattlePreparation preparation, Battalion battalion)
@@ -267,10 +318,10 @@ public sealed class TacticalAdvancePlaytest : IDisposable
             preparation = new EngagementBattlePreparation(preparation.Engagement, preparation.Zones, prepared);
         }
 
-        // Une liaison par heure dans cette démo. Le bataillon attend l'ordre transmis.
+        // Une liaison par heure dans les deux démos. Seule la rencontre approuve les renforts.
         _built = engine.Engagements.AttachPreparedTacticalBattle(preparation,
             new TacticalReactionMovementProfile(ProvinceHexGrid.SpacingMeters),
-            allowAutomaticReinforcements: false);
+            allowAutomaticReinforcements: IsEncounter);
         if (!engine.Engagements.TryGetHourlyRegistration(preparation.Engagement, out var registration)
             || registration.SectorControl is not { } control)
             throw new InvalidOperationException("Missing prepared battle registration.");
@@ -293,6 +344,9 @@ public sealed class TacticalAdvancePlaytest : IDisposable
             $"{division.Name} · {regiment.Name} · {battalion.Name} · {_company.Company.Name}",
             _company.Role, AdvanceStage.Waiting, start, _built.Layout.GetCellCenter(target),
             start, _company.Sector.Name, target.Name, Array.Empty<TacticalPoint>());
+        
+        if (IsEncounter) PrepareMissions();
+
     }
 
     public TacticalBattleSnapshot Capture() => TacticalBattleSnapshotBuilder.Capture(_built.Battle);
@@ -314,8 +368,94 @@ public sealed class TacticalAdvancePlaytest : IDisposable
             Array.AsReadOnly(markers));
     }
 
+    private void PrepareMissions()
+    {
+        var battle = _built.Battle;
+        var layout = _built.Layout;
+        var zones = _built.InitialZones!;
+        var taken = battle.Deployments.Select(d => layout.GetCellIndex(d.Sector)).ToHashSet();
+        var seen = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
+
+        foreach (var deployment in battle.Deployments)
+        {
+            var battalion = deployment.Company.ParentBattalion!;
+            if (!seen.Add(battalion)) continue;
+            var units = battle.GetBattalionDeployments(battalion);
+            var front = units.FirstOrDefault(d => d.Role == CompanyDeploymentRole.FrontLine);
+            if (front is null) continue;
+            battle.BattalionAssessments.SetPrioritySector(battalion, front.Sector);
+
+            var reserve = units.Single(d => d.Role == CompanyDeploymentRole.Reserve);
+            var origin = layout.GetCellCenter(reserve.Sector);
+            var rear = zones.EnteringDivisions.Any(d => ReferenceEquals(d, battalion.ParentDivision))
+                ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+            var free = layout.CellIndices.Where(cell => !taken.Contains(cell)
+                    && rear.Contains(layout.Partition.GetSectorOfCell(cell).Id))
+                .OrderBy(cell => layout.GetCellCenter(layout.GetSector(cell)).HorizontalDistanceTo(origin))
+                .ThenBy(cell => cell).Take(units.Count - 1).ToArray();
+
+            var places = new List<BattleSector>();
+            int next = 0;
+            foreach (var unit in units)
+            {
+                if (ReferenceEquals(unit, reserve)) places.Add(reserve.Sector);
+                else if (next < free.Length)
+                {
+                    int cell = free[next++];
+                    taken.Add(cell);
+                    places.Add(layout.GetSector(cell));
+                }
+            }
+
+            _missions.Add(new Mission(battalion, ReferenceEquals(battalion.ParentDivision, _order.Division),
+                places.ToArray()));
+        }
+
+        // À H0 les missions sont lisibles mais aucune heure de combat n'est publiée.
+        PublishBattalions(battle.BattalionAssessments.EvaluateAll(_orchestrator.BattalionAssessmentProfile!));
+    }
+    
     public void Advance()
     {
+        if (!IsActive) return;
+        AdvanceAndRelay();
+        if (!IsEncounter) return;
+
+        if (LastEncounter is { } report)
+        {
+            AzureLosses = AzureLosses.Add(report.Azure);
+            AmberLosses = AmberLosses.Add(report.Amber);
+        }
+
+        // L'avance historique garde ses dates. Le point suivi reste celui de la compagnie.
+        Tracking = Tracking with { Position = _built.Map.GetPosition(_company)!.Point,
+            Role = _company.Role, Sector = _company.Sector.Name };
+
+        if (!IsActive)
+        {
+            EncounterStatus = _order.Division.IsRetreating && !_order.Division.IsBroken
+                ? "Terminée · retraite d’Azur" : "Terminée · fin d’engagement";
+            Record(EncounterStatus);
+        }
+        else
+        {
+            EncounterStatus = LastEncounter is null ? "En cours · bilan absent"
+                : LastEncounter.Azure.Salvos + LastEncounter.Amber.Salvos == 0
+                    ? "En cours · heure sans salve" : "En cours · échanges";
+        }
+
+        if (_orchestrator.LastBattalionReactionPhase is { } phase && phase.Hour == Hour)
+        {
+            if (IsActive)
+                foreach (var mission in _missions)
+                    UpdateMission(mission, phase.Battalions.Single(r =>
+                        ReferenceEquals(r.Battalion, mission.Battalion)));
+            PublishBattalions(_orchestrator.LastBattalionAssessments);
+        }
+        else Battalions = [];
+    }
+
+    private void AdvanceAndRelay() {
         if (IsActive)
         {
             _engine.Tick();
@@ -394,6 +534,128 @@ public sealed class TacticalAdvancePlaytest : IDisposable
             },
             ArrivalHour = end?.Outcome == TacticalMovementOutcome.Arrived ? Hour : null
         };
+    }
+
+        private void UpdateMission(Mission m, TacticalBattalionReactionReport report)
+    {
+        var units = _built.Battle.GetBattalionDeployments(m.Battalion);
+        void Change(string action)
+        {
+            if (m.Action == action) return;
+            m.Action = action;
+            Record($"{m.Label} · {action}");
+        }
+
+        if (m.Withdrawing)
+        {
+            if (units.Any(d => d.IsInTransit)) return;
+            bool arrived = units.Select((d, i) => d.Company.Composition!.Manpower.Current <= 0
+                || (ReferenceEquals(d.Sector, m.Rear[i]) && d.Role == CompanyDeploymentRole.Reserve)).All(x => x);
+            m.State = arrived ? "À l’arrière" : "Repli interrompu";
+            Change(arrived ? "Décrochage terminé" : "Décrochage bloqué");
+            return;
+        }
+
+        string state = report.State switch
+        {
+            TacticalBattalionFrontState.Holding => "Tient",
+            TacticalBattalionFrontState.Threatened => "Menacé",
+            TacticalBattalionFrontState.RuptureConfirmed => "Rupture confirmée",
+            _ => "Sans mission"
+        };
+        if (state != m.State)
+        {
+            m.State = state;
+            Record($"{m.Label} · {state}");
+        }
+
+        if (report.NewRequest?.Type == TacticalBattalionReactionType.Reinforce)
+        {
+            Change("Réserve demandée");
+            var decision = _orchestrator.LastAutomaticReinforcementPhase!.Decisions
+                .Single(d => ReferenceEquals(d.Request, report.NewRequest));
+            m.Reinforcement = decision.Movement;
+            if (m.Reinforcement is not null)
+                Change("Réserve engagée");
+            else
+                Change("Réserve indisponible");
+        }
+
+        if (m.Reinforcement is { } order)
+        {
+            var end = _orchestrator.LastMovementPhase?.Completed
+                .SingleOrDefault(c => ReferenceEquals(c.Order, order));
+            if (end is null) return;
+            m.Reinforcement = null;
+            if (end.Outcome == TacticalMovementOutcome.Arrived)
+            {
+                m.CriticalAfterArrival = 0;
+                Change("Réserve arrivée");
+                return; // L'heure d'arrivée ne compte pas comme une heure d'observation.
+            }
+            Change("Renfort interrompu");
+        }
+
+        if (report.State != TacticalBattalionFrontState.RuptureConfirmed)
+        {
+            if (m.CriticalAfterArrival.HasValue) Change("Secteur rétabli");
+            m.CriticalAfterArrival = null;
+            m.Stopped = false;
+            return;
+        }
+
+        if (m.Stopped || units.Any(d => d.IsInTransit)) return;
+        // La rupture peut persister par hystérésis malgré la remontée de la capacité.
+        bool critical = report.SectorReadiness < _orchestrator.BattalionAssessmentProfile!.RiskThreshold;
+        if (m.CriticalAfterArrival is int hours)
+        {
+            m.CriticalAfterArrival = critical ? hours + 1 : 0;
+            if (m.CriticalAfterArrival < 2) return;
+        }
+        else if (!critical) return;
+
+        if (!_orchestrator.ReactionExecution!.TryWithdrawBattalion(_built, m.Battalion, m.Rear, Hour))
+        {
+            m.Stopped = true;
+            Change("Décrochage bloqué");
+            return;
+        }
+        m.Withdrawing = true;
+        m.State = "En repli";
+        Change("Décrochage en cours");
+    }
+
+        private void PublishBattalions(IReadOnlyList<TacticalBattalionAssessment> assessments)
+    {
+        var movements = _orchestrator.ReactionExecution!.PendingMovements;
+        Battalions = Array.AsReadOnly(_missions.Select(m =>
+        {
+            var assessment = assessments.Single(a => ReferenceEquals(a.Battalion, m.Battalion));
+            var companies = _built.Battle.GetBattalionDeployments(m.Battalion).Select(d =>
+                new EncounterCompany(d.Company.Name, d.Role, d.Company.Cohesion, d.Sector.Name,
+                    _built.Map.GetPosition(d)!.Point, IsActive ? movements.SingleOrDefault(
+                        move => ReferenceEquals(move.Company, d))?.Destination.Name : null)).ToArray();
+            return new EncounterBattalion(m.Azure, m.Battalion.Name,
+                m.Withdrawing ? null : assessment.PrioritySector?.Name, assessment.Cohesion,
+                m.Withdrawing ? null : assessment.PrioritySectorReadiness, m.State, m.Action,
+                Array.AsReadOnly(companies));
+        }).ToArray());
+    }
+
+    public bool TryRetreatAzure()
+    {
+        if (!IsEncounter || !IsActive || _order.Division.CurrentProvince is not { } origin
+            || origin.Neighbours.Count != 1) return false;
+
+        var destination = origin.Neighbours[0];
+        var plan = MovementSystem.CreateMovementPlan(origin, destination, _engine.SupplyNetwork.Links,
+            _order.Division.Type);
+        if (!_engine.Engagements.TryRequestDeparture(_built.Battle.Engagement, _order.Division,
+                destination, plan, _engine.Divisions))
+            return false;
+
+        Advance();
+        return !IsActive && _order.Division.IsRetreating && !_order.Division.IsBroken;
     }
 
     public void Dispose() => _network.Dispose();

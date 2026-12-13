@@ -9285,7 +9285,7 @@ Dans `TacticalBattleWindow`, la bascule masque ou réaffiche les contrôles loca
 
 Sur le premier rendu, un rayon commun calculé pour deux compagnies distantes de 200 m rendait tous les marqueurs trop petits. `RouteView` réduit désormais le rayon en fonction du voisin le plus proche de chaque compagnie. Le point suivi conserve un bord blanc et un cercle de repérage. La recette vérifie les deux centres et la surface colorée de la paire à H8 dans les deux tailles de fenêtre.
 
-# COMMIT #
+# COMMIT b7c3aca3cabca863c124bd5eef9315cced94fdef #
 ### Client — Premier affrontement observable Azur–Ambre
 
 Dans Démo Tactique, la rencontre Azur–Ambre ouvre la carte provinciale sur une seconde situation de départ. On peut suivre les échanges heure par heure tout en retrouvant l’avance de la réserve. Le bouton Bataille de province conserve le scénario d’origine.
@@ -9312,7 +9312,7 @@ Après chaque tick, `TacticalEncounterHour.Capture` vérifie que le résultat de
 
 Sur le premier rendu, le losange d’Ambre se confondait avec un point voisin. `RouteView` décale les deux losanges dans des directions différentes et relie chacun à sa compagnie. La recette contrôle leur couleur et leur emplacement dans les deux tailles de fenêtre. Le test du placement utilise directement le prédicat de `Assert.Single` pour lever l’avertissement xUnit2031.
 
-# COMMIT Correctif # 
+# COMMIT Correctif edb823ad7dfb656af91ae4da17b9d367981687eb # 
 **Audit Azur–Ambre · A3 et A4 — Tirages et bilans horaires**
 
 L’audit de `b7c3aca` a mis en évidence un décalage d’un tirage entre deux suites voisines. Le pas utilisé pour espacer les graines était aussi celui du générateur. Une seconde question concernait le bilan resté à zéro pendant la rencontre. Il fallait suivre un cas de pertes réelles du début à la fin pour vérifier leur prise en compte.
@@ -9336,3 +9336,39 @@ Les tests suivent les phases du cycle horaire jusqu’au débit du personnel par
 | `EncounterRealLossesReachTheCompanyExactlyOnce` | Retrouver les pertes du tick dans la compagnie physique et vérifier la stabilité des lectures. |
 | `EncounterThreeGroupsReachOnlyTheAffectedDivision` | Comparer les pertes des trois groupes aux totaux horaires et au bilan de la bonne division. |
 | `EncounterSalvoCanLeaveBothSidesIntact` | Conserver les effectifs quand les contacts restent sans incapacité durable. |
+
+# COMMIT Correctif (Second) #
+**Audit Azur–Ambre · A1, A2, A5, A6 et A7 — Réaction et décrochage des bataillons**
+
+La rencontre se poursuivait sans réaction collective visible. Les bataillons n’avaient aucun secteur prioritaire et la démo désactivait l’approbation des renforts. Le correctif distingue l’appel de la réserve, le repli du bataillon dans la province et la retraite de la division qui termine la rencontre.
+
+**Règle et modifications**
+
+`TacticalAdvancePlaytest.PrepareMissions` parcourt les bataillons par référence après le placement d’Ambre. `TacticalBattalionAssessmentSystem.SetPrioritySector` désigne la première case de front de chacun. Le scénario réserve à H0 des places distinctes dans l’arrière initial du camp. La variante « Azur éprouvé » modifie uniquement deux cohésions initiales pour rendre un décrochage reproductible.
+
+La rencontre autorise `TacticalHourlyCombatOrchestrator` à soumettre chaque demande de renfort à `TacticalBattalionReinforcementCommandSystem`. `UpdateMission` suit la décision puis le même ordre de mouvement jusqu’à sa conclusion. L’avance de H2 garde sa propre chronologie. Une rupture sans réserve disponible permet le repli une fois les mouvements terminés. Si le renfort arrive, il faut encore deux heures consécutives sous le seuil de risque après cette arrivée. Une amélioration interrompt la série, même si le rapport indique toujours une rupture.
+
+`TacticalReactionExecutionState.TryWithdrawBattalion` vérifie les places, l’appartenance et les trajets. `PrepareMovement` construit les mouvements sans modifier les compagnies. Une fois tout le lot prêt, `StartMovement` enregistre les départs et `ClearPrioritySector` lève la mission. Les compagnies gardent leur parent et leurs ressources. L’arrivée des compagnies encore présentes dans l’arrière termine le décrochage. Une interruption reste visible.
+
+`TryRetreatAzure` transmet au système d’engagement la destination et le plan de déplacement. `EngagementSystem.TryRequestDeparture` vérifie la sortie vers la voisine amie. La résolution horaire contrôle de nouveau le départ avant le transit. Seule la liste servant au choix du vainqueur exclut la division partie. `ResolveEngagementIfPossible` garde ainsi tous les participants pour le rapport et la libération. La retraite volontaire préserve l’organisation. Le calme seul ne clôture rien.
+
+`TacticalBattleWindow` lit les instantanés de `PublishBattalions`, les pertes horaires et cumulées et les 24 derniers changements. Les lectures du panneau et les bascules de vue laissent la simulation inchangée. Ces informations restent réservées au débogage.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+|---|---|
+| `EncounterMissionsUseEightActualFronts` | Rattacher les huit missions aux bons fronts malgré les numéros répétés entre divisions. |
+| `EncounterControlKeepsOneAdvanceAndNoMission` | Préserver la démo témoin et son unique avance acceptée. |
+| `EncounterOneExhaustedCompanyDoesNotBreakTheBattalion` | Distinguer une compagnie à zéro de l’état collectif et vérifier le départ du cas éprouvé. |
+| `EncounterEffectiveReservePreventsWithdrawal` | Suivre la même réserve de l’avance au renfort, puis constater le maintien du bataillon. |
+| `EncounterWaitsForReinforcementAndTwoFurtherHours` | Vérifier l’attente, les deux heures après arrivée, les déplacements, les parents et la levée de mission. |
+| `EncounterRecoveryInterruptsTheTwoCriticalHours` | Remettre le compteur à zéro quand deux heures critiques sont séparées par une amélioration. |
+| `EncounterWithoutReserveWithdrawsOnConfirmedRupture` | Autoriser le décrochage dès confirmation en l’absence de réserve. |
+| `EncounterDoesNotDoubleBookTheAdvancingReserve` | Préserver l’ordre en cours quand la réserve sollicitée est déjà en déplacement. |
+| `EncounterInvalidLastDestinationStartsNobody` | Refuser sans départ partiel une destination répétée, étrangère, hors de l’arrière ou occupée. |
+| `EncounterQuietHourLeavesBothDivisionsEngaged` | Conserver les deux divisions engagées même quand les deux compteurs horaires retombent à zéro. |
+| `EncounterExplicitDepartureClosesOnceAndReachesSafety` | Vérifier le départ réel, le dernier bilan, la libération, le rapport unique et l’arrivée sans nouvelle bataille. |
+| `EncounterUnsafeExitLeavesTheBattleUntouched` | Conserver l’heure, les participants et l’historique quand la voisine devient hostile. |
+| `EncounterLossesAccumulateAcrossQuietHours` | Additionner séparément les tués et les blessés au fil des heures, y compris les heures calmes. |
+| `EncounterHistoryIsDatedAndReadOnlyAcrossReplays` | Comparer les transitions datées et les états des compagnies malgré des nombres de lectures différents. |

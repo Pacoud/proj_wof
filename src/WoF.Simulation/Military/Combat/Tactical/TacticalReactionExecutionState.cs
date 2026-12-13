@@ -397,6 +397,18 @@ internal sealed class TacticalReactionExecutionState
         TacticalSectorRoute route,
         TacticalPoint? destinationPoint = null)
     {
+        var movement = PrepareMovement(company, target, arrivalRole, reaction,
+            issuedHour, route, destinationPoint);
+        StartMovement(movement);
+        return movement.Order;
+    }
+
+    // Préparation pure partagée par les ordres individuels et le lot collectif.
+    private ActiveMovement PrepareMovement(
+        CompanyDeployment company, BattleSector target, CompanyDeploymentRole arrivalRole,
+        TacticalBattalionReactionType? reaction, long issuedHour, TacticalSectorRoute route,
+        TacticalPoint? destinationPoint = null)
+    {
         // Toute la geometrie doit exister avant
         // d'autoriser le mouvement.
         foreach (var sector in route.Sectors)
@@ -463,14 +475,71 @@ internal sealed class TacticalReactionExecutionState
             route.TotalDistanceMeters,
             arrivalPoint);
 
-        _pending.Add(
-            company,
-            new ActiveMovement(order, initial.Point));
+        return new ActiveMovement(order, initial.Point);
+    }
 
+    private void StartMovement(ActiveMovement movement)
+    {
+        var company = movement.Order.Company;
+        _pending.Add(company, movement);
         company.SetInTransit(true);
         _battle.DefensiveState.Clear(company);
+    }
 
-        return order;
+    // Les destinations sont fixées à H0 dans l'ordre des déploiements du bataillon.
+    // L'ordre collectif ne consomme ni une réception d'avance ni une décision par compagnie.
+    internal bool TryWithdrawBattalion(EngagementBattleBuildResult built, Battalion battalion,
+        IReadOnlyList<BattleSector> destinations, long hour)
+    {
+        EnsureActive();
+        if (!ReferenceEquals(built.Battle, _battle) || built.InitialZones is not { } zones
+            || hour != _lastAdvancedHour || battalion.ParentDivision is not { } division)
+            return false;
+
+        var rear = zones.EnteringDivisions.Any(d => ReferenceEquals(d, division))
+            ? zones.EnteringRearSectorIds
+            : zones.FacingDivisions.Any(d => ReferenceEquals(d, division))
+                ? zones.FacingRearSectorIds : Array.Empty<int>();
+        var units = _battle.GetBattalionDeployments(battalion);
+        if (units.Count == 0 || units.Count != destinations.Count) return false;
+
+        var used = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+        var planned = new List<ActiveMovement>();
+        for (int i = 0; i < units.Count; i++)
+        {
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0) continue;
+            var target = destinations[i];
+            if (!_battle.ContainsDeployment(unit) || unit.IsInTransit || _pending.ContainsKey(unit)
+                || !_battle.Battlefield.ContainsSector(target) || !used.Add(target)
+                || !rear.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(target)).Id)
+                || IsEnemyOccupied(target, unit))
+                return false;
+
+            // Une réserve déjà à sa place n'a pas besoin d'un trajet de longueur zéro.
+            if (ReferenceEquals(unit.Sector, target))
+            {
+                if (unit.Role != CompanyDeploymentRole.Reserve) return false;
+                continue;
+            }
+
+            try
+            {
+                var route = FindGeometricRoute(unit, target);
+                planned.Add(PrepareMovement(unit, target, CompanyDeploymentRole.Reserve,
+                    TacticalBattalionReactionType.RequestWithdrawal, hour, route));
+            }
+            catch (InvalidOperationException)
+            {
+                // Une route ou une géométrie manque. Aucune compagnie n'est partie.
+                return false;
+            }
+        }
+
+        if (used.Count == 0) return false;
+        foreach (var movement in planned) StartMovement(movement);
+        _battle.BattalionAssessments.ClearPrioritySector(battalion);
+        return true;
     }
 
     internal void EnsureCanAdvance(long hour)

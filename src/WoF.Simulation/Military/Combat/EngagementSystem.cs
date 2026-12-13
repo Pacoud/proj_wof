@@ -719,6 +719,18 @@ public sealed class EngagementSystem
                 .Where(d => ReferenceEquals(
                     d.CurrentEngagement, engagement))
                 .ToList();
+                            
+            // Le dernier cycle tactique est achevé. Seule la liste qui détermine
+            // le vainqueur exclut la division dont le départ est effectif.
+            if (_withdrawals.Remove(engagement, out var order) && CanDepart(engagement, order))
+            {
+                var departing = order.Division;
+                departing.BeginRetreat([order.Destination]);
+                if (!departing.TryStartRetreatMovement(order.Destination, order.Plan))
+                    throw new InvalidOperationException("Validated retreat could not start.");
+                departing.ConfirmNextSegmentStarted();
+                participants.RemoveAll(d => ReferenceEquals(d, departing));
+            }
 
             // Conserver le traitement operationnel
             // de fin de bataille : vainqueur,
@@ -1078,8 +1090,41 @@ public sealed class EngagementSystem
         );
     }
 
+    private sealed record Withdrawal(Division Division, Province Destination, MovementPlan Plan,
+        IReadOnlyList<Division> Divisions);
 
+    private readonly Dictionary<Engagement, Withdrawal> _withdrawals =
+        new(ReferenceEqualityComparer.Instance);
 
+    internal bool TryRequestDeparture(Engagement engagement, Division division,
+        Province destination, MovementPlan plan, IReadOnlyList<Division> divisions)
+    {
+        var order = new Withdrawal(division, destination, plan, divisions);
+        return CanDepart(engagement, order) && _withdrawals.TryAdd(engagement, order);
+    }
+
+    private bool CanDepart(Engagement engagement, Withdrawal order)
+    {
+        var unit = order.Division;
+        if (!engagement.IsActive || engagement.Type != EngagementType.ProvinceBattle
+            || engagement.Province is not { } origin || engagement.Participants.Count != 2
+            || !_hourlyTacticalRegistrations.TryGetValue(engagement, out var entry)
+            || entry.PreparedBattle is null || unit.Country is null
+            || !engagement.Participants.Any(d => ReferenceEquals(d, unit))
+            || engagement.Participants.Any(d => d.IsBroken || d.IsInTransit || d.IsRetreating
+                || !ReferenceEquals(d.CurrentEngagement, engagement)
+                || !ReferenceEquals(d.CurrentProvince, origin)
+                || !order.Divisions.Any(other => ReferenceEquals(other, d)))
+            || !origin.IsNeighbourOf(order.Destination)
+            || !ReferenceEquals(order.Destination.Controller, unit.Country)
+            || order.Plan.DurationHours <= 0 || !double.IsFinite(order.Plan.FuelPerHour)
+            || order.Plan.FuelPerHour < 0)
+            return false;
+
+        // Validation physique dans le moteur, sans exposer de position adverse à l'interface.
+        return !order.Divisions.Any(d => ReferenceEquals(d.CurrentProvince, order.Destination)
+            && (d.Country is null || _diplomacy.AreAtWar(unit.Country, d.Country)));
+    }
 
     private void ResolveEngagementIfPossible(
     Engagement engagement,

@@ -27,6 +27,8 @@ public sealed class TacticalBattleWindow : Window
     private readonly Button _openEncounter = new() { Content = "Rencontre Azur–Ambre" };
     private readonly Button _nextHour = new() { Content = "+1 heure" };
     private readonly Button _restart = new() { Content = "Recommencer" };
+    private readonly Button _retreat = new() { Content = "Ordonner la retraite d’Azur (+1 h)" };
+    private ScrollViewer? _encounterScroll;
     private readonly Button _switchView = new() { Content = "Vue provinciale" };
     private readonly ContentControl _province = new()
     {
@@ -77,6 +79,7 @@ public sealed class TacticalBattleWindow : Window
         actions.Children.Add(_nextHour);
         actions.Children.Add(_restart);
         actions.Children.Add(_switchView);
+        actions.Children.Add(_retreat);
         header.Children.Add(actions);
 
         Grid.SetColumnSpan(header, 2);
@@ -161,16 +164,27 @@ public sealed class TacticalBattleWindow : Window
             ToggleView();
         };
         _nextHour.Click += (_, _) => AdvanceProvincePlaytest();
-        _restart.Click += (_, _) => StartProvincePlaytest(_playtest?.IsEncounter == true);
-        Closed += (_, _) => _playtest?.Dispose();
+        _restart.Click += (_, _) => StartProvincePlaytest(_playtest?.IsEncounter == true,
+            _playtest?.Weakened == true);
+        _retreat.Click += (_, _) =>
+        {
+            if (_playtest is not { IsActive: true, IsEncounter: true } demo) return;
+            int? selected = (_sectorList.SelectedItem as SectorRow)?.Sector.Id;
+            bool accepted = demo.TryRetreatAzure();
+            _snapshot = demo.Capture();
+            RefreshBattle(selected);
+            if (!accepted && demo.IsActive) _summary.Text = "Retraite refusée · départ impossible";
+        };
+            Closed += (_, _) => _playtest?.Dispose();
 
         RefreshBattle();
     }
 
-    private void StartProvincePlaytest(bool encounter = false)
+    private void StartProvincePlaytest(bool encounter = false, bool weakened = false)
     {
-        // Recommencer conserve le choix de la démo et la vue en cours.
-        var playtest = TacticalPlaytestFactory.CreateProvincePlaytest(encounter);
+        // La variante est conservée au redémarrage, sans historique ni défilement résiduel.
+        _encounterScroll = null;
+        var playtest = TacticalPlaytestFactory.CreateProvincePlaytest(encounter, weakened);
         _snapshot = playtest.Capture();
         _playtest?.Dispose();
         _playtest = playtest;
@@ -196,6 +210,8 @@ public sealed class TacticalBattleWindow : Window
         _orders.IsVisible = _playtest is null;
         _nextHour.IsVisible = _playtest is not null;
         _nextHour.IsEnabled = _playtest?.IsActive == true;
+        _retreat.IsVisible = _playtest?.IsEncounter == true;
+        _retreat.IsEnabled = _playtest?.IsActive == true;
         _restart.IsVisible = _playtest is not null;
         _switchView.IsVisible = _playtest is not null;
         _sectorHeading.Text = _playtest is null ? "Secteurs" : "Secteurs avec déploiement";
@@ -210,8 +226,9 @@ public sealed class TacticalBattleWindow : Window
             string status = playtest.IsActive ? "En cours" : "Terminée";
             if (playtest.IsEncounter)
             {
-                _title.Text = $"Rencontre Azur–Ambre   ·   H{playtest.Hour}";
-                _mode.Text = $"Débogage   ·   {status}   ·   {counts}";
+                string variant = playtest.Weakened ? " · Azur éprouvé" : "";
+                _title.Text = $"Rencontre Azur–Ambre{variant}   ·   H{playtest.Hour}";
+                _mode.Text = $"Débogage   ·   {playtest.EncounterStatus}   ·   {counts}";
                 _summary.Text = playtest.LastEncounter is { } report
                     ? $"Bilan de H{report.Hour}   ·   Salves exécutées   {report.Azure.Salvos + report.Amber.Salvos}"
                     : "Aucun bilan pour cette heure";
@@ -268,6 +285,7 @@ public sealed class TacticalBattleWindow : Window
             AdvanceStage.Sent => "En transmission",
             AdvanceStage.Moving when s.FirstMoveHour is null => "Avance enregistrée",
             AdvanceStage.Moving => "En transit",
+            AdvanceStage.Arrived when s.Position != s.Destination => "Avance terminée · position actuelle",
             AdvanceStage.Arrived => "Arrivée",
             AdvanceStage.Refused => "Ordre refusé",
             _ => "Avance interrompue"
@@ -334,8 +352,27 @@ public sealed class TacticalBattleWindow : Window
             Spacing = 12, Margin = new Thickness(12, 0, 20, 0),
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
         };
-        Grid.SetColumn(legend, 1);
-        panel.Children.Add(legend);
+
+        Control side = legend;
+        if (playtest.IsEncounter)
+        {
+            var offset = _encounterScroll?.Offset ?? default;
+            legend.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
+            var scroll = new ScrollViewer
+            {
+                // Le fond du panneau est sombre, y compris si le bureau utilise le thème clair.
+                Content = new ThemeVariantScope
+                {
+                    RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark, Child = legend
+                },
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
+            };
+            scroll.Loaded += (_, _) => scroll.Offset = offset;
+            side = _encounterScroll = scroll;
+        }
+        Grid.SetColumn(side, 1);
+        panel.Children.Add(side);
+
         void Line(string text, int size, IBrush color, bool bold = false)
         {
             var label = Label(text, size, bold);
@@ -384,10 +421,49 @@ public sealed class TacticalBattleWindow : Window
             Count("Tués", s => s.Killed);
             Count("Blessés", s => s.Wounded);
             Count("Disponibles", s => s.Available);
-            legend.Children.Add(new Separator());
-            Line("◆   Salve ou perte à cette heure", 13, Brushes.White, true);
-            Line("◎   Réserve suivie • Azur", 13, Azure, true);
-            Line(playtest.Tracking.Sector, 13, muted);
+                        string Total(int value) => report is null ? "—" : value.ToString("N0");
+            Row("Tués cumulés", Total(playtest.AzureLosses.Killed), Total(playtest.AmberLosses.Killed));
+            Row("Blessés cumulés", Total(playtest.AzureLosses.Wounded), Total(playtest.AmberLosses.Wounded));
+
+            if (playtest.Hour == 0)
+            {
+                var variant = new Button
+                {
+                    Content = playtest.Weakened ? "Revenir au cas standard" : "Essayer avec Azur éprouvé"
+                };
+                variant.Click += (_, _) => StartProvincePlaytest(true, !playtest.Weakened);
+                legend.Children.Add(variant);
+                Line(playtest.Weakened ? "Azur 1 · cohésions initiales 75 et 0 (réserve)"
+                    : "Variante disponible à H0 pour observer le décrochage.", 12, muted);
+            }
+
+            Line("◆   Salve ou perte à cette heure", 12, muted);
+            Line($"◎   Suivi Azur · {playtest.Tracking.Sector}", 12, Azure);
+            // Garder les coordonnées physiques, signaler les positions superposées.
+            int shared = overview.Markers.GroupBy(m => m.Position).Count(g => g.Count() > 1);
+            if (shared > 0) Line($"Positions partagées sur la carte · {shared}", 12, muted);
+            Line("DERNIERS CHANGEMENTS", 12, muted, true);
+            if (playtest.Events.Count == 0) Line("Aucune heure écoulée", 12, muted);
+            foreach (string entry in playtest.Events.Reverse())
+                Line(entry, 12, Brushes.White);
+
+            foreach (var b in playtest.Battalions)
+            {
+                var color = b.Azure ? Azure : Amber;
+                legend.Children.Add(new Separator());
+                Line($"{(b.Azure ? "Azur" : "Ambre")} · {b.Name}", 15, color, true);
+                Line($"{b.State} · {b.Action}", 13, Brushes.White, true);
+                Line($"Cohésion {b.Cohesion:N1} %", 13, muted);
+                Line(b.Priority is null ? "Mission levée"
+                    : $"Priorité {b.Priority} · capacité {b.Readiness:N1} %", 13, muted);
+                foreach (var company in b.Companies)
+                {
+                    string route = company.Destination is null ? "" : $" → {company.Destination}";
+                    Line($"{company.Name} · {RoleText(company.Role)} · {company.Cohesion:N1} %", 12, color);
+                    Line($"{company.Sector}{route} · ({company.Position.XMeters:N0}, " +
+                        $"{company.Position.YMeters:N0}) m", 12, muted);
+                }
+            }
         }
         else
         {
