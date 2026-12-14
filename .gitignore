@@ -8,6 +8,7 @@ coverage/
 coverage.*
 
 # Visual Studio
+.vscode/
 .vs/
 *.user
 *.suo

@@ -847,7 +847,7 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Single(a.Events, e => e.EndsWith("Décrochage terminé"));
         Assert.Equal("À l’arrière", RowForAzure(a).State);
     }
-     
+
     [Fact]
     public void AdvancePlaytestEncounterKeepsTheOriginalAdvanceAsAControl()
     {
@@ -1829,6 +1829,272 @@ public sealed class EngagementBattleAttachmentTests
         var report = Assert.Single(perception.GetReports(observer), item => item.TrackId == trackId);
         Assert.True(report.IsCurrentlyObserved);
         Assert.Equal(hour + 1, report.LastObservedHour);
+    }
+
+        [Fact]
+    public void GrandSectorMissionAggregatesAllFrontLineCompaniesInSector()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var battle = built.Battle;
+        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
+        var battalion = scenario.First.Battalions[0];
+        var front = battle.GetBattalionDeployments(battalion)
+            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
+            .OrderBy(d => d.Company.Id).ToArray();
+        Assert.Equal(2, front.Length);
+        Assert.NotSame(front[0].Sector, front[1].Sector);
+
+        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
+            built.Layout.GetCellIndex(front[0].Sector)).Id;
+        Assert.Equal(grandSectorId, built.Layout.Partition.GetSectorOfCell(
+            built.Layout.GetCellIndex(front[1].Sector)).Id);
+
+        battle.BattalionAssessments.SetPriorityGrandSectors(
+            battalion, built.Layout, new[] { grandSectorId }, front[0].Sector);
+        front[0].Company.Cohesion = 0;
+        front[1].Company.Cohesion = 100;
+
+        var assessment = battle.BattalionAssessments.Evaluate(battalion, profile);
+        Assert.Same(front[0].Sector, assessment.PrioritySector);
+        Assert.Equal(new[] { grandSectorId }, assessment.PriorityGrandSectorIds);
+        Assert.Equal(50d, assessment.PrioritySectorReadiness);
+        Assert.Equal(TacticalBattalionMissionStatus.AtRisk, assessment.MissionStatus);
+
+        int otherCell = built.Layout.CellIndices.First(cell =>
+            built.Layout.Partition.GetSectorOfCell(cell).Id != grandSectorId);
+        Relocate(built, front[1], built.Layout.GetSector(otherCell));
+
+        var afterRelocate = battle.BattalionAssessments.Evaluate(battalion, profile);
+        Assert.Equal(0d, afterRelocate.PrioritySectorReadiness);
+        Assert.Equal(TacticalBattalionMissionStatus.UnableToHold, afterRelocate.MissionStatus);
+    }
+
+    [Fact]
+    public void GrandSectorEvaluateSectorsKeepsPerCellReadiness()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var battle = built.Battle;
+        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
+        var battalion = scenario.First.Battalions[0];
+        var front = battle.GetBattalionDeployments(battalion)
+            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
+            .OrderBy(d => d.Company.Id).ToArray();
+        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
+            built.Layout.GetCellIndex(front[0].Sector)).Id;
+
+        battle.BattalionAssessments.SetPriorityGrandSectors(
+            battalion, built.Layout, new[] { grandSectorId }, front[0].Sector);
+        front[0].Company.Cohesion = 0;
+        front[1].Company.Cohesion = 100;
+
+        var sectors = battle.BattalionAssessments.EvaluateSectors(battalion, profile);
+        var firstReport = Assert.Single(sectors, s => ReferenceEquals(s.Sector, front[0].Sector));
+        var secondReport = Assert.Single(sectors, s => ReferenceEquals(s.Sector, front[1].Sector));
+        Assert.True(firstReport.IsPrioritySector);
+        Assert.Equal(0d, firstReport.FrontLineReadiness);
+        Assert.True(secondReport.IsPrioritySector);
+        Assert.Equal(100d, secondReport.FrontLineReadiness);
+    }
+
+    [Fact]
+    public void GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+
+        // Premier bataillon : l'ancre reste plus forte que la seconde tranche de 200 m.
+        var first = scenario.First.Battalions[0];
+        var firstUnits = battle.GetBattalionDeployments(first);
+        var firstFront = firstUnits.Where(d => d.Role == CompanyDeploymentRole.FrontLine)
+            .OrderBy(d => d.Company.Id).ToArray();
+        var reserve = Assert.Single(firstUnits, d => d.Role == CompanyDeploymentRole.Reserve);
+        int firstGrand = built.Layout.Partition.GetSectorOfCell(
+            built.Layout.GetCellIndex(firstFront[0].Sector)).Id;
+        battle.BattalionAssessments.SetPriorityGrandSectors(
+            first, built.Layout, new[] { firstGrand }, firstFront[0].Sector);
+        firstFront[0].Company.Cohesion = 40;
+        firstFront[1].Company.Cohesion = 0;
+
+        // Second bataillon : égalité parfaite entre les deux tranches, ancre sur le plus grand Id.
+        var second = scenario.Second.Battalions[0];
+        var secondFront = battle.GetBattalionDeployments(second)
+            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
+            .OrderBy(d => d.Sector.Id).ToArray();
+        int secondGrand = built.Layout.Partition.GetSectorOfCell(
+            built.Layout.GetCellIndex(secondFront[0].Sector)).Id;
+        battle.BattalionAssessments.SetPriorityGrandSectors(
+            second, built.Layout, new[] { secondGrand }, secondFront[1].Sector);
+        secondFront[0].Company.Cohesion = 0;
+        secondFront[1].Company.Cohesion = 0;
+
+        engine.Tick(); // 1re heure critique
+        Assert.DoesNotContain(orchestrator.LastBattalionReactionPhase!.Requests,
+            r => r.Type == TacticalBattalionReactionType.Reinforce);
+
+        engine.Tick(); // 2e heure critique -> rupture confirmée et demande de renfort
+        var firstRequest = Assert.Single(orchestrator.LastBattalionReactionPhase!.Requests,
+            r => ReferenceEquals(r.Battalion, first) && r.Type == TacticalBattalionReactionType.Reinforce);
+        Assert.Same(firstFront[1].Sector, firstRequest.Sector);
+        Assert.Equal(2, firstRequest.AffectedFrontline.Count);
+        Assert.Contains(firstRequest.AffectedFrontline, d => ReferenceEquals(d, firstFront[0]));
+        Assert.Contains(firstRequest.AffectedFrontline, d => ReferenceEquals(d, firstFront[1]));
+
+        var secondRequest = Assert.Single(orchestrator.LastBattalionReactionPhase.Requests,
+            r => ReferenceEquals(r.Battalion, second) && r.Type == TacticalBattalionReactionType.Reinforce);
+        Assert.Same(secondFront[0].Sector, secondRequest.Sector);
+
+        var decision = Assert.Single(orchestrator.LastAutomaticReinforcementPhase!.Decisions,
+            d => ReferenceEquals(d.Request, firstRequest));
+        Assert.Equal(TacticalAutomaticReinforcementStatus.Approved, decision.Status);
+        Assert.Same(firstFront[1].Sector, decision.Movement!.Destination);
+
+        engine.Tick(); // Arrivée de la réserve sur la tranche affaiblie
+        Assert.Same(firstFront[1].Sector, reserve.Sector);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, reserve.Role);
+        var afterArrival = Assert.Single(orchestrator.LastBattalionAssessments,
+            a => ReferenceEquals(a.Battalion, first));
+        Assert.True(afterArrival.PrioritySectorReadiness > 45d);
+    }
+
+    [Fact]
+    public void GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        var battalion = scenario.First.Battalions[0];
+        var front = battle.GetBattalionDeployments(battalion)
+            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
+            .OrderBy(d => d.Company.Id).ToArray();
+        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
+            built.Layout.GetCellIndex(front[0].Sector)).Id;
+        int otherGrandSectorId = built.Layout.IncludedGrandSectorIds.First(id => id != grandSectorId);
+
+        battle.BattalionAssessments.SetPriorityGrandSectors(
+            battalion, built.Layout, new[] { grandSectorId }, front[0].Sector);
+        front[0].Company.Cohesion = 0;
+        front[1].Company.Cohesion = 20;
+
+        engine.Tick();
+        var h1 = Assert.Single(orchestrator.LastBattalionReactionPhase!.Battalions,
+            r => ReferenceEquals(r.Battalion, battalion));
+        Assert.Equal(TacticalBattalionFrontState.Threatened, h1.State);
+        Assert.Equal(1, h1.ConsecutiveCriticalHours);
+
+        // La tranche la plus faible change au sein du même grand secteur : les compteurs continuent.
+        front[0].Company.Cohesion = 20;
+        front[1].Company.Cohesion = 0;
+        engine.Tick();
+        var h2 = Assert.Single(orchestrator.LastBattalionReactionPhase!.Battalions,
+            r => ReferenceEquals(r.Battalion, battalion));
+        Assert.Equal(TacticalBattalionFrontState.RuptureConfirmed, h2.State);
+        Assert.Equal(2, h2.ConsecutiveCriticalHours);
+
+        // Changement des grands secteurs avec la même ancre : nouvelle mission, compteurs remis à zéro.
+        battle.BattalionAssessments.SetPriorityGrandSectors(
+            battalion, built.Layout, new[] { grandSectorId, otherGrandSectorId }, front[0].Sector);
+        engine.Tick();
+        var h3 = Assert.Single(orchestrator.LastBattalionReactionPhase!.Battalions,
+            r => ReferenceEquals(r.Battalion, battalion));
+        Assert.Equal(TacticalBattalionFrontState.Threatened, h3.State);
+        Assert.Equal(1, h3.ConsecutiveCriticalHours);
+    }
+
+    [Fact]
+    public void AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var reinforcement = StartReinforcement(
+            engine, scenario.Border, scenario.Province, scenario.Red, hours: 1, companies: 2);
+        engine.Tick();
+
+        var firstBattalion = scenario.First.Battalions[0];
+        var secondBattalion = scenario.Second.Battalions[0];
+        var reserveBattalion = reinforcement.Battalions[0];
+        Assert.Equal(firstBattalion.Id, secondBattalion.Id);
+        Assert.Equal(firstBattalion.Id, reserveBattalion.Id);
+
+        EngagementBattleBuilder.AssignInitialBattalionMissions(built);
+        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
+
+        foreach (var battalion in new[] { firstBattalion, secondBattalion })
+        {
+            var front = built.Battle.GetBattalionDeployments(battalion)
+                .Where(d => d.Role == CompanyDeploymentRole.FrontLine).ToArray();
+            var expectedGrands = front
+                .Select(d => built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(d.Sector)).Id)
+                .Distinct().Order().ToArray();
+
+            var assessment = built.Battle.BattalionAssessments.Evaluate(battalion, profile);
+            Assert.Same(front[0].Sector, assessment.PrioritySector);
+            Assert.Equal(expectedGrands, assessment.PriorityGrandSectorIds);
+            Assert.All(front, d => Assert.True(
+                built.Battle.BattalionAssessments.IsInPriorityMission(battalion, d.Sector)));
+        }
+
+        var reserveAssessment = built.Battle.BattalionAssessments.Evaluate(reserveBattalion, profile);
+        Assert.Null(reserveAssessment.PrioritySector);
+        Assert.Empty(reserveAssessment.PriorityGrandSectorIds);
+        Assert.Equal(TacticalBattalionMissionStatus.Unassigned, reserveAssessment.MissionStatus);
+    }
+
+    [Fact]
+    public void GrandSectorMissionRejectsInvalidInputsWithoutMutation()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var otherEngine = new SimulationEngine();
+        var otherScenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: otherEngine);
+        var otherBuilt = otherScenario.System.AttachPreparedTacticalBattle(Prepare(otherScenario));
+
+        var battle = built.Battle;
+        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
+        var battalion = scenario.First.Battalions[0];
+        var front = battle.GetBattalionDeployments(battalion)
+            .First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
+            built.Layout.GetCellIndex(front.Sector)).Id;
+        int otherCell = built.Layout.CellIndices.First(cell =>
+            built.Layout.Partition.GetSectorOfCell(cell).Id != grandSectorId);
+        var outsideAnchor = built.Layout.GetSector(otherCell);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            battle.BattalionAssessments.SetPriorityGrandSectors(
+                battalion, otherBuilt.Layout, new[] { grandSectorId }));
+        Assert.Throws<InvalidOperationException>(() =>
+            battle.BattalionAssessments.SetPriorityGrandSectors(
+                battalion, built.Layout, new[] { 999_999 }));
+        Assert.Throws<ArgumentException>(() =>
+            battle.BattalionAssessments.SetPriorityGrandSectors(
+                battalion, built.Layout, Array.Empty<int>()));
+        Assert.Throws<InvalidOperationException>(() =>
+            battle.BattalionAssessments.SetPriorityGrandSectors(
+                battalion, built.Layout, new[] { grandSectorId }, outsideAnchor));
+        Assert.Null(battle.BattalionAssessments.Evaluate(battalion, profile).PrioritySector);
+
+        // Atomicité : si le second bataillon a une case hors layout, le premier reste sans mission.
+        AddUnmappedSector(built.Layout);
+        var unmapped = battle.Battlefield.Sectors[^1];
+        var secondFront = battle.GetBattalionDeployments(scenario.Second.Battalions[0])
+            .First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        secondFront.ApplyMovementArrival(unmapped, CompanyDeploymentRole.FrontLine, isInTransit: false);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            EngagementBattleBuilder.AssignInitialBattalionMissions(built));
+        Assert.Null(battle.BattalionAssessments.Evaluate(battalion, profile).PrioritySector);
     }
 
     private static Division StartReinforcement(

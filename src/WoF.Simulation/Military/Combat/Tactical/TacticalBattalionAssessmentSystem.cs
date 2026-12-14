@@ -24,7 +24,10 @@ internal sealed record TacticalBattalionAssessment(
     double CombatReadiness,
     BattleSector? PrioritySector,
     double? PrioritySectorReadiness,
-    TacticalBattalionMissionStatus MissionStatus);
+    TacticalBattalionMissionStatus MissionStatus)
+{
+    internal IReadOnlyList<int> PriorityGrandSectorIds { get; init; } = Array.Empty<int>();
+}
 
 /// <summary>
 /// Derive les capacites du bataillon a partir de ses
@@ -34,7 +37,31 @@ internal sealed class TacticalBattalionAssessmentSystem
 {
     private readonly TacticalBattle _battle;
 
-    private readonly Dictionary<Battalion, BattleSector>
+    private sealed class PriorityMission
+    {
+        internal BattleSector Anchor { get; }
+        internal IReadOnlyList<int> GrandSectorIds { get; }
+        private readonly HashSet<BattleSector>? _zoneSectors;
+
+        internal PriorityMission(
+            BattleSector anchor,
+            IReadOnlyList<int> grandSectorIds,
+            HashSet<BattleSector>? zoneSectors)
+        {
+            Anchor = anchor;
+            GrandSectorIds = grandSectorIds;
+            _zoneSectors = zoneSectors;
+        }
+
+        internal bool IsSingleSector => _zoneSectors is null;
+
+        internal bool Contains(BattleSector sector) =>
+            _zoneSectors is null
+                ? ReferenceEquals(sector, Anchor)
+                : _zoneSectors.Contains(sector);
+    }
+
+    private readonly Dictionary<Battalion, PriorityMission>
         _priorities = new(ReferenceEqualityComparer.Instance);
 
     internal TacticalBattalionAssessmentSystem(
@@ -67,8 +94,106 @@ internal sealed class TacticalBattalionAssessmentSystem
             throw new InvalidOperationException(
                 "Battalion has no deployment in this battle.");
 
-        _priorities[battalion] = sector;
+        _priorities[battalion] = new PriorityMission(
+            sector, Array.Empty<int>(), zoneSectors: null);
     }
+
+    /// <summary>
+    /// Configure les grands secteurs qu'un bataillon doit tenir.
+    /// Toutes ses compagnies de première ligne dans ces grands secteurs
+    /// contribuent à la capacité de sa mission.
+    /// </summary>
+    internal void SetPriorityGrandSectors(
+        Battalion battalion,
+        ProvinceBattlefieldLayout layout,
+        IReadOnlyList<int> grandSectorIds,
+        BattleSector? anchorSector = null)
+    {
+        ArgumentNullException.ThrowIfNull(battalion);
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(grandSectorIds);
+
+        if (!_battle.Engagement.IsActive)
+            throw new InvalidOperationException(
+                "Cannot assign a mission to an ended battle.");
+
+        if (!ReferenceEquals(layout.Battlefield, _battle.Battlefield))
+            throw new InvalidOperationException(
+                "Layout does not belong to this battlefield.");
+
+        var deployments = _battle.GetBattalionDeployments(battalion);
+        if (deployments.Count == 0)
+            throw new InvalidOperationException(
+                "Battalion has no deployment in this battle.");
+
+        if (grandSectorIds.Count == 0)
+            throw new ArgumentException(
+                "Priority grand sectors cannot be empty.",
+                nameof(grandSectorIds));
+
+        var sortedIds = new SortedSet<int>();
+        var zoneSectors = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+
+        foreach (int id in grandSectorIds)
+        {
+            if (!layout.Partition.ContainsSectorId(id))
+                throw new InvalidOperationException(
+                    "Priority grand sector is outside this battlefield.");
+
+            bool hasBattlefieldCell = false;
+            foreach (int cell in layout.Partition.GetSector(id).Cells)
+            {
+                if (layout.TryGetSector(cell, out var sector))
+                {
+                    zoneSectors.Add(sector);
+                    hasBattlefieldCell = true;
+                }
+            }
+
+            if (!hasBattlefieldCell)
+                throw new InvalidOperationException(
+                    "Priority grand sector is outside this battlefield.");
+
+            sortedIds.Add(id);
+        }
+
+        BattleSector anchor;
+        if (anchorSector is not null)
+        {
+            if (!_battle.Battlefield.ContainsSector(anchorSector)
+                || !zoneSectors.Contains(anchorSector))
+            {
+                throw new InvalidOperationException(
+                    "Anchor sector is outside the priority grand sectors.");
+            }
+
+            anchor = anchorSector;
+        }
+        else
+        {
+            var frontInZone = deployments.FirstOrDefault(d =>
+                d.Role == CompanyDeploymentRole.FrontLine
+                && zoneSectors.Contains(d.Sector));
+
+            anchor = frontInZone?.Sector
+                ?? layout.CellIndices
+                    .Select(layout.GetSector)
+                    .First(zoneSectors.Contains);
+        }
+
+        _priorities[battalion] = new PriorityMission(
+            anchor, Array.AsReadOnly(sortedIds.ToArray()), zoneSectors);
+    }
+
+    internal bool IsInPriorityMission(Battalion battalion, BattleSector sector)
+    {
+        ArgumentNullException.ThrowIfNull(battalion);
+        ArgumentNullException.ThrowIfNull(sector);
+
+        return _priorities.TryGetValue(battalion, out var mission)
+            && mission.Contains(sector);
+    }
+
     // La prochaine évaluation ne réclamera plus de réserve pour un front abandonné.
     internal void ClearPrioritySector(Battalion battalion)
     {
@@ -115,7 +240,8 @@ internal sealed class TacticalBattalionAssessmentSystem
         }
 
         _priorities.TryGetValue(
-            battalion, out BattleSector? priority);
+            battalion, out var mission);
+        BattleSector? priority = mission?.Anchor;
 
         double totalWeight = 0;
         double cohesionWeighted = 0;
@@ -172,9 +298,8 @@ internal sealed class TacticalBattalionAssessmentSystem
             };
 
             bool holdsPriority =
-                priority is not null
-                && ReferenceEquals(
-                    deployment.Sector, priority)
+                mission is not null
+                && mission.Contains(deployment.Sector)
                 && deployment.Role
                     == CompanyDeploymentRole.FrontLine
                 && !deployment.IsInTransit;
@@ -247,7 +372,10 @@ internal sealed class TacticalBattalionAssessmentSystem
             CombatReadiness: Math.Clamp(combatReadiness, 0, 100),
             PrioritySector: priority,
             PrioritySectorReadiness: priorityReadiness,
-            MissionStatus: status);
+            MissionStatus: status)
+        {
+            PriorityGrandSectorIds = mission?.GrandSectorIds ?? Array.Empty<int>()
+        };
     }
 
     /// <summary>
@@ -307,7 +435,8 @@ internal sealed class TacticalBattalionAssessmentSystem
 
         _priorities.TryGetValue(
             battalion,
-            out BattleSector? priority);
+            out var mission);
+        BattleSector? priority = mission?.Anchor;
 
         var relevant = new HashSet<BattleSector>(
             ReferenceEqualityComparer.Instance);
@@ -401,8 +530,9 @@ internal sealed class TacticalBattalionAssessmentSystem
 
             TacticalBattalionSectorStatus status;
 
-            if (ReferenceEquals(sector, priority))
-                        readiness = battalionAssessment.PrioritySectorReadiness!.Value;
+            if (mission is { IsSingleSector: true }
+                && ReferenceEquals(sector, priority))
+                readiness = battalionAssessment.PrioritySectorReadiness!.Value;
 
             if (stationaryFront == 0)
             {
@@ -430,8 +560,7 @@ internal sealed class TacticalBattalionAssessmentSystem
                 new TacticalBattalionSectorAssessment(
                     Battalion: battalion,
                     Sector: sector,
-                    IsPrioritySector: ReferenceEquals(
-                        sector, priority),
+                    IsPrioritySector: mission?.Contains(sector) ?? false,
                     FrontLineAssignments: assignedFront,
                     StationaryFrontLineCompanies:
                         stationaryFront,
@@ -452,6 +581,7 @@ internal sealed class TacticalBattalionAssessmentSystem
     /// Retourne les rapports sectoriels de tous les
     /// bataillons representes dans la bataille.
     /// </summary>
+    /// 
     internal IReadOnlyList<TacticalBattalionSectorAssessment>
         EvaluateAllSectors(
             TacticalBattalionAssessmentProfile profile)

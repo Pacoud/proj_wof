@@ -9373,7 +9373,7 @@ La rencontre autorise `TacticalHourlyCombatOrchestrator` à soumettre chaque dem
 | `EncounterLossesAccumulateAcrossQuietHours` | Additionner séparément les tués et les blessés au fil des heures, y compris les heures calmes. |
 | `EncounterHistoryIsDatedAndReadOnlyAcrossReplays` | Comparer les transitions datées et les états des compagnies malgré des nombres de lectures différents. |
 
-# COMMIT #
+# COMMIT c155cff36a2f611e66dd977c6b5b29150cbf64a6 #
 **Hygiène PRNG (A-03) et clôture documentaire `d6469b0` — Graines de phases horaires indépendantes**
 
 À la suite de l’audit indépendant de `d6469b0`, ce lot d’hygiène supprime la collision inter-phases et la corrélation inter-heures au rang zéro dans `TacticalHourlyCombatOrchestrator`, et clôt la passation temporaire Azur–Ambre avant le chantier d’architecture du commandement.
@@ -9392,3 +9392,27 @@ Dans `TacticalHourlyCombatOrchestrator.Run(long hour)`, l’ancien calcul `phase
 | `RankZeroContactAndEffectStreamsDoNotCollideAcrossPhases` | Vérifier sur 168 heures l’absence de collision au rang zéro entre les flux de contacts et les flux d’effets après application des constantes XOR des résolveurs. |
 | `RankZeroConsecutiveHourKilledStreamsAreWeaklyCorrelated` | Détecter sur 100 000 paires d’heures consécutives toute réapparition du chevauchement par pas `Gamma` sur le flux `Target0.Killed`. |
 | `RunPassesHashedPhaseSeedsToPersonnelAndEffectPhases` | Confirmer de bout en bout que `Run` transmet bien les deux graines hachées distinctes et variables selon l’heure aux phases stockées dans `DirectFire`. |
+
+# COMMIT #
+**Étape 1a — Missions de bataillon par grand secteur**
+
+Le moteur n’évaluait jusqu’ici la mission d’un bataillon que sur une seule case hexagonale de 200 m (`BattleSector`), ce qui écartait ses autres compagnies de première ligne placées dans le même grand secteur. Cette itération introduit les missions de bataillon à l’échelle du grand secteur (~1,4 km) tout en gardant la gestion des compagnies à l’échelle de la tranche de 200 m.
+
+**Règle et modifications**
+
+`TacticalBattalionAssessmentSystem` remplace son dictionnaire de cases prioritaires par un enregistrement interne `PriorityMission` réunissant une case d’ancre stable (`Anchor`), la liste triée des identifiants de grands secteurs (`GrandSectorIds`) et un `HashSet<BattleSector>` de toutes les cases du champ appartenant à la mission (`null` pour le cas historique à une case unique via `SetPrioritySector`). `SetPriorityGrandSectors` valide l’état actif de la bataille, l’identité par référence de `layout.Battlefield`, la présence du bataillon, l’appartenance de chaque grand secteur au champ et celle d’une éventuelle ancre avant toute mutation. `Evaluate` inclut dans `holdsPriority` et `PrioritySectorReadiness` toutes les compagnies `FrontLine` non en transit du bataillon présentes dans sa zone de mission, et publie `PriorityGrandSectorIds` sur `TacticalBattalionAssessment`. `EvaluateSectors` marque `IsPrioritySector` sur chaque case de la zone tout en préservant la capacité individuelle de chaque tranche de 200 m sur les missions multi-cases.
+
+`TacticalBattalionReactionState` stocke `GrandSectorIds` dans `Tracking` afin que `sameMission` reste stable tant que le bataillon garde la même mission et se réinitialise lors d’un changement de grand secteur, même à ancre identique. `AffectedFrontline` rassemble toutes les compagnies `FrontLine` du bataillon dans sa zone via `IsInPriorityMission`. Lors d’une demande `Reinforce` sur une mission de grand secteur, `SelectWeakestFrontSector` choisit de manière déterministe la tranche de 200 m stationnaire de plus faible capacité (départagée par plus petit `Sector.Id`, repli sur l’ancre) pour `request.Sector`, déjà consommé comme destination par `TacticalBattalionReinforcementCommandSystem` et `TacticalReactionExecutionState`.
+
+`EngagementBattleBuilder.AssignInitialBattalionMissions` fournit l’attribution générique hors scénario : elle parcourt les bataillons déployés par référence, collecte les grands secteurs réels de leurs compagnies `FrontLine` dans `built.Layout`, laisse les bataillons sans première ligne à `Unassigned`, puis n’applique `SetPriorityGrandSectors` qu’après validation complète de toute la bataille.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+|---|---|
+| `GrandSectorMissionAggregatesAllFrontLineCompaniesInSector` | Vérifier l’agrégation de toutes les compagnies de front d’un même grand secteur et l’exclusion d’une compagnie déplacée hors du grand secteur. |
+| `GrandSectorEvaluateSectorsKeepsPerCellReadiness` | Vérifier que `EvaluateSectors` marque toutes les cases de la mission tout en conservant la capacité propre à chaque tranche de 200 m. |
+| `GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness` | Vérifier l’envoi du renfort vers la tranche de 200 m la plus affaiblie, le départage déterministe à égalité, le contenu de `AffectedFrontline` et la remontée de capacité à l’arrivée. |
+| `GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange` | Vérifier la continuité des compteurs lorsque la tranche faible change dans le même grand secteur et leur réinitialisation lors d’un changement de grand secteur à ancre égale. |
+| `AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned` | Vérifier l’attribution générique par référence sur deux divisions de même identifiant de bataillon et le maintien des bataillons de réserve à `Unassigned`. |
+| `GrandSectorMissionRejectsInvalidInputsWithoutMutation` | Vérifier le rejet sans mutation partielle d’un layout étranger, d’un grand secteur absent, d’une liste vide, d’une ancre hors zone et d’une case hors layout dans `AssignInitialBattalionMissions`. |

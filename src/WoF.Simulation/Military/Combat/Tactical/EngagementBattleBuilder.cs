@@ -118,6 +118,60 @@ public static class EngagementBattleBuilder
         return built;
     }
 
+        /// <summary>
+    /// Attribue à chaque bataillon de première ligne la mission sur ses grands secteurs réels.
+    /// Les bataillons sans compagnie de première ligne restent sans mission (réserve).
+    /// Tout est validé avant la première écriture.
+    /// </summary>
+    internal static void AssignInitialBattalionMissions(EngagementBattleBuildResult built)
+    {
+        ArgumentNullException.ThrowIfNull(built);
+
+        var battle = built.Battle;
+        var layout = built.Layout;
+
+        if (!battle.Engagement.IsActive)
+            throw new InvalidOperationException("Cannot assign missions to an ended battle.");
+
+        if (!ReferenceEquals(battle.Battlefield, layout.Battlefield))
+            throw new InvalidOperationException("Layout does not belong to this tactical battle.");
+
+        var planned = new List<(Battalion Battalion, int[] GrandSectorIds, BattleSector Anchor)>();
+        var seen = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
+
+        foreach (var deployment in battle.Deployments)
+        {
+            var battalion = deployment.Company.ParentBattalion
+                ?? throw new InvalidOperationException("Deployment has no parent battalion.");
+
+            if (!seen.Add(battalion))
+                continue;
+
+            var units = battle.GetBattalionDeployments(battalion);
+            BattleSector? anchor = null;
+            var grandSectors = new SortedSet<int>();
+
+            foreach (var unit in units)
+            {
+                if (unit.Role != CompanyDeploymentRole.FrontLine)
+                    continue;
+
+                anchor ??= unit.Sector;
+                int cell = layout.GetCellIndex(unit.Sector);
+                grandSectors.Add(layout.Partition.GetSectorOfCell(cell).Id);
+            }
+
+            if (anchor is not null)
+                planned.Add((battalion, grandSectors.ToArray(), anchor));
+        }
+
+        foreach (var (battalion, grandSectorIds, anchor) in planned)
+        {
+            battle.BattalionAssessments.SetPriorityGrandSectors(
+                battalion, layout, grandSectorIds, anchor);
+        }
+    }
+
     /// <summary>Installe le placement individuel d'une compagnie appartenant à l'engagement.</summary>
     internal static void PlacePreparedCompany(EngagementBattleBuildResult built, CompanyPlacement placement)
     {

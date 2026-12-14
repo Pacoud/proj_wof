@@ -13,6 +13,7 @@ internal sealed class TacticalBattalionReactionState
 
     private readonly record struct Tracking(
         BattleSector? Sector,
+        IReadOnlyList<int> GrandSectorIds,
         TacticalBattalionFrontState State,
         int CriticalHours,
         int RecoveryHours,
@@ -96,18 +97,21 @@ internal sealed class TacticalBattalionReactionState
         {
             ValidateAssessment(
                 assessment, represented, seen, assessmentProfile);
-
+                
             Battalion battalion = assessment.Battalion;
             BattleSector? sector = assessment.PrioritySector;
+            IReadOnlyList<int> grandSectors = assessment.PriorityGrandSectorIds;
 
             bool sameMission =
                 _tracking.TryGetValue(battalion, out var previous)
-                && ReferenceEquals(previous.Sector, sector);
+                && ReferenceEquals(previous.Sector, sector)
+                && SameGrandSectors(previous.GrandSectorIds, grandSectors);
 
             if (!sameMission)
             {
                 previous = new Tracking(
                     sector,
+                    grandSectors,
                     TacticalBattalionFrontState.Unassigned,
                     0, 0, null, hour - 1);
             }
@@ -183,10 +187,12 @@ internal sealed class TacticalBattalionReactionState
             var deployments =
                 _battle.GetBattalionDeployments(battalion);
 
-            var frontline = deployments
+             var frontline = deployments
                 .Where(d =>
                     sector is not null
-                    && ReferenceEquals(d.Sector, sector)
+                    && (grandSectors.Count > 0
+                        ? _battle.BattalionAssessments.IsInPriorityMission(battalion, d.Sector)
+                        : ReferenceEquals(d.Sector, sector))
                     && d.Role == CompanyDeploymentRole.FrontLine)
                 .ToArray();
 
@@ -210,7 +216,6 @@ internal sealed class TacticalBattalionReactionState
             };
 
             TacticalBattalionReactionRequest? newRequest = null;
-
             // Une nouvelle demande uniquement si l'etat
             // ou le type de reaction change.
             if (sector is not null
@@ -219,10 +224,15 @@ internal sealed class TacticalBattalionReactionState
                     || previous.State != state
                     || previous.LastRequest != type))
             {
+                BattleSector requestSector =
+                    type == TacticalBattalionReactionType.Reinforce && grandSectors.Count > 0
+                        ? SelectWeakestFrontSector(frontline, sector)
+                        : sector;
+
                 newRequest = new TacticalBattalionReactionRequest(
                     hour,
                     battalion,
-                    sector,
+                    requestSector,
                     type,
                     Array.AsReadOnly(frontline),
                     Array.AsReadOnly(reserves));
@@ -232,6 +242,7 @@ internal sealed class TacticalBattalionReactionState
 
             next[battalion] = new Tracking(
                 sector,
+                grandSectors,
                 state,
                 criticalHours,
                 recoveryHours,
@@ -303,9 +314,16 @@ internal sealed class TacticalBattalionReactionState
                 "Invalid battalion cohesion or readiness.");
         }
 
+        if (assessment.PriorityGrandSectorIds is null)
+        {
+            throw new InvalidOperationException(
+                "Invalid priority grand sectors.");
+        }
+
         if (assessment.PrioritySector is null)
         {
             if (assessment.PrioritySectorReadiness is not null
+                || assessment.PriorityGrandSectorIds.Count > 0
                 || assessment.MissionStatus !=
                     TacticalBattalionMissionStatus.Unassigned)
             {
@@ -315,6 +333,7 @@ internal sealed class TacticalBattalionReactionState
 
             return;
         }
+        
 
         if (!_battle.Battlefield.ContainsSector(
                 assessment.PrioritySector)
@@ -331,11 +350,73 @@ internal sealed class TacticalBattalionReactionState
             : value >= profile.RiskThreshold
                 ? TacticalBattalionMissionStatus.AtRisk
                 : TacticalBattalionMissionStatus.UnableToHold;
-
         if (assessment.MissionStatus != expected)
         {
             throw new InvalidOperationException(
                 "Assessment mission status is inconsistent.");
         }
     }
+
+    private static bool SameGrandSectors(
+        IReadOnlyList<int> first,
+        IReadOnlyList<int> second)
+    {
+        if (ReferenceEquals(first, second))
+            return true;
+
+        if (first.Count != second.Count)
+            return false;
+
+        for (int i = 0; i < first.Count; i++)
+        {
+            if (first[i] != second[i])
+                return false;
+        }
+
+        return true;
+    }
+
+    private BattleSector SelectWeakestFrontSector(
+        CompanyDeployment[] frontline,
+        BattleSector fallback)
+    {
+        var stats = new Dictionary<BattleSector, (int Authorized, double Numerator)>(
+            ReferenceEqualityComparer.Instance);
+
+        foreach (var deployment in frontline)
+        {
+            if (deployment.IsInTransit)
+                continue;
+
+            var pool = deployment.Company.Composition!.Manpower;
+            double cohesion = _battle.Cohesion.Get(deployment);
+
+            stats.TryGetValue(deployment.Sector, out var current);
+            stats[deployment.Sector] = (
+                checked(current.Authorized + pool.Authorized),
+                current.Numerator + pool.Current * cohesion);
+        }
+
+        BattleSector? weakest = null;
+        double lowestReadiness = double.PositiveInfinity;
+
+        foreach (var pair in stats)
+        {
+            double readiness = pair.Value.Authorized > 0
+                ? pair.Value.Numerator / pair.Value.Authorized
+                : 0.0;
+
+            if (weakest is null
+                || readiness < lowestReadiness - 1e-9
+                || (Math.Abs(readiness - lowestReadiness) <= 1e-9
+                    && pair.Key.Id < weakest.Id))
+            {
+                weakest = pair.Key;
+                lowestReadiness = readiness;
+            }
+        }
+
+        return weakest ?? fallback;
+    }
 }
+
