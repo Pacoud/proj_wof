@@ -1813,6 +1813,12 @@ public sealed class EngagementSystem
         var orchestrator = new TacticalHourlyCombatOrchestrator(
             battle, built.Map, perception, built.Signatures, _diplomacy, settings);
 
+        if (settings.EnableAutomaticReinforcements)
+        {
+            EngagementBattleBuilder.AssignInitialBattalionMissions(built);
+            orchestrator.EnableAutomaticBattalionWithdrawals(built);
+        }
+        
         // Le même contrôle garde la mémoire des prises entre les heures.
         var control = new TacticalSectorOccupationControl(built.Map, _diplomacy);
         

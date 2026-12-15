@@ -129,6 +129,44 @@ internal sealed class TacticalHourlyCombatOrchestrator
     }
 
 
+   private TacticalBattalionWithdrawalCommandSystem?
+        _automaticWithdrawalCommander;
+
+    internal TacticalBattalionWithdrawalPhaseResult?
+        LastBattalionWithdrawalPhase
+    {
+        get;
+        private set;
+    }
+
+    internal TacticalBattalionWithdrawalStatus GetBattalionWithdrawalStatus(
+        Battalion battalion)
+    {
+        ArgumentNullException.ThrowIfNull(battalion);
+        return _automaticWithdrawalCommander?.GetStatus(battalion)
+            ?? TacticalBattalionWithdrawalStatus.Idle;
+    }
+
+    internal void EnableAutomaticBattalionWithdrawals(
+        EngagementBattleBuildResult built)
+    {
+        ArgumentNullException.ThrowIfNull(built);
+
+        if (_lastCompletedHour is not null)
+            throw new InvalidOperationException(
+                "Automatic battalion withdrawals must be enabled before the first tactical hour.");
+
+        if (ReactionExecution is null || _settings.BattalionAssessment is null
+            || _settings.BattalionReactions is null)
+        {
+            throw new InvalidOperationException(
+                "Automatic battalion withdrawals require movement, assessments and reactions.");
+        }
+
+        _automaticWithdrawalCommander =
+            new TacticalBattalionWithdrawalCommandSystem(built, ReactionExecution);
+    }
+    
     private readonly Func<
         Battalion,
         IReadOnlyList<BattleSector>,
@@ -840,6 +878,17 @@ internal sealed class TacticalHourlyCombatOrchestrator
                 new TacticalAutomaticReinforcementPhaseResult(
                     hour,
                     Array.AsReadOnly(decisions.ToArray()));
+        }
+
+        if (_automaticWithdrawalCommander is not null)
+        {
+            LastBattalionWithdrawalPhase =
+                _automaticWithdrawalCommander.EvaluateHour(
+                    hour,
+                    reactionPhase,
+                    LastMovementPhase,
+                    LastAutomaticReinforcementPhase,
+                    _settings.BattalionAssessment!);
         }
 
         return result;

@@ -1,587 +1,1125 @@
-# WoF — Étape 1a · Missions de bataillon par grand secteur
+# WoF — Étape 1b · Missions génériques et décrochage collectif dans le moteur
 
-[Reprise](ETAT_PROJET.md) · [Décision du 13–14 décembre 2026](CONCEPTION_CHAMP_DE_BATAILLE.md#L304) · [Vocabulaire spatial et hiérarchie](CONCEPTION_WOF.md#L23)
+[Reprise](ETAT_PROJET.md) · [Décision du 14 décembre 2026](CONCEPTION_CHAMP_DE_BATAILLE.md#L304) · [Décrochage et fin d’engagement](CONCEPTION_WOF.md#L75)
 
-**Départ `c155cff36a2f611e66dd977c6b5b29150cbf64a6`** sur `Combat_Refonte_Universel`. Le guide du lot d’hygiène PRNG précédent reste consultable avec `git show c155cff:docs/ITERATION_EN_COURS.md`.
+**Départ `4765bacecaf5da9806f5ac2a03c1cb315c3b6c9e`** sur `Combat_Refonte_Universel`. Le guide de l’Étape 1a reste consultable avec `git show 4765bac:docs/ITERATION_EN_COURS.md`.
 
 ## 1. Saisie et comportement attendu
 
-Le créateur a validé le 14 décembre 2026 le découpage de l’Étape 1 en **1a** (missions de bataillon par grand secteur dans le moteur) puis **1b** (rapatriement des trois briques encore absentes du moteur hors de `TacticalAdvancePlaytest` : appel générique aux missions, choix des cases arrière libres et déclenchement du décrochage après échec d’un renfort, sans dupliquer ce qui existe déjà dans le moteur).
+Le créateur a validé le 14 décembre 2026 ce lot de neuf fichiers (quatre C# de production dont un nouveau, une classe de tests, le journal et trois documents) afin de rapatrier dans le moteur générique les **trois seules briques encore absentes du moteur** et de supprimer le code remplacé dans `TacticalAdvancePlaytest` dans le même lot :
 
-Saisir les blocs C# des §2 à §5 puis la mise à jour du journal du §7. Le présent guide, la Reprise ([ETAT_PROJET.md](ETAT_PROJET.md)) et la conception du champ de bataille ([CONCEPTION_CHAMP_DE_BATAILLE.md](CONCEPTION_CHAMP_DE_BATAILLE.md)) sont déjà mis à jour. Aucun fichier à créer. Conserver les imports, l’encodage et les fins de ligne de chaque fichier.
+1. Appel automatique à `EngagementBattleBuilder.AssignInitialBattalionMissions(built)` et activation du commandement de décrochage dans `EngagementSystem.AttachPreparedTacticalBattle` lorsque le mouvement tactique et les renforts automatiques sont activés.
+2. Sélection dynamique et frugale des cases arrière libres dans la zone arrière du camp (`TacticalBattalionWithdrawalCommandSystem`), sans figer les places à H0 ni parcourir les 18 000 cases de la province.
+3. Orchestration horaire du décrochage collectif après échec d’un renfort (2 nouvelles heures consécutives sous `RiskThreshold` après l’arrivée effective) ou en rupture confirmée sans réserve disponible, en déléguant toute exécution atomique à `TacticalReactionExecutionState.TryWithdrawBattalion` (zéro duplication).
 
-Les numéros de ligne désignent **le commit de départ (`c155cff`)**. Après les premières insertions, suivre les repères textuels.
+**Frugalité à grande échelle (milliers de compagnies).** `TacticalBattalionWithdrawalCommandSystem.EvaluateHour` traite en **$O(1)$** tout bataillon calme (un seul lookup de dictionnaire et un `continue`, sans appel à `GetBattalionDeployments`, sans parcours de grille et sans allocation). Les index par bataillon et d’occupation des cases ne sont construits paresseusement qu’au plus une fois par heure lorsqu’au moins un bataillon est effectivement en crise ou en repli, et la recherche des places arrière explore grand secteur par grand secteur (~37 cases par grand secteur) au lieu des 18 000 cases de la province.
 
-**Règle métier (décision du 13–14 décembre 2026).** Le bataillon agit au niveau de son ou ses **grands secteurs** (~1,4 km, 37 cases), tandis que chaque compagnie gère sa **tranche de 200 m** (`BattleSector`) sur le terrain :
+**Rencontre Azur–Ambre.** Avec les missions par grand secteur (1a), chaque bataillon évalue ses deux compagnies de front ensemble. La rencontre place désormais les deux compagnies de front d’Ambre 1 sur des cases voisines non boisées face aux deux compagnies de front d’Azur 1 (avec `FacingDegrees` recalculé vers le vis-à-vis), et la variante « Azur éprouvé » place les deux compagnies de front d’Azur 1 à 75 de cohésion et sa réserve à 0. `TacticalAdvancePlaytest` supprime `PrepareMissions` et toute logique décisionnelle dans `UpdateMission` pour devenir un simple adaptateur d’affichage lisant les phases publiées par l’orchestrateur. `TacticalBattleWindow.cs` reste inchangé.
 
-- `TacticalBattalionAssessmentSystem.SetPriorityGrandSectors` assigne un ou plusieurs grands secteurs à un bataillon après validation complète avant toute écriture ; `SetPrioritySector` reste disponible comme cas à une case unique pour les mini-champs unitaires sans `ProvinceBattlefieldLayout`.
-- `Evaluate` agrège dans `PrioritySectorReadiness` et dans le poids prioritaire **toutes** les compagnies `FrontLine` non en transit du bataillon déployées dans sa zone de mission (et non une seule case de 200 m). `TacticalBattalionAssessment` expose `PriorityGrandSectorIds` (triés, dédupliqués) et conserve une ancre stable `PrioritySector`.
-- `EvaluateSectors` marque `IsPrioritySector = true` sur chaque case évaluée appartenant à la zone de mission, tout en conservant la capacité propre à chaque tranche de 200 m lorsque la mission porte sur plusieurs cases.
-- `TacticalBattalionReactionState` identifie une mission de façon stable par son ancre et ses `PriorityGrandSectorIds`, rassemble dans `AffectedFrontline` toutes les compagnies `FrontLine` du bataillon dans sa zone de mission, et cible pour une demande `Reinforce` la case `FrontLine` stationnaire la plus affaiblie du grand secteur (départagée par plus petit `Sector.Id`, repli sur l’ancre si aucune compagnie stationnaire).
-- `EngagementBattleBuilder.AssignInitialBattalionMissions` attribue de façon générique (hors scénario de débogage) sa mission de grand(s) secteur(s) à chaque bataillon déployé disposant d’au moins une compagnie `FrontLine`, en laissant les bataillons de réserve à `Unassigned`, et valide toute la bataille avant la première écriture.
+Créer le fichier du §2, saisir les blocs des §3 à §6 puis l’entrée du journal du §8 (en conservant `# COMMIT 4765bacecaf5da9806f5ac2a03c1cb315c3b6c9e #` déjà renseigné localement à `Journaux_Dev.md:9396`). Les numéros de ligne désignent **le commit de départ (`4765bac`)**.
 
-## 2. src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs
+## 2. Nouveau fichier : src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionWithdrawalCommandSystem.cs
 
-### Bloc 1 · Exposer `PriorityGrandSectorIds` sur `TacticalBattalionAssessment`
-
-[TacticalBattalionAssessmentSystem.cs:18–27](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L18) · **Remplacer les lignes 18 à 27.** Conserve la signature positionnelle existante grâce à la propriété `init` initialisée à vide.
+Créer ce nouveau fichier avec le contenu complet ci-dessous.
 
 ```csharp
-internal sealed record TacticalBattalionAssessment(
-    Battalion Battalion,
-    int CompanyCount,
-    int AuthorizedPersonnel,
-    int AvailablePersonnel,
-    double Cohesion,
-    double CombatReadiness,
-    BattleSector? PrioritySector,
-    double? PrioritySectorReadiness,
-    TacticalBattalionMissionStatus MissionStatus)
+using WoF.Simulation.Military.Organization;
+
+namespace WoF.Simulation.Military.Combat.Tactical;
+
+internal enum TacticalBattalionWithdrawalStatus
 {
-    internal IReadOnlyList<int> PriorityGrandSectorIds { get; init; } = Array.Empty<int>();
+    Idle,
+    WaitingReinforcement,
+    ObservingAfterReinforcement,
+    Withdrawing,
+    Completed,
+    Blocked,
+    Interrupted
 }
-```
 
-### Bloc 2 · Représenter la zone de mission dans `_priorities`
+internal enum TacticalBattalionWithdrawalTransitionKind
+{
+    ReinforcementApproved,
+    ReinforcementUnavailable,
+    ReinforcementArrived,
+    ReinforcementInterrupted,
+    SectorRecovered,
+    WithdrawalStarted,
+    WithdrawalBlocked,
+    WithdrawalCompleted,
+    WithdrawalInterrupted
+}
 
-[TacticalBattalionAssessmentSystem.cs:37–38](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L37) · **Remplacer les lignes 37 à 38.** Unifie le cas historique à une case unique (`_zoneSectors == null`) et une mission par grand(s) secteur(s) (`_zoneSectors` en `HashSet<BattleSector>`).
+internal sealed record TacticalBattalionWithdrawalTransition(
+    long Hour,
+    Battalion Battalion,
+    TacticalBattalionWithdrawalTransitionKind Kind);
 
-```csharp
-    private sealed class PriorityMission
+internal sealed record TacticalBattalionWithdrawalPhaseResult(
+    long Hour,
+    IReadOnlyList<TacticalBattalionWithdrawalTransition> Transitions);
+
+/// <summary>
+/// Orchestre le décrochage collectif d'un bataillon après échec d'un renfort
+/// ou en rupture confirmée sans réserve disponible.
+///
+/// Conçu pour un grand nombre de compagnies : coût O(1) pour chaque bataillon
+/// calme (aucun parcours de grille ni d'unités tant qu'aucun repli n'est actif).
+/// Délègue toute validation et exécution de mouvement à TacticalReactionExecutionState.
+/// </summary>
+internal sealed class TacticalBattalionWithdrawalCommandSystem
+{
+    private const int PostReinforcementConfirmationHours = 2;
+
+    private sealed class BattalionTracking
     {
-        internal BattleSector Anchor { get; }
-        internal IReadOnlyList<int> GrandSectorIds { get; }
-        private readonly HashSet<BattleSector>? _zoneSectors;
-
-        internal PriorityMission(
-            BattleSector anchor,
-            IReadOnlyList<int> grandSectorIds,
-            HashSet<BattleSector>? zoneSectors)
-        {
-            Anchor = anchor;
-            GrandSectorIds = grandSectorIds;
-            _zoneSectors = zoneSectors;
-        }
-
-        internal bool IsSingleSector => _zoneSectors is null;
-
-        internal bool Contains(BattleSector sector) =>
-            _zoneSectors is null
-                ? ReferenceEquals(sector, Anchor)
-                : _zoneSectors.Contains(sector);
+        internal TacticalBattalionWithdrawalStatus Status;
+        internal TacticalSectorMovementOrder? Reinforcement;
+        internal int? CriticalAfterArrival;
+        internal BattleSector[]? RearTargets;
     }
 
-    private readonly Dictionary<Battalion, PriorityMission>
-        _priorities = new(ReferenceEqualityComparer.Instance);
-```
+    private readonly EngagementBattleBuildResult _built;
+    private readonly TacticalBattle _battle;
+    private readonly TacticalReactionExecutionState _movements;
+    private readonly EngagementDeploymentZones _zones;
+    private readonly Dictionary<Battalion, BattalionTracking> _states =
+        new(ReferenceEqualityComparer.Instance);
 
-### Bloc 3 · Enregistrer les missions par case unique ou grands secteurs et tester l’appartenance
+    private readonly (int Id, TacticalPoint Center)[] _enteringRearSectors;
+    private readonly (int Id, TacticalPoint Center)[] _facingRearSectors;
+    private readonly HashSet<int> _enteringRearSet;
+    private readonly HashSet<int> _facingRearSet;
 
-[TacticalBattalionAssessmentSystem.cs:70–71](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L70) · **Remplacer les lignes 70 à 71** (fin de `SetPrioritySector`, juste avant `ClearPrioritySector`).
+    internal TacticalBattalionWithdrawalPhaseResult? LastPhase { get; private set; }
 
-```csharp
-        _priorities[battalion] = new PriorityMission(
-            sector, Array.Empty<int>(), zoneSectors: null);
+    internal TacticalBattalionWithdrawalCommandSystem(
+        EngagementBattleBuildResult built,
+        TacticalReactionExecutionState movements)
+    {
+        ArgumentNullException.ThrowIfNull(built);
+        ArgumentNullException.ThrowIfNull(movements);
+
+        if (!ReferenceEquals(built.Battle, movements.Battle))
+            throw new InvalidOperationException("Withdrawal commander requires matching battle services.");
+
+        _zones = built.InitialZones
+            ?? throw new InvalidOperationException("Automatic battalion withdrawal requires initial deployment zones.");
+
+        _built = built;
+        _battle = built.Battle;
+        _movements = movements;
+
+        _enteringRearSet = _zones.EnteringRearSectorIds.ToHashSet();
+        _facingRearSet = _zones.FacingRearSectorIds.ToHashSet();
+        _enteringRearSectors = IndexRearGrandSectors(_built.Layout, _zones.EnteringRearSectorIds);
+        _facingRearSectors = IndexRearGrandSectors(_built.Layout, _zones.FacingRearSectorIds);
     }
 
-    /// <summary>
-    /// Configure les grands secteurs qu'un bataillon doit tenir.
-    /// Toutes ses compagnies de première ligne dans ces grands secteurs
-    /// contribuent à la capacité de sa mission.
-    /// </summary>
-    internal void SetPriorityGrandSectors(
-        Battalion battalion,
-        ProvinceBattlefieldLayout layout,
-        IReadOnlyList<int> grandSectorIds,
-        BattleSector? anchorSector = null)
+    internal TacticalBattalionWithdrawalStatus GetStatus(Battalion battalion)
     {
         ArgumentNullException.ThrowIfNull(battalion);
-        ArgumentNullException.ThrowIfNull(layout);
-        ArgumentNullException.ThrowIfNull(grandSectorIds);
+        return _states.TryGetValue(battalion, out var tracking)
+            ? tracking.Status
+            : TacticalBattalionWithdrawalStatus.Idle;
+    }
 
-        if (!_battle.Engagement.IsActive)
-            throw new InvalidOperationException(
-                "Cannot assign a mission to an ended battle.");
+    internal TacticalBattalionWithdrawalPhaseResult EvaluateHour(
+        long hour,
+        TacticalBattalionReactionPhaseResult? reactionPhase,
+        TacticalMovementPhaseResult? movementPhase,
+        TacticalAutomaticReinforcementPhaseResult? reinforcementPhase,
+        TacticalBattalionAssessmentProfile assessmentProfile)
+    {
+        ArgumentNullException.ThrowIfNull(assessmentProfile);
 
-        if (!ReferenceEquals(layout.Battlefield, _battle.Battlefield))
-            throw new InvalidOperationException(
-                "Layout does not belong to this battlefield.");
-
-        var deployments = _battle.GetBattalionDeployments(battalion);
-        if (deployments.Count == 0)
-            throw new InvalidOperationException(
-                "Battalion has no deployment in this battle.");
-
-        if (grandSectorIds.Count == 0)
-            throw new ArgumentException(
-                "Priority grand sectors cannot be empty.",
-                nameof(grandSectorIds));
-
-        var sortedIds = new SortedSet<int>();
-        var zoneSectors = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
-
-        foreach (int id in grandSectorIds)
+        if (reactionPhase is null || !_battle.Engagement.IsActive)
         {
-            if (!layout.Partition.ContainsSectorId(id))
-                throw new InvalidOperationException(
-                    "Priority grand sector is outside this battlefield.");
+            var empty = new TacticalBattalionWithdrawalPhaseResult(
+                hour, Array.Empty<TacticalBattalionWithdrawalTransition>());
+            LastPhase = empty;
+            return empty;
+        }
 
-            bool hasBattlefieldCell = false;
-            foreach (int cell in layout.Partition.GetSector(id).Cells)
+        Dictionary<TacticalSectorMovementOrder, TacticalMovementOutcome>? completedByOrder = null;
+        if (movementPhase is { Completed.Count: > 0 })
+        {
+            completedByOrder = new Dictionary<TacticalSectorMovementOrder, TacticalMovementOutcome>(
+                movementPhase.Completed.Count, ReferenceEqualityComparer.Instance);
+            foreach (var completion in movementPhase.Completed)
+                completedByOrder[completion.Order] = completion.Outcome;
+        }
+
+        Dictionary<TacticalBattalionReactionRequest, TacticalAutomaticReinforcementDecision>? decisionsByRequest = null;
+        if (reinforcementPhase is { Decisions.Count: > 0 })
+        {
+            decisionsByRequest = new Dictionary<TacticalBattalionReactionRequest, TacticalAutomaticReinforcementDecision>(
+                reinforcementPhase.Decisions.Count, ReferenceEqualityComparer.Instance);
+            foreach (var decision in reinforcementPhase.Decisions)
+                decisionsByRequest[decision.Request] = decision;
+        }
+
+        Dictionary<Battalion, List<CompanyDeployment>>? unitsByBattalion = null;
+        HashSet<BattleSector>? occupiedSectors = null;
+        List<TacticalBattalionWithdrawalTransition>? transitions = null;
+
+        List<CompanyDeployment> GetUnits(Battalion battalion)
+        {
+            if (unitsByBattalion is null)
             {
-                if (layout.TryGetSector(cell, out var sector))
+                unitsByBattalion = new Dictionary<Battalion, List<CompanyDeployment>>(
+                    ReferenceEqualityComparer.Instance);
+                foreach (var deployment in _battle.Deployments)
                 {
-                    zoneSectors.Add(sector);
-                    hasBattlefieldCell = true;
+                    var parent = deployment.Company.ParentBattalion!;
+                    if (!unitsByBattalion.TryGetValue(parent, out var list))
+                    {
+                        list = new List<CompanyDeployment>(4);
+                        unitsByBattalion.Add(parent, list);
+                    }
+                    list.Add(deployment);
                 }
             }
 
-            if (!hasBattlefieldCell)
-                throw new InvalidOperationException(
-                    "Priority grand sector is outside this battlefield.");
-
-            sortedIds.Add(id);
+            return unitsByBattalion.TryGetValue(battalion, out var found)
+                ? found
+                : new List<CompanyDeployment>(0);
         }
 
-        BattleSector anchor;
-        if (anchorSector is not null)
+        void Record(Battalion battalion, TacticalBattalionWithdrawalTransitionKind kind)
         {
-            if (!_battle.Battlefield.ContainsSector(anchorSector)
-                || !zoneSectors.Contains(anchorSector))
+            transitions ??= new List<TacticalBattalionWithdrawalTransition>();
+            transitions.Add(new TacticalBattalionWithdrawalTransition(hour, battalion, kind));
+        }
+
+        foreach (var report in reactionPhase.Battalions)
+        {
+            var battalion = report.Battalion;
+            bool hasState = _states.TryGetValue(battalion, out var state);
+
+            // Chemin rapide O(1) pour les bataillons sans crise ni repli en cours.
+            if (!hasState
+                && report.State != TacticalBattalionFrontState.RuptureConfirmed
+                && report.NewRequest?.Type != TacticalBattalionReactionType.Reinforce)
             {
-                throw new InvalidOperationException(
-                    "Anchor sector is outside the priority grand sectors.");
+                continue;
             }
 
-            anchor = anchorSector;
-        }
-        else
-        {
-            var frontInZone = deployments.FirstOrDefault(d =>
-                d.Role == CompanyDeploymentRole.FrontLine
-                && zoneSectors.Contains(d.Sector));
+            if (hasState && state!.Status is TacticalBattalionWithdrawalStatus.Completed
+                or TacticalBattalionWithdrawalStatus.Interrupted)
+            {
+                continue;
+            }
 
-            anchor = frontInZone?.Sector
-                ?? layout.CellIndices
-                    .Select(layout.GetSector)
-                    .First(zoneSectors.Contains);
+            if (hasState && state!.Status == TacticalBattalionWithdrawalStatus.Withdrawing)
+            {
+                var units = GetUnits(battalion);
+                if (HasTransit(units))
+                    continue;
+
+                bool arrived = IsSafelyInRear(battalion, units, state.RearTargets);
+                state.RearTargets = null;
+                state.Status = arrived
+                    ? TacticalBattalionWithdrawalStatus.Completed
+                    : TacticalBattalionWithdrawalStatus.Interrupted;
+                Record(battalion, arrived
+                    ? TacticalBattalionWithdrawalTransitionKind.WithdrawalCompleted
+                    : TacticalBattalionWithdrawalTransitionKind.WithdrawalInterrupted);
+                continue;
+            }
+
+            state ??= GetOrCreateState(battalion);
+
+            if (report.NewRequest is { Type: TacticalBattalionReactionType.Reinforce } reinforceRequest)
+            {
+                TacticalAutomaticReinforcementDecision? decision = null;
+                decisionsByRequest?.TryGetValue(reinforceRequest, out decision);
+
+                if (decision?.Movement is { } order)
+                {
+                    state.Reinforcement = order;
+                    state.CriticalAfterArrival = null;
+                    state.Status = TacticalBattalionWithdrawalStatus.WaitingReinforcement;
+                    Record(battalion, TacticalBattalionWithdrawalTransitionKind.ReinforcementApproved);
+                }
+                else
+                {
+                    state.Reinforcement = null;
+                    Record(battalion, TacticalBattalionWithdrawalTransitionKind.ReinforcementUnavailable);
+                }
+            }
+
+            if (state.Reinforcement is { } activeReinforcement)
+            {
+                if (completedByOrder is null
+                    || !completedByOrder.TryGetValue(activeReinforcement, out var outcome))
+                {
+                    continue;
+                }
+
+                state.Reinforcement = null;
+                if (outcome == TacticalMovementOutcome.Arrived)
+                {
+                    state.CriticalAfterArrival = 0;
+                    state.Status = TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement;
+                    Record(battalion, TacticalBattalionWithdrawalTransitionKind.ReinforcementArrived);
+                    continue; // L'heure d'arrivée ne compte pas comme heure d'observation.
+                }
+
+                state.Status = TacticalBattalionWithdrawalStatus.Idle;
+                Record(battalion, TacticalBattalionWithdrawalTransitionKind.ReinforcementInterrupted);
+            }
+
+            if (report.State != TacticalBattalionFrontState.RuptureConfirmed)
+            {
+                if (state.CriticalAfterArrival.HasValue)
+                    Record(battalion, TacticalBattalionWithdrawalTransitionKind.SectorRecovered);
+
+                _states.Remove(battalion);
+                continue;
+            }
+
+            if (state.Status == TacticalBattalionWithdrawalStatus.Blocked)
+                continue;
+
+            var battalionUnits = GetUnits(battalion);
+            if (HasTransit(battalionUnits))
+                continue;
+
+            // Une rupture peut persister par hystérésis malgré la remontée de la capacité.
+            bool critical = report.SectorReadiness < assessmentProfile.RiskThreshold;
+            if (state.CriticalAfterArrival is int criticalHours)
+            {
+                state.CriticalAfterArrival = critical ? criticalHours + 1 : 0;
+                if (state.CriticalAfterArrival < PostReinforcementConfirmationHours)
+                    continue;
+            }
+            else if (!critical)
+            {
+                continue;
+            }
+
+            if (!TrySelectRearDestinations(battalion, battalionUnits, ref occupiedSectors, out var destinations)
+                || !_movements.TryWithdrawBattalion(_built, battalion, destinations, hour))
+            {
+                state.Status = TacticalBattalionWithdrawalStatus.Blocked;
+                Record(battalion, TacticalBattalionWithdrawalTransitionKind.WithdrawalBlocked);
+                continue;
+            }
+
+            state.Status = TacticalBattalionWithdrawalStatus.Withdrawing;
+            state.CriticalAfterArrival = null;
+            state.RearTargets = destinations;
+            Record(battalion, TacticalBattalionWithdrawalTransitionKind.WithdrawalStarted);
         }
 
-        _priorities[battalion] = new PriorityMission(
-            anchor, Array.AsReadOnly(sortedIds.ToArray()), zoneSectors);
+        var result = new TacticalBattalionWithdrawalPhaseResult(
+            hour,
+            transitions is null
+                ? Array.Empty<TacticalBattalionWithdrawalTransition>()
+                : Array.AsReadOnly(transitions.ToArray()));
+        LastPhase = result;
+        return result;
     }
 
-    internal bool IsInPriorityMission(Battalion battalion, BattleSector sector)
+    private BattalionTracking GetOrCreateState(Battalion battalion)
     {
-        ArgumentNullException.ThrowIfNull(battalion);
-        ArgumentNullException.ThrowIfNull(sector);
-
-        return _priorities.TryGetValue(battalion, out var mission)
-            && mission.Contains(sector);
-    }
-```
-
-### Bloc 4 · Lire la mission dans `Evaluate`
-
-[TacticalBattalionAssessmentSystem.cs:117–118](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L117) · **Remplacer les lignes 117 à 118.**
-
-```csharp
-        _priorities.TryGetValue(
-            battalion, out var mission);
-        BattleSector? priority = mission?.Anchor;
-```
-
-### Bloc 5 · Agréger toutes les compagnies `FrontLine` présentes dans la zone de mission
-
-[TacticalBattalionAssessmentSystem.cs:174–180](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L174) · **Remplacer les lignes 174 à 180.**
-
-```csharp
-            bool holdsPriority =
-                mission is not null
-                && mission.Contains(deployment.Sector)
-                && deployment.Role
-                    == CompanyDeploymentRole.FrontLine
-                && !deployment.IsInTransit;
-```
-
-### Bloc 6 · Publier `PriorityGrandSectorIds` dans le résultat de `Evaluate`
-
-[TacticalBattalionAssessmentSystem.cs:241–250](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L241) · **Remplacer les lignes 241 à 250.**
-
-```csharp
-        return new TacticalBattalionAssessment(
-            Battalion: battalion,
-            CompanyCount: battalion.Companies.Count,
-            AuthorizedPersonnel: personnel.Authorized,
-            AvailablePersonnel: personnel.Available,
-            Cohesion: Math.Clamp(battalionCohesion, 0, 100),
-            CombatReadiness: Math.Clamp(combatReadiness, 0, 100),
-            PrioritySector: priority,
-            PrioritySectorReadiness: priorityReadiness,
-            MissionStatus: status)
+        if (!_states.TryGetValue(battalion, out var tracking))
         {
-            PriorityGrandSectorIds = mission?.GrandSectorIds ?? Array.Empty<int>()
-        };
-```
-
-### Bloc 7 · Préserver la lecture par tranche de 200 m dans `EvaluateSectors`
-
-1. [TacticalBattalionAssessmentSystem.cs:308–310](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L308) · **Remplacer les lignes 308 à 310 :**
-
-```csharp
-        _priorities.TryGetValue(
-            battalion,
-            out var mission);
-        BattleSector? priority = mission?.Anchor;
-```
-
-2. [TacticalBattalionAssessmentSystem.cs:404–405](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L404) · **Remplacer les lignes 404 à 405 :**
-
-```csharp
-            if (mission is { IsSingleSector: true }
-                && ReferenceEquals(sector, priority))
-                readiness = battalionAssessment.PrioritySectorReadiness!.Value;
-```
-
-3. [TacticalBattalionAssessmentSystem.cs:433–434](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionAssessmentSystem.cs#L433) · **Remplacer les lignes 433 à 434 :**
-
-```csharp
-                    IsPrioritySector: mission?.Contains(sector) ?? false,
-```
-
-## 3. src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs
-
-### Bloc 8 · Conserver `GrandSectorIds` dans l’état suivi (`Tracking`)
-
-[TacticalBattalionReactionState.cs:14–20](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L14) · **Remplacer les lignes 14 à 20.**
-
-```csharp
-    private readonly record struct Tracking(
-        BattleSector? Sector,
-        IReadOnlyList<int> GrandSectorIds,
-        TacticalBattalionFrontState State,
-        int CriticalHours,
-        int RecoveryHours,
-        TacticalBattalionReactionType? LastRequest,
-        long Hour);
-```
-
-### Bloc 9 · Comparer l’identité complète de mission (`sameMission`)
-
-[TacticalBattalionReactionState.cs:100–113](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L100) · **Remplacer les lignes 100 à 113.**
-
-```csharp
-            Battalion battalion = assessment.Battalion;
-            BattleSector? sector = assessment.PrioritySector;
-            IReadOnlyList<int> grandSectors = assessment.PriorityGrandSectorIds;
-
-            bool sameMission =
-                _tracking.TryGetValue(battalion, out var previous)
-                && ReferenceEquals(previous.Sector, sector)
-                && SameGrandSectors(previous.GrandSectorIds, grandSectors);
-
-            if (!sameMission)
-            {
-                previous = new Tracking(
-                    sector,
-                    grandSectors,
-                    TacticalBattalionFrontState.Unassigned,
-                    0, 0, null, hour - 1);
-            }
-```
-
-### Bloc 10 · Rassembler toutes les compagnies `FrontLine` de la zone et cibler la tranche la plus affaiblie
-
-1. [TacticalBattalionReactionState.cs:186–191](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L186) · **Remplacer les lignes 186 à 191 :**
-
-```csharp
-            var frontline = deployments
-                .Where(d =>
-                    sector is not null
-                    && (grandSectors.Count > 0
-                        ? _battle.BattalionAssessments.IsInPriorityMission(battalion, d.Sector)
-                        : ReferenceEquals(d.Sector, sector))
-                    && d.Role == CompanyDeploymentRole.FrontLine)
-                .ToArray();
-```
-
-2. [TacticalBattalionReactionState.cs:214–239](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L214) · **Remplacer les lignes 214 à 239 :**
-
-```csharp
-            // Une nouvelle demande uniquement si l'etat
-            // ou le type de reaction change.
-            if (sector is not null
-                && desired is TacticalBattalionReactionType type
-                && (!sameMission
-                    || previous.State != state
-                    || previous.LastRequest != type))
-            {
-                BattleSector requestSector =
-                    type == TacticalBattalionReactionType.Reinforce && grandSectors.Count > 0
-                        ? SelectWeakestFrontSector(frontline, sector)
-                        : sector;
-
-                newRequest = new TacticalBattalionReactionRequest(
-                    hour,
-                    battalion,
-                    requestSector,
-                    type,
-                    Array.AsReadOnly(frontline),
-                    Array.AsReadOnly(reserves));
-
-                requests.Add(newRequest);
-            }
-
-            next[battalion] = new Tracking(
-                sector,
-                grandSectors,
-                state,
-                criticalHours,
-                recoveryHours,
-                desired,
-                hour);
-```
-
-### Bloc 11 · Valider `PriorityGrandSectorIds` et ajouter les aides déterministes
-
-1. [TacticalBattalionReactionState.cs:306–317](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L306) · **Remplacer les lignes 306 à 317 :**
-
-```csharp
-        if (assessment.PriorityGrandSectorIds is null)
-        {
-            throw new InvalidOperationException(
-                "Invalid priority grand sectors.");
+            tracking = new BattalionTracking { Status = TacticalBattalionWithdrawalStatus.Idle };
+            _states.Add(battalion, tracking);
         }
-
-        if (assessment.PrioritySector is null)
-        {
-            if (assessment.PrioritySectorReadiness is not null
-                || assessment.PriorityGrandSectorIds.Count > 0
-                || assessment.MissionStatus !=
-                    TacticalBattalionMissionStatus.Unassigned)
-            {
-                throw new InvalidOperationException(
-                    "Unassigned mission has an invalid status.");
-            }
-
-            return;
-        }
-```
-
-2. [TacticalBattalionReactionState.cs:335–341](../src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionReactionState.cs#L335) · **Remplacer les lignes 335 à 341** (fin de la classe) :
-
-```csharp
-        if (assessment.MissionStatus != expected)
-        {
-            throw new InvalidOperationException(
-                "Assessment mission status is inconsistent.");
-        }
+        return tracking;
     }
 
-    private static bool SameGrandSectors(
-        IReadOnlyList<int> first,
-        IReadOnlyList<int> second)
+    private static bool HasTransit(List<CompanyDeployment> units)
     {
-        if (ReferenceEquals(first, second))
+        for (int i = 0; i < units.Count; i++)
+        {
+            if (units[i].IsInTransit)
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsSafelyInRear(
+        Battalion battalion,
+        List<CompanyDeployment> units,
+        BattleSector[]? targets)
+    {
+        if (targets is not null && targets.Length == units.Count)
+        {
+            for (int i = 0; i < units.Count; i++)
+            {
+                var unit = units[i];
+                if (unit.Company.Composition!.Manpower.Current <= 0)
+                    continue;
+                if (!ReferenceEquals(unit.Sector, targets[i])
+                    || unit.Role != CompanyDeploymentRole.Reserve)
+                {
+                    return false;
+                }
+            }
             return true;
-
-        if (first.Count != second.Count)
-            return false;
-
-        for (int i = 0; i < first.Count; i++)
-        {
-            if (first[i] != second[i])
-                return false;
         }
 
+        var rearSet = GetRearSet(battalion);
+        for (int i = 0; i < units.Count; i++)
+        {
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0)
+                continue;
+            int cell = _built.Layout.GetCellIndex(unit.Sector);
+            if (unit.Role != CompanyDeploymentRole.Reserve
+                || !rearSet.Contains(_built.Layout.Partition.GetSectorOfCell(cell).Id))
+            {
+                return false;
+            }
+        }
         return true;
     }
 
-    private BattleSector SelectWeakestFrontSector(
-        CompanyDeployment[] frontline,
-        BattleSector fallback)
+    private bool TrySelectRearDestinations(
+        Battalion battalion,
+        List<CompanyDeployment> units,
+        ref HashSet<BattleSector>? occupiedSectors,
+        out BattleSector[] destinations)
     {
-        var stats = new Dictionary<BattleSector, (int Authorized, double Numerator)>(
-            ReferenceEqualityComparer.Instance);
+        destinations = Array.Empty<BattleSector>();
+        if (units.Count == 0 || !TryGetRearSectors(battalion, out var rearSectors, out var rearSet))
+            return false;
 
-        foreach (var deployment in frontline)
+        if (occupiedSectors is null)
         {
-            if (deployment.IsInTransit)
-                continue;
-
-            var pool = deployment.Company.Composition!.Manpower;
-            double cohesion = _battle.Cohesion.Get(deployment);
-
-            stats.TryGetValue(deployment.Sector, out var current);
-            stats[deployment.Sector] = (
-                checked(current.Authorized + pool.Authorized),
-                current.Numerator + pool.Current * cohesion);
+            occupiedSectors = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+            foreach (var deployment in _battle.Deployments)
+                occupiedSectors.Add(deployment.Sector);
+            foreach (var movement in _movements.PendingMovements)
+                occupiedSectors.Add(movement.Destination);
         }
 
-        BattleSector? weakest = null;
-        double lowestReadiness = double.PositiveInfinity;
+        var layout = _built.Layout;
+        var originUnit = units.FirstOrDefault(u => u.Role == CompanyDeploymentRole.Reserve) ?? units[0];
+        var origin = layout.GetCellCenter(originUnit.Sector);
 
-        foreach (var pair in stats)
+        var orderedRear = rearSectors
+            .OrderBy(item => item.Center.HorizontalDistanceTo(origin))
+            .ThenBy(item => item.Id)
+            .ToArray();
+
+        var result = new BattleSector[units.Count];
+        var usedBySelf = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+        int needed = 0;
+
+        for (int i = 0; i < units.Count; i++)
         {
-            double readiness = pair.Value.Authorized > 0
-                ? pair.Value.Numerator / pair.Value.Authorized
-                : 0.0;
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0)
+                continue;
 
-            if (weakest is null
-                || readiness < lowestReadiness - 1e-9
-                || (Math.Abs(readiness - lowestReadiness) <= 1e-9
-                    && pair.Key.Id < weakest.Id))
+            int unitCell = layout.GetCellIndex(unit.Sector);
+            if (unit.Role == CompanyDeploymentRole.Reserve
+                && rearSet.Contains(layout.Partition.GetSectorOfCell(unitCell).Id)
+                && usedBySelf.Add(unit.Sector))
             {
-                weakest = pair.Key;
-                lowestReadiness = readiness;
+                result[i] = unit.Sector;
+            }
+            else
+            {
+                needed++;
             }
         }
 
-        return weakest ?? fallback;
+        var freeCandidates = new List<BattleSector>(needed);
+        if (needed > 0)
+        {
+            // Explorer grand secteur par grand secteur (~37 cases) au lieu de toute la province.
+            foreach (var (grandId, _) in orderedRear)
+            {
+                var grandSector = layout.Partition.GetSector(grandId);
+                var sectorFree = new List<(double Dist, int Cell, BattleSector Sector)>();
+
+                foreach (int cell in grandSector.Cells)
+                {
+                    if (!layout.TryGetSector(cell, out var sector))
+                        continue;
+                    if (occupiedSectors.Contains(sector) || usedBySelf.Contains(sector))
+                        continue;
+
+                    double dist = layout.GetCellCenter(sector).HorizontalDistanceTo(origin);
+                    sectorFree.Add((dist, cell, sector));
+                }
+
+                sectorFree.Sort((a, b) =>
+                {
+                    int cmp = a.Dist.CompareTo(b.Dist);
+                    return cmp != 0 ? cmp : a.Cell.CompareTo(b.Cell);
+                });
+
+                foreach (var entry in sectorFree)
+                {
+                    freeCandidates.Add(entry.Sector);
+                    if (freeCandidates.Count == needed)
+                        break;
+                }
+
+                if (freeCandidates.Count == needed)
+                    break;
+            }
+
+            if (freeCandidates.Count < needed)
+                return false;
+        }
+
+        int freeIndex = 0;
+        BattleSector fallback = freeCandidates.Count > 0
+            ? freeCandidates[0]
+            : result.FirstOrDefault(s => s is not null) ?? units[0].Sector;
+
+        for (int i = 0; i < units.Count; i++)
+        {
+            if (result[i] is not null)
+                continue;
+
+            if (units[i].Company.Composition!.Manpower.Current <= 0)
+            {
+                result[i] = fallback;
+            }
+            else
+            {
+                var chosen = freeCandidates[freeIndex++];
+                result[i] = chosen;
+                occupiedSectors.Add(chosen);
+            }
+        }
+
+        destinations = result;
+        return true;
+    }
+
+    private bool TryGetRearSectors(
+        Battalion battalion,
+        out (int Id, TacticalPoint Center)[] rearSectors,
+        out HashSet<int> rearSet)
+    {
+        if (battalion.ParentDivision is { } division)
+        {
+            if (_zones.EnteringDivisions.Any(d => ReferenceEquals(d, division)))
+            {
+                rearSectors = _enteringRearSectors;
+                rearSet = _enteringRearSet;
+                return rearSectors.Length > 0;
+            }
+
+            if (_zones.FacingDivisions.Any(d => ReferenceEquals(d, division)))
+            {
+                rearSectors = _facingRearSectors;
+                rearSet = _facingRearSet;
+                return rearSectors.Length > 0;
+            }
+        }
+
+        rearSectors = Array.Empty<(int, TacticalPoint)>();
+        rearSet = _enteringRearSet;
+        return false;
+    }
+
+    private HashSet<int> GetRearSet(Battalion battalion)
+    {
+        if (battalion.ParentDivision is { } division
+            && _zones.EnteringDivisions.Any(d => ReferenceEquals(d, division)))
+        {
+            return _enteringRearSet;
+        }
+        return _facingRearSet;
+    }
+
+    private static (int Id, TacticalPoint Center)[] IndexRearGrandSectors(
+        ProvinceBattlefieldLayout layout,
+        IReadOnlyList<int> rearIds)
+    {
+        var list = new List<(int Id, TacticalPoint Center)>(rearIds.Count);
+        foreach (int id in rearIds)
+        {
+            if (!layout.Partition.ContainsSectorId(id))
+                continue;
+
+            var grand = layout.Partition.GetSector(id);
+            double sumX = 0, sumY = 0;
+            int count = 0;
+            foreach (int cell in grand.Cells)
+            {
+                if (!layout.TryGetSector(cell, out _))
+                    continue;
+                sumX += layout.Grid.GetCenterXMeters(cell);
+                sumY += layout.Grid.GetCenterYMeters(cell);
+                count++;
+            }
+
+            if (count > 0)
+                list.Add((id, new TacticalPoint(sumX / count, sumY / count, 0)));
+        }
+
+        return list.ToArray();
     }
 }
 ```
 
-## 4. src/WoF.Simulation/Military/Combat/Tactical/EngagementBattleBuilder.cs
+## 3. src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs
 
-### Bloc 12 · Ajouter `AssignInitialBattalionMissions`
+### Bloc 1 · Exposer le commandement de décrochage et son bilan horaire
 
-[EngagementBattleBuilder.cs:119](../src/WoF.Simulation/Military/Combat/Tactical/EngagementBattleBuilder.cs#L119) · **Après la ligne 119** (après la fermeture de `BuildPrepared`, juste avant `PlacePreparedCompany`).
+[TacticalHourlyCombatOrchestrator.cs:132](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L132) · **Avant la ligne 132** (juste avant `private readonly Func<...>? _commandSituationCaptureOverride;`).
 
 ```csharp
-    /// <summary>
-    /// Attribue à chaque bataillon de première ligne la mission sur ses grands secteurs réels.
-    /// Les bataillons sans compagnie de première ligne restent sans mission (réserve).
-    /// Tout est validé avant la première écriture.
-    /// </summary>
-    internal static void AssignInitialBattalionMissions(EngagementBattleBuildResult built)
+    private TacticalBattalionWithdrawalCommandSystem?
+        _automaticWithdrawalCommander;
+
+    internal TacticalBattalionWithdrawalPhaseResult?
+        LastBattalionWithdrawalPhase
+    {
+        get;
+        private set;
+    }
+
+    internal TacticalBattalionWithdrawalStatus GetBattalionWithdrawalStatus(
+        Battalion battalion)
+    {
+        ArgumentNullException.ThrowIfNull(battalion);
+        return _automaticWithdrawalCommander?.GetStatus(battalion)
+            ?? TacticalBattalionWithdrawalStatus.Idle;
+    }
+
+    internal void EnableAutomaticBattalionWithdrawals(
+        EngagementBattleBuildResult built)
     {
         ArgumentNullException.ThrowIfNull(built);
 
-        var battle = built.Battle;
-        var layout = built.Layout;
+        if (_lastCompletedHour is not null)
+            throw new InvalidOperationException(
+                "Automatic battalion withdrawals must be enabled before the first tactical hour.");
 
-        if (!battle.Engagement.IsActive)
-            throw new InvalidOperationException("Cannot assign missions to an ended battle.");
+        if (ReactionExecution is null || _settings.BattalionAssessment is null
+            || _settings.BattalionReactions is null)
+        {
+            throw new InvalidOperationException(
+                "Automatic battalion withdrawals require movement, assessments and reactions.");
+        }
 
-        if (!ReferenceEquals(battle.Battlefield, layout.Battlefield))
-            throw new InvalidOperationException("Layout does not belong to this tactical battle.");
+        _automaticWithdrawalCommander =
+            new TacticalBattalionWithdrawalCommandSystem(built, ReactionExecution);
+    }
+```
 
-        var planned = new List<(Battalion Battalion, int[] GrandSectorIds, BattleSector Anchor)>();
+### Bloc 2 · Évaluer le décrochage collectif en fin de `Run(long hour)`
+
+[TacticalHourlyCombatOrchestrator.cs:843–845](../src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs#L843) · **Entre la fermeture de `if (_automaticReinforcementCommander is not null)` (ligne 843) et `return result;` (ligne 845).**
+
+```csharp
+        if (_automaticWithdrawalCommander is not null)
+        {
+            LastBattalionWithdrawalPhase =
+                _automaticWithdrawalCommander.EvaluateHour(
+                    hour,
+                    reactionPhase,
+                    LastMovementPhase,
+                    LastAutomaticReinforcementPhase,
+                    _settings.BattalionAssessment!);
+        }
+```
+
+## 4. src/WoF.Simulation/Military/Combat/EngagementSystem.cs
+
+### Bloc 3 · Attribuer les missions de grand secteur et activer le décrochage à l’attachement
+
+[EngagementSystem.cs:1812–1815](../src/WoF.Simulation/Military/Combat/EngagementSystem.cs#L1812) · **Juste après la création de `var orchestrator = new TacticalHourlyCombatOrchestrator(...)` (ligne 1814), avant `var control = new TacticalSectorOccupationControl(...)`.**
+
+```csharp
+        if (settings.EnableAutomaticReinforcements)
+        {
+            EngagementBattleBuilder.AssignInitialBattalionMissions(built);
+            orchestrator.EnableAutomaticBattalionWithdrawals(built);
+        }
+```
+
+## 5. src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs
+
+### Bloc 4 · Variante « Azur éprouvé » sur les deux compagnies de front
+
+[TacticalAdvancePlaytest.cs:147–153](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L147) · **Remplacer les lignes 147 à 153.**
+
+```csharp
+        if (encounter && weakened)
+        {
+            // Le premier bataillon d'Azur commence avec son front et sa réserve éprouvés.
+            var units = preparation.Companies.Where(p => ReferenceEquals(p.Battalion, battalion));
+            foreach (var unit in units.Where(p => p.Role == CompanyDeploymentRole.FrontLine))
+                unit.Company.Cohesion = 75;
+            units.Single(p => p.Role == CompanyDeploymentRole.Reserve).Company.Cohesion = 0;
+        }
+```
+
+### Bloc 5 · Remplacer la classe `Mission` décisionnelle par `BattalionViewRow` (affichage seul)
+
+[TacticalAdvancePlaytest.cs:245–259](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L245) · **Remplacer les lignes 245 à 259.**
+
+```csharp
+    // Adaptateur d'affichage uniquement : les décisions de mission et de décrochage
+    // appartiennent au moteur (EngagementBattleBuilder et TacticalBattalionWithdrawalCommandSystem).
+    private sealed class BattalionViewRow(Battalion battalion, bool azure)
+    {
+        internal readonly Battalion Battalion = battalion;
+        internal readonly bool Azure = azure;
+        internal string Label => $"{(Azure ? "Azur" : "Ambre")} · {Battalion.Name}";
+        internal string State = "En attente";
+        internal string Action = "Aucun mouvement de réaction";
+    }
+
+    private readonly List<BattalionViewRow> _battalionRows = [];
+```
+
+### Bloc 6 · Placer les deux compagnies de front d’Ambre 1 face au grand secteur d’Azur 1
+
+[TacticalAdvancePlaytest.cs:297–319](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L297) · **Remplacer les lignes 297 à 319.** Évite les cases boisées et les directions coupant le chemin de la réserve, puis recalcule `FacingDegrees` vers le vis-à-vis.
+
+```csharp
+        // Seule la rencontre déplace le front d'Ambre 1 au contact du front d'Azur 1 (grand secteur).
+        _amber = amber;
+        if (amber is not null)
+        {
+            preparation.EnsureCurrent();
+            var prepared = preparation.Companies.ToArray();
+            var azureFronts = placements.Where(p => p.Role == CompanyDeploymentRole.FrontLine)
+                .OrderBy(p => p.Company.Id).ToArray();
+            var amberBattalion = prepared.First(p => p.Role == CompanyDeploymentRole.FrontLine
+                && ReferenceEquals(p.Battalion.ParentDivision, amber)).Battalion;
+            var amberSlots = Enumerable.Range(0, prepared.Length)
+                .Where(i => prepared[i].Role == CompanyDeploymentRole.FrontLine
+                    && ReferenceEquals(prepared[i].Battalion, amberBattalion))
+                .ToArray();
+            if (amberSlots.Length < azureFronts.Length)
+                throw new InvalidOperationException("Placement de rencontre indisponible.");
+
+            int[] directions = [3, 4, 2, 1, 5, 0];
+            for (int k = 0; k < azureFronts.Length; k++)
+            {
+                int cell = directions
+                    .Select(d => grid.GetNeighborIndex(azureFronts[k].Cell, d))
+                    .FirstOrDefault(candidate =>
+                        candidate >= 0 && candidate != targetCell
+                        && (grid.GetFeatures(candidate) & TerrainCellFeature.Woods) == 0
+                        && prepared.All(p => p.Cell != candidate), -1);
+                if (cell < 0)
+                    throw new InvalidOperationException("Placement de rencontre indisponible.");
+
+                double x = grid.GetCenterXMeters(cell), y = grid.GetCenterYMeters(cell);
+                if (!grid.TryGetGroundElevation(x, y, out double z))
+                    throw new InvalidOperationException("Altitude de rencontre inconnue.");
+
+                int slot = amberSlots[k];
+                double facing = EngagementCompanyPlacement.FaceNearest(
+                    x, y, [(azureFronts[k].Point.XMeters, azureFronts[k].Point.YMeters)], 90);
+                prepared[slot] = prepared[slot] with
+                {
+                    Cell = cell, Point = new TacticalPoint(x, y, z),
+                    FacingDegrees = facing,
+                    GrandSectorId = preparation.Field.Partition.GetSectorOfCell(cell).Id
+                };
+            }
+            preparation = new EngagementBattlePreparation(preparation.Engagement, preparation.Zones, prepared);
+        }
+```
+
+### Bloc 7 · Remplacer `PrepareMissions` par `InitializeBattalionRows`
+
+1. [TacticalAdvancePlaytest.cs:348](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L348) · **Remplacer la ligne 348 :**
+
+```csharp
+        if (IsEncounter) InitializeBattalionRows();
+```
+
+2. [TacticalAdvancePlaytest.cs:371–416](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L371) · **Remplacer les lignes 371 à 416 :**
+
+```csharp
+    private void InitializeBattalionRows()
+    {
+        var battle = _built.Battle;
         var seen = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
 
         foreach (var deployment in battle.Deployments)
         {
-            var battalion = deployment.Company.ParentBattalion
-                ?? throw new InvalidOperationException("Deployment has no parent battalion.");
-
-            if (!seen.Add(battalion))
-                continue;
-
-            var units = battle.GetBattalionDeployments(battalion);
-            BattleSector? anchor = null;
-            var grandSectors = new SortedSet<int>();
-
-            foreach (var unit in units)
-            {
-                if (unit.Role != CompanyDeploymentRole.FrontLine)
-                    continue;
-
-                anchor ??= unit.Sector;
-                int cell = layout.GetCellIndex(unit.Sector);
-                grandSectors.Add(layout.Partition.GetSectorOfCell(cell).Id);
-            }
-
-            if (anchor is not null)
-                planned.Add((battalion, grandSectors.ToArray(), anchor));
+            var battalion = deployment.Company.ParentBattalion!;
+            if (!seen.Add(battalion)) continue;
+            _battalionRows.Add(new BattalionViewRow(
+                battalion, ReferenceEquals(battalion.ParentDivision, _order.Division)));
         }
 
-        foreach (var (battalion, grandSectorIds, anchor) in planned)
+        // À H0 les missions assignées par le moteur sont lisibles sans publier d'heure de combat.
+        PublishBattalions(battle.BattalionAssessments.EvaluateAll(_orchestrator.BattalionAssessmentProfile!));
+    }
+```
+
+### Bloc 8 · Remplacer `UpdateMission` par la lecture seule `SyncBattalionEvents` et mettre à jour `PublishBattalions`
+
+1. [TacticalAdvancePlaytest.cs:447–455](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L447) · **Remplacer les lignes 447 à 455 :**
+
+```csharp
+        if (_orchestrator.LastBattalionReactionPhase is { } phase && phase.Hour == Hour)
         {
-            battle.BattalionAssessments.SetPriorityGrandSectors(
-                battalion, layout, grandSectorIds, anchor);
+            if (IsActive)
+                SyncBattalionEvents(phase);
+            PublishBattalions(_orchestrator.LastBattalionAssessments);
+        }
+        else Battalions = [];
+```
+
+2. [TacticalAdvancePlaytest.cs:539–643](../src/WoF.Simulation/Military/Combat/Tactical/TacticalAdvancePlaytest.cs#L539) · **Remplacer les lignes 539 à 643 :**
+
+```csharp
+    private void SyncBattalionEvents(TacticalBattalionReactionPhaseResult phase)
+    {
+        var withdrawalPhase = _orchestrator.LastBattalionWithdrawalPhase;
+
+        foreach (var row in _battalionRows)
+        {
+            var report = phase.Battalions.Single(r => ReferenceEquals(r.Battalion, row.Battalion));
+            var status = _orchestrator.GetBattalionWithdrawalStatus(row.Battalion);
+
+            void Change(string action)
+            {
+                if (row.Action == action) return;
+                row.Action = action;
+                Record($"{row.Label} · {action}");
+            }
+
+            string state = status switch
+            {
+                TacticalBattalionWithdrawalStatus.Withdrawing => "En repli",
+                TacticalBattalionWithdrawalStatus.Completed => "À l’arrière",
+                TacticalBattalionWithdrawalStatus.Interrupted => "Repli interrompu",
+                _ => report.State switch
+                {
+                    TacticalBattalionFrontState.Holding => "Tient",
+                    TacticalBattalionFrontState.Threatened => "Menacé",
+                    TacticalBattalionFrontState.RuptureConfirmed => "Rupture confirmée",
+                    _ => "Sans mission"
+                }
+            };
+
+            if (state != row.State)
+            {
+                row.State = state;
+                if (status is not (TacticalBattalionWithdrawalStatus.Withdrawing
+                    or TacticalBattalionWithdrawalStatus.Completed
+                    or TacticalBattalionWithdrawalStatus.Interrupted))
+                {
+                    Record($"{row.Label} · {state}");
+                }
+            }
+
+            if (report.NewRequest?.Type == TacticalBattalionReactionType.Reinforce)
+                Change("Réserve demandée");
+
+            if (withdrawalPhase is not null && withdrawalPhase.Hour == Hour)
+            {
+                foreach (var transition in withdrawalPhase.Transitions)
+                {
+                    if (!ReferenceEquals(transition.Battalion, row.Battalion))
+                        continue;
+
+                    string? action = transition.Kind switch
+                    {
+                        TacticalBattalionWithdrawalTransitionKind.ReinforcementApproved => "Réserve engagée",
+                        TacticalBattalionWithdrawalTransitionKind.ReinforcementUnavailable => "Réserve indisponible",
+                        TacticalBattalionWithdrawalTransitionKind.ReinforcementArrived => "Réserve arrivée",
+                        TacticalBattalionWithdrawalTransitionKind.ReinforcementInterrupted => "Renfort interrompu",
+                        TacticalBattalionWithdrawalTransitionKind.SectorRecovered => "Secteur rétabli",
+                        TacticalBattalionWithdrawalTransitionKind.WithdrawalStarted => "Décrochage en cours",
+                        TacticalBattalionWithdrawalTransitionKind.WithdrawalBlocked => "Décrochage bloqué",
+                        TacticalBattalionWithdrawalTransitionKind.WithdrawalCompleted => "Décrochage terminé",
+                        TacticalBattalionWithdrawalTransitionKind.WithdrawalInterrupted => "Décrochage bloqué",
+                        _ => null
+                    };
+                    if (action is not null)
+                        Change(action);
+                }
+            }
+        }
+    }
+
+    private void PublishBattalions(IReadOnlyList<TacticalBattalionAssessment> assessments)
+    {
+        var movements = _orchestrator.ReactionExecution!.PendingMovements;
+        Battalions = Array.AsReadOnly(_battalionRows.Select(row =>
+        {
+            var assessment = assessments.Single(a => ReferenceEquals(a.Battalion, row.Battalion));
+            var status = _orchestrator.GetBattalionWithdrawalStatus(row.Battalion);
+            bool withdrawn = status is TacticalBattalionWithdrawalStatus.Withdrawing
+                or TacticalBattalionWithdrawalStatus.Completed
+                or TacticalBattalionWithdrawalStatus.Interrupted;
+            var companies = _built.Battle.GetBattalionDeployments(row.Battalion).Select(d =>
+                new EncounterCompany(d.Company.Name, d.Role, d.Company.Cohesion, d.Sector.Name,
+                    _built.Map.GetPosition(d)!.Point, IsActive ? movements.SingleOrDefault(
+                        move => ReferenceEquals(move.Company, d))?.Destination.Name : null)).ToArray();
+            return new EncounterBattalion(row.Azure, row.Battalion.Name,
+                withdrawn ? null : assessment.PrioritySector?.Name, assessment.Cohesion,
+                withdrawn ? null : assessment.PrioritySectorReadiness, row.State, row.Action,
+                Array.AsReadOnly(companies));
+        }).ToArray());
+    }
+```
+
+## 6. tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs
+
+### Bloc 9 · Vérifier les grands secteurs dans `EncounterMissionsUseEightActualFronts`
+
+[EngagementBattleAttachmentTests.cs:518–540](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L518) · **Remplacer les lignes 518 à 540.**
+
+```csharp
+    [Fact]
+    public void EncounterMissionsUseEightActualFronts()
+    {
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var built = BuiltFor(demo);
+        var battle = built.Battle;
+        Assert.Empty(demo.Events);
+        Assert.Equal(8, demo.Battalions.Count);
+        Assert.Equal(4, demo.Battalions.Count(b => b.Azure));
+        Assert.All(demo.Battalions, b => Assert.NotNull(b.Priority));
+        demo.Advance();
+        var orchestrator = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var reports = battle.BattalionReactions.LastPhase!.Battalions;
+        Assert.Equal(8, reports.Count);
+        foreach (var r in reports)
+        {
+            var fronts = battle.GetBattalionDeployments(r.Battalion)
+                .Where(d => d.Role == CompanyDeploymentRole.FrontLine).ToArray();
+            var expectedGrands = fronts
+                .Select(d => built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(d.Sector)).Id)
+                .Distinct().Order().ToArray();
+            var assessment = Assert.Single(orchestrator.LastBattalionAssessments,
+                a => ReferenceEquals(a.Battalion, r.Battalion));
+            Assert.Same(fronts[0].Sector, r.Sector);
+            Assert.Equal(expectedGrands, assessment.PriorityGrandSectorIds);
+            bool azure = ReferenceEquals(r.Battalion.ParentDivision, AzureOne(demo).ParentDivision);
+            var view = Assert.Single(demo.Battalions, b => b.Azure == azure && b.Name == r.Battalion.Name);
+            Assert.Equal(fronts[0].Sector.Name, view.Priority);
+            Assert.Equal(r.SectorReadiness, view.Readiness);
         }
     }
 ```
 
-## 5. tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs
+### Bloc 10 · Mettre à zéro le front complet du grand secteur dans les deux témoins de rencontre
 
-### Bloc 13 · Ajouter les 6 tests de mission par grand secteur
-
-[EngagementBattleAttachmentTests.cs:1833](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L1833) · **Avant la ligne 1834** (juste après la fermeture de `PerceptionAcceptsDeploymentAddedByAdmission`, avant `private static Division StartReinforcement`).
+[EngagementBattleAttachmentTests.cs:662–700](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L662) · **Remplacer les lignes 662 à 700** (`EncounterWithoutReserveWithdrawsOnConfirmedRupture` et `EncounterDoesNotDoubleBookTheAdvancingReserve`, sans réécrire la mission grand secteur par `SetCriticalSector`).
 
 ```csharp
     [Fact]
-    public void GrandSectorMissionAggregatesAllFrontLineCompaniesInSector()
+    public void EncounterWithoutReserveWithdrawsOnConfirmedRupture()
     {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
-        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
-        var battle = built.Battle;
-        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
-        var battalion = scenario.First.Battalions[0];
-        var front = battle.GetBattalionDeployments(battalion)
-            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
-            .OrderBy(d => d.Company.Id).ToArray();
-        Assert.Equal(2, front.Length);
-        Assert.NotSame(front[0].Sector, front[1].Sector);
-
-        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
-            built.Layout.GetCellIndex(front[0].Sector)).Id;
-        Assert.Equal(grandSectorId, built.Layout.Partition.GetSectorOfCell(
-            built.Layout.GetCellIndex(front[1].Sector)).Id);
-
-        battle.BattalionAssessments.SetPriorityGrandSectors(
-            battalion, built.Layout, new[] { grandSectorId }, front[0].Sector);
-        front[0].Company.Cohesion = 0;
-        front[1].Company.Cohesion = 100;
-
-        var assessment = battle.BattalionAssessments.Evaluate(battalion, profile);
-        Assert.Same(front[0].Sector, assessment.PrioritySector);
-        Assert.Equal(new[] { grandSectorId }, assessment.PriorityGrandSectorIds);
-        Assert.Equal(50d, assessment.PrioritySectorReadiness);
-        Assert.Equal(TacticalBattalionMissionStatus.AtRisk, assessment.MissionStatus);
-
-        int otherCell = built.Layout.CellIndices.First(cell =>
-            built.Layout.Partition.GetSectorOfCell(cell).Id != grandSectorId);
-        Relocate(built, front[1], built.Layout.GetSector(otherCell));
-
-        var afterRelocate = battle.BattalionAssessments.Evaluate(battalion, profile);
-        Assert.Equal(0d, afterRelocate.PrioritySectorReadiness);
-        Assert.Equal(TacticalBattalionMissionStatus.UnableToHold, afterRelocate.MissionStatus);
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        var built = BuiltFor(demo);
+        var battalion = AzureOne(demo).ParentDivision!.Battalions[1];
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        var reserve = units.Single(d => d.Role == CompanyDeploymentRole.Reserve);
+        var fronts = units.Where(d => d.Role == CompanyDeploymentRole.FrontLine).ToArray();
+        Relocate(built, reserve, fronts[0].Sector);
+        reserve.ApplyMovementArrival(fronts[0].Sector, CompanyDeploymentRole.FrontLine);
+        foreach (var unit in units) unit.Company.Cohesion = 0;
+        demo.Advance();
+        Assert.DoesNotContain(units, d => d.IsInTransit);
+        demo.Advance();
+        Assert.Contains(built.Battle.BattalionReactions.LastPhase!.Requests,
+            r => ReferenceEquals(r.Battalion, battalion)
+                && r.Type == TacticalBattalionReactionType.RequestWithdrawal);
+        Assert.All(units, d => Assert.True(d.IsInTransit));
     }
 
     [Fact]
-    public void GrandSectorEvaluateSectorsKeepsPerCellReadiness()
+    public void EncounterDoesNotDoubleBookTheAdvancingReserve()
     {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
-        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
-        var battle = built.Battle;
-        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
-        var battalion = scenario.First.Battalions[0];
-        var front = battle.GetBattalionDeployments(battalion)
-            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
-            .OrderBy(d => d.Company.Id).ToArray();
-        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
-            built.Layout.GetCellIndex(front[0].Sector)).Id;
+        using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
+        Until(demo, () => demo.Tracking.Stage == AdvanceStage.Moving);
+        var hour = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
+        var execution = hour.ReactionExecution!;
+        var order = Assert.Single(execution.PendingMovements);
+        var battalion = AzureOne(demo);
+        foreach (var unit in hour.Battle.GetBattalionDeployments(battalion)
+            .Where(d => d.Role == CompanyDeploymentRole.FrontLine))
+        {
+            unit.Company.Cohesion = 0;
+        }
+        demo.Advance();
+        demo.Advance();
+        Assert.Same(order, Assert.Single(execution.PendingMovements));
+        Assert.Equal("Réserve indisponible", RowForAzure(demo).Action);
+        Assert.Equal(AdvanceStage.Moving, demo.Tracking.Stage);
+    }
+```
 
-        battle.BattalionAssessments.SetPriorityGrandSectors(
-            battalion, built.Layout, new[] { grandSectorId }, front[0].Sector);
-        front[0].Company.Cohesion = 0;
-        front[1].Company.Cohesion = 100;
+### Bloc 11 · Mettre à jour les deux témoins de rencontre pour l’affrontement 2 vs 2
 
-        var sectors = battle.BattalionAssessments.EvaluateSectors(battalion, profile);
-        var firstReport = Assert.Single(sectors, s => ReferenceEquals(s.Sector, front[0].Sector));
-        var secondReport = Assert.Single(sectors, s => ReferenceEquals(s.Sector, front[1].Sector));
-        Assert.True(firstReport.IsPrioritySector);
-        Assert.Equal(0d, firstReport.FrontLineReadiness);
-        Assert.True(secondReport.IsPrioritySector);
-        Assert.Equal(100d, secondReport.FrontLineReadiness);
+[EngagementBattleAttachmentTests.cs:865–902](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L865) · **Remplacer les lignes 865 à 902.**
+
+```csharp
+        var changes = original.Zip(before).Where(pair => pair.First != pair.Second).ToArray();
+        Assert.Equal(2, changes.Length);
+        Assert.All(changes, pair =>
+        {
+            Assert.False(pair.First.SameDivision);
+            Assert.False(pair.Second.SameDivision);
+        });
+        Assert.Equal(control.Tracking.Destination, demo.Tracking.Destination);
+
+        control.Advance();
+        demo.Advance();
+        Assert.Null(control.LastEncounter);
+        Assert.DoesNotContain(control.CaptureOverview().Markers, m => m.Involved);
+        // Les deux compagnies de front de chaque 1er bataillon agissent dès H1 et l'effectif concorde avec les pertes.
+        var encounter = Assert.IsType<TacticalEncounterReport>(demo.LastEncounter);
+        Assert.Equal(1L, encounter.Hour);
+        Assert.Equal(2, encounter.Azure.ActiveCompanies);
+        Assert.Equal(2, encounter.Azure.Salvos);
+        Assert.Equal(1600 - encounter.Azure.Killed - encounter.Azure.Wounded, encounter.Azure.Available);
+        Assert.Equal(2, encounter.Amber.ActiveCompanies);
+        Assert.Equal(2, encounter.Amber.Salvos);
+        Assert.Equal(1600 - encounter.Amber.Killed - encounter.Amber.Wounded, encounter.Amber.Available);
+        var actors = demo.CaptureOverview().Markers.Where(m => m.Involved).ToArray();
+        Assert.Equal(2, actors.Count(m => m.SameDivision));
+        Assert.Equal(
+            changes.Select(c => c.Second.Position).OrderBy(p => p.XMeters).ThenBy(p => p.YMeters).ToArray(),
+            actors.Where(m => !m.SameDivision).Select(m => m.Position).OrderBy(p => p.XMeters).ThenBy(p => p.YMeters).ToArray());
+        Assert.DoesNotContain(actors, m => m.IsTracked);
+        Assert.DoesNotContain(before, m => m.Involved);
     }
 
     [Fact]
-    public void GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness()
+    public void AdvancePlaytestEncounterReplaysEachHourAlongsideTheAdvance()
+    {
+        using var first = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        using var replay = TacticalPlaytestFactory.CreateProvincePlaytest(encounter: true);
+        for (int hour = 1; hour <= 11; hour++)
+        {
+            first.Advance();
+            replay.Advance();
+            var report = Assert.IsType<TacticalEncounterReport>(first.LastEncounter);
+            Assert.Equal(hour, report.Hour);
+            Assert.Equal(2, report.Azure.Salvos);
+            Assert.Equal(2, report.Amber.Salvos);
+            Assert.Equal(report, replay.LastEncounter);
+            Assert.Equal(first.CaptureOverview().Markers.ToArray(), replay.CaptureOverview().Markers.ToArray());
+        }
+        Assert.Equal(4L, first.Tracking.FirstMoveHour);
+        Assert.Equal(11L, first.Tracking.ArrivalHour);
+    }
+```
+
+### Bloc 12 · Ajouter les 3 tests génériques du moteur (hors `TacticalAdvancePlaytest`)
+
+[EngagementBattleAttachmentTests.cs:2099](../tests/WoF.Simulation.Tests/Combat/Tactical/EngagementBattleAttachmentTests.cs#L2099) · **Avant la ligne 2100** (après la fermeture de `GrandSectorMissionRejectsInvalidInputsWithoutMutation`, avant `private static Division StartReinforcement`).
+
+```csharp
+    [Fact]
+    public void PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 500));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        var profile = orchestrator.BattalionAssessmentProfile!;
+
+        // Missions de grand secteur déjà assignées automatiquement dès l'attachement (hors scénario).
+        var first = scenario.First.Battalions[0];
+        var second = scenario.Second.Battalions[0];
+        Assert.NotEmpty(battle.BattalionAssessments.Evaluate(first, profile).PriorityGrandSectorIds);
+        Assert.NotEmpty(battle.BattalionAssessments.Evaluate(second, profile).PriorityGrandSectorIds);
+
+        var units = battle.GetBattalionDeployments(first);
+        var reserve = Assert.Single(units, d => d.Role == CompanyDeploymentRole.Reserve);
+        var nonReserve = units.Where(d => !ReferenceEquals(d, reserve)).ToArray();
+
+        // Maintenir le front et la réserve à 0 pour forcer un renfort insuffisant.
+        void Exhaust() { foreach (var u in units) u.Company.Cohesion = 0; }
+        Exhaust();
+
+        engine.Tick(); // 1re heure critique
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Idle, orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Empty(orchestrator.LastBattalionWithdrawalPhase!.Transitions);
+
+        Exhaust();
+        engine.Tick(); // 2e heure critique -> rupture + renfort approuvé
+        Assert.Equal(TacticalBattalionWithdrawalStatus.WaitingReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.ReinforcementApproved);
+        Assert.True(reserve.IsInTransit);
+        Assert.All(nonReserve, d => Assert.False(d.IsInTransit));
+
+        // Pendant le trajet du renfort (distance > 500 m), aucun décrochage ne démarre.
+        Exhaust();
+        engine.Tick();
+        Assert.True(reserve.IsInTransit);
+        Assert.Equal(TacticalBattalionWithdrawalStatus.WaitingReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.All(nonReserve, d => Assert.False(d.IsInTransit));
+
+        // Avancer jusqu'à l'arrivée effective du renfort.
+        for (int i = 0; i < 20 && reserve.IsInTransit; i++)
+        {
+            Exhaust();
+            engine.Tick();
+        }
+        Assert.False(reserve.IsInTransit);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, reserve.Role);
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.ReinforcementArrived);
+        Assert.All(units, d => Assert.False(d.IsInTransit));
+
+        // 1re nouvelle heure critique après arrivée : pas encore de décrochage.
+        Exhaust();
+        engine.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.All(units, d => Assert.False(d.IsInTransit));
+
+        // 2e nouvelle heure critique : décrochage collectif automatique.
+        Exhaust();
+        engine.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalStarted);
+        Assert.All(units, d => Assert.True(d.IsInTransit));
+        Assert.Null(battle.BattalionAssessments.Evaluate(first, profile).PrioritySector);
+
+        // Arrivée collective en zone arrière.
+        for (int i = 0; i < 30 && units.Any(d => d.IsInTransit); i++)
+            engine.Tick();
+
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Completed,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalCompleted);
+        var rearIds = built.InitialZones!.EnteringRearSectorIds.ToHashSet();
+        Assert.Equal(units.Count, units.Select(d => d.Sector).Distinct().Count());
+        foreach (var unit in units)
+        {
+            Assert.Equal(CompanyDeploymentRole.Reserve, unit.Role);
+            Assert.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(unit.Sector)).Id, rearIds);
+        }
+    }
+
+    [Fact]
+    public void PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve()
     {
         var engine = new SimulationEngine();
         var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
@@ -590,275 +1128,246 @@ internal sealed record TacticalBattalionAssessment(
         var battle = built.Battle;
         var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
 
-        // Premier bataillon : l'ancre reste plus forte que la seconde tranche de 200 m.
+        // First : renfort en 1 h, puis 1 h critique, puis remontée >= 30, puis 1 h critique (insuffisant), puis 2e h -> repli.
         var first = scenario.First.Battalions[0];
         var firstUnits = battle.GetBattalionDeployments(first);
-        var firstFront = firstUnits.Where(d => d.Role == CompanyDeploymentRole.FrontLine)
-            .OrderBy(d => d.Company.Id).ToArray();
-        var reserve = Assert.Single(firstUnits, d => d.Role == CompanyDeploymentRole.Reserve);
-        int firstGrand = built.Layout.Partition.GetSectorOfCell(
-            built.Layout.GetCellIndex(firstFront[0].Sector)).Id;
-        battle.BattalionAssessments.SetPriorityGrandSectors(
-            first, built.Layout, new[] { firstGrand }, firstFront[0].Sector);
-        firstFront[0].Company.Cohesion = 40;
-        firstFront[1].Company.Cohesion = 0;
+        void SetFirst(double c) { foreach (var u in firstUnits) u.Company.Cohesion = c; }
+        SetFirst(0);
 
-        // Second bataillon : égalité parfaite entre les deux tranches, ancre sur le plus grand Id.
+        // Second : sans réserve disponible, mais avec une compagnie déjà en transit -> bloque jusqu'à fin du transit.
         var second = scenario.Second.Battalions[0];
-        var secondFront = battle.GetBattalionDeployments(second)
-            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
-            .OrderBy(d => d.Sector.Id).ToArray();
-        int secondGrand = built.Layout.Partition.GetSectorOfCell(
-            built.Layout.GetCellIndex(secondFront[0].Sector)).Id;
-        battle.BattalionAssessments.SetPriorityGrandSectors(
-            second, built.Layout, new[] { secondGrand }, secondFront[1].Sector);
-        secondFront[0].Company.Cohesion = 0;
-        secondFront[1].Company.Cohesion = 0;
+        var secondUnits = battle.GetBattalionDeployments(second);
+        var secondReserve = Assert.Single(secondUnits, d => d.Role == CompanyDeploymentRole.Reserve);
+        var secondFront = secondUnits.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, secondReserve, secondFront.Sector);
+        secondReserve.ApplyMovementArrival(secondFront.Sector, CompanyDeploymentRole.FrontLine);
+        void SetSecond(double c) { foreach (var u in secondUnits) u.Company.Cohesion = c; }
+        SetSecond(0);
 
-        engine.Tick(); // 1re heure critique
-        Assert.DoesNotContain(orchestrator.LastBattalionReactionPhase!.Requests,
-            r => r.Type == TacticalBattalionReactionType.Reinforce);
+        engine.Tick(); // H2 : 1re heure critique pour First et Second
+        SetFirst(0);
+        SetSecond(0);
+        // Mettre une compagnie de Second en transit manuel pour tester le refus pendant transit.
+        var neighbor = battle.Battlefield.GetNeighbors(secondFront.Sector)
+            .First(s => !ReferenceEquals(s, secondFront.Sector));
+        Assert.True(orchestrator.TryOrderAdvance(second, secondFront, neighbor, engine.Clock.CurrentHour));
 
-        engine.Tick(); // 2e heure critique -> rupture confirmée et demande de renfort
-        var firstRequest = Assert.Single(orchestrator.LastBattalionReactionPhase!.Requests,
-            r => ReferenceEquals(r.Battalion, first) && r.Type == TacticalBattalionReactionType.Reinforce);
-        Assert.Same(firstFront[1].Sector, firstRequest.Sector);
-        Assert.Equal(2, firstRequest.AffectedFrontline.Count);
-        Assert.Contains(firstRequest.AffectedFrontline, d => ReferenceEquals(d, firstFront[0]));
-        Assert.Contains(firstRequest.AffectedFrontline, d => ReferenceEquals(d, firstFront[1]));
+        engine.Tick(); // H3 : First engage sa réserve ; Second est en transit donc ne décroche pas encore (fin du transit au début de H3)
+        // Vérifier le cas immédiat sans réserve sur une autre bataille propre.
+        SetFirst(0);
+        engine.Tick(); // H4 : arrivée réserve de First (ObservingAfterReinforcement)
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
 
-        var secondRequest = Assert.Single(orchestrator.LastBattalionReactionPhase.Requests,
-            r => ReferenceEquals(r.Battalion, second) && r.Type == TacticalBattalionReactionType.Reinforce);
-        Assert.Same(secondFront[0].Sector, secondRequest.Sector);
+        SetFirst(0);
+        engine.Tick(); // H5 : 1re heure critique post-renfort
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
 
-        var decision = Assert.Single(orchestrator.LastAutomaticReinforcementPhase!.Decisions,
-            d => ReferenceEquals(d.Request, firstRequest));
-        Assert.Equal(TacticalAutomaticReinforcementStatus.Approved, decision.Status);
-        Assert.Same(firstFront[1].Sector, decision.Movement!.Destination);
+        SetFirst(40); // Remontée >= 30 (reste RuptureConfirmed par hystérésis) -> remet le compteur à 0
+        engine.Tick(); // H6
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
 
-        engine.Tick(); // Arrivée de la réserve sur la tranche affaiblie
-        Assert.Same(firstFront[1].Sector, reserve.Sector);
-        Assert.Equal(CompanyDeploymentRole.FrontLine, reserve.Role);
-        var afterArrival = Assert.Single(orchestrator.LastBattalionAssessments,
-            a => ReferenceEquals(a.Battalion, first));
-        Assert.True(afterArrival.PrioritySectorReadiness > 45d);
+        SetFirst(0);
+        engine.Tick(); // H7 : 1re nouvelle heure critique seulement -> pas encore de décrochage
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+
+        SetFirst(0);
+        engine.Tick(); // H8 : 2e nouvelle heure critique -> décrochage démarre
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+
+        // Cas sans réserve + transit : tester séparation nette sur une seconde instance.
+        var engine2 = new SimulationEngine();
+        var scenario2 = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine2);
+        var built2 = scenario2.System.AttachPreparedTacticalBattle(
+            Prepare(scenario2), new TacticalReactionMovementProfile(metersPerHour: 100));
+        var orch2 = RegisteredHour(scenario2.System, scenario2.Battle).Orchestrator;
+        var b1 = scenario2.First.Battalions[0];
+        var u1 = built2.Battle.GetBattalionDeployments(b1);
+        var r1 = Assert.Single(u1, d => d.Role == CompanyDeploymentRole.Reserve);
+        var f1 = u1.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built2, r1, f1.Sector);
+        r1.ApplyMovementArrival(f1.Sector, CompanyDeploymentRole.FrontLine);
+
+        var b2 = scenario2.Second.Battalions[0];
+        var u2 = built2.Battle.GetBattalionDeployments(b2);
+        var r2 = Assert.Single(u2, d => d.Role == CompanyDeploymentRole.Reserve);
+        var f2 = u2.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built2, r2, f2.Sector);
+        r2.ApplyMovementArrival(f2.Sector, CompanyDeploymentRole.FrontLine);
+
+        foreach (var u in u1) u.Company.Cohesion = 0;
+        foreach (var u in u2) u.Company.Cohesion = 0;
+        engine2.Tick(); // 1re heure critique
+
+        // b2 a une compagnie en transit lent (200 m à 100 m/h = 2 h), donc encore en transit à la 2e heure critique.
+        var dest2 = built2.Battle.Battlefield.GetNeighbors(f2.Sector)
+            .First(s => !ReferenceEquals(s, f2.Sector));
+        Assert.True(orch2.TryOrderAdvance(b2, f2, dest2, engine2.Clock.CurrentHour));
+
+        foreach (var u in u1) u.Company.Cohesion = 0;
+        foreach (var u in u2) u.Company.Cohesion = 0;
+        engine2.Tick(); // 2e heure critique : b1 décroche immédiatement, b2 attend la fin du transit sans passer Blocked !
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing, orch2.GetBattalionWithdrawalStatus(b1));
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Idle, orch2.GetBattalionWithdrawalStatus(b2));
+        Assert.True(f2.IsInTransit);
+
+        // Dès que le transit de f2 se termine, b2 (toujours critique) décroche enfin.
+        foreach (var u in u2) u.Company.Cohesion = 0;
+        engine2.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing, orch2.GetBattalionWithdrawalStatus(b2));
     }
 
     [Fact]
-    public void GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange()
+    public void PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked()
     {
         var engine = new SimulationEngine();
         var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
-        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
         var battle = built.Battle;
         var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
-        var battalion = scenario.First.Battalions[0];
-        var front = battle.GetBattalionDeployments(battalion)
-            .Where(d => d.Role == CompanyDeploymentRole.FrontLine)
-            .OrderBy(d => d.Company.Id).ToArray();
-        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
-            built.Layout.GetCellIndex(front[0].Sector)).Id;
-        int otherGrandSectorId = built.Layout.IncludedGrandSectorIds.First(id => id != grandSectorId);
 
-        battle.BattalionAssessments.SetPriorityGrandSectors(
-            battalion, built.Layout, new[] { grandSectorId }, front[0].Sector);
-        front[0].Company.Cohesion = 0;
-        front[1].Company.Cohesion = 20;
+        var first = scenario.First.Battalions[0];
+        var units = battle.GetBattalionDeployments(first);
+        var reserve = Assert.Single(units, d => d.Role == CompanyDeploymentRole.Reserve);
+        var front = units.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, reserve, front.Sector);
+        reserve.ApplyMovementArrival(front.Sector, CompanyDeploymentRole.FrontLine);
 
-        engine.Tick();
-        var h1 = Assert.Single(orchestrator.LastBattalionReactionPhase!.Battalions,
-            r => ReferenceEquals(r.Battalion, battalion));
-        Assert.Equal(TacticalBattalionFrontState.Threatened, h1.State);
-        Assert.Equal(1, h1.ConsecutiveCriticalHours);
+        // Un renfort ami vient occuper dynamiquement la case arrière la plus proche de l'origine de repli.
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
+        engine.Tick(); // Admission du renfort + H2
+        var blocker = Assert.Single(battle.GetBattalionDeployments(reinforcement.Battalions[0]));
+        var rearIds = built.InitialZones!.EnteringRearSectorIds.ToHashSet();
+        var originPoint = built.Layout.GetCellCenter(units[0].Sector);
+        int nearestRearCell = built.Layout.CellIndices
+            .Where(cell => rearIds.Contains(built.Layout.Partition.GetSectorOfCell(cell).Id))
+            .OrderBy(cell => built.Layout.GetCellCenter(built.Layout.GetSector(cell)).HorizontalDistanceTo(originPoint))
+            .ThenBy(cell => cell).First();
+        var occupiedRearSector = built.Layout.GetSector(nearestRearCell);
+        Relocate(built, blocker, occupiedRearSector);
 
-        // La tranche la plus faible change au sein du même grand secteur : les compteurs continuent.
-        front[0].Company.Cohesion = 20;
-        front[1].Company.Cohesion = 0;
-        engine.Tick();
-        var h2 = Assert.Single(orchestrator.LastBattalionReactionPhase!.Battalions,
-            r => ReferenceEquals(r.Battalion, battalion));
-        Assert.Equal(TacticalBattalionFrontState.RuptureConfirmed, h2.State);
-        Assert.Equal(2, h2.ConsecutiveCriticalHours);
-
-        // Changement des grands secteurs avec la même ancre : nouvelle mission, compteurs remis à zéro.
-        battle.BattalionAssessments.SetPriorityGrandSectors(
-            battalion, built.Layout, new[] { grandSectorId, otherGrandSectorId }, front[0].Sector);
-        engine.Tick();
-        var h3 = Assert.Single(orchestrator.LastBattalionReactionPhase!.Battalions,
-            r => ReferenceEquals(r.Battalion, battalion));
-        Assert.Equal(TacticalBattalionFrontState.Threatened, h3.State);
-        Assert.Equal(1, h3.ConsecutiveCriticalHours);
-    }
-
-    [Fact]
-    public void AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned()
-    {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
-        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
-        var reinforcement = StartReinforcement(
-            engine, scenario.Border, scenario.Province, scenario.Red, hours: 1, companies: 2);
-        engine.Tick();
-
-        var firstBattalion = scenario.First.Battalions[0];
-        var secondBattalion = scenario.Second.Battalions[0];
-        var reserveBattalion = reinforcement.Battalions[0];
-        Assert.Equal(firstBattalion.Id, secondBattalion.Id);
-        Assert.Equal(firstBattalion.Id, reserveBattalion.Id);
-
-        EngagementBattleBuilder.AssignInitialBattalionMissions(built);
-        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
-
-        foreach (var battalion in new[] { firstBattalion, secondBattalion })
+        // Vider Second pour forcer un refus dans TryWithdrawBattalion -> Blocked.
+        var second = scenario.Second.Battalions[0];
+        var secondUnits = battle.GetBattalionDeployments(second);
+        var secondReserve = Assert.Single(secondUnits, d => d.Role == CompanyDeploymentRole.Reserve);
+        var secondFront = secondUnits.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, secondReserve, secondFront.Sector);
+        secondReserve.ApplyMovementArrival(secondFront.Sector, CompanyDeploymentRole.FrontLine);
+        foreach (var u in secondUnits)
         {
-            var front = built.Battle.GetBattalionDeployments(battalion)
-                .Where(d => d.Role == CompanyDeploymentRole.FrontLine).ToArray();
-            var expectedGrands = front
-                .Select(d => built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(d.Sector)).Id)
-                .Distinct().Order().ToArray();
-
-            var assessment = built.Battle.BattalionAssessments.Evaluate(battalion, profile);
-            Assert.Same(front[0].Sector, assessment.PrioritySector);
-            Assert.Equal(expectedGrands, assessment.PriorityGrandSectorIds);
-            Assert.All(front, d => Assert.True(
-                built.Battle.BattalionAssessments.IsInPriorityMission(battalion, d.Sector)));
+            double depth = battle.PersonnelExposure.Get(u).ExposedDepthMeters;
+            EngagementBattleTestScenario.Empty(u.Company);
+            battle.PersonnelExposure.Set(u, new TacticalPersonnelExposure(0, 0, 0, depth));
         }
 
-        var reserveAssessment = built.Battle.BattalionAssessments.Evaluate(reserveBattalion, profile);
-        Assert.Null(reserveAssessment.PrioritySector);
-        Assert.Empty(reserveAssessment.PriorityGrandSectorIds);
-        Assert.Equal(TacticalBattalionMissionStatus.Unassigned, reserveAssessment.MissionStatus);
-    }
+        foreach (var u in units) u.Company.Cohesion = 0;
+        engine.Tick(); // H3 : 1re heure critique pour First et Second
+        foreach (var u in units) u.Company.Cohesion = 0;
+        engine.Tick(); // H4 : 2e heure critique -> First décroche en évitant blocker ; Second est Blocked.
 
-    [Fact]
-    public void GrandSectorMissionRejectsInvalidInputsWithoutMutation()
-    {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
-        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
-        var otherEngine = new SimulationEngine();
-        var otherScenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: otherEngine);
-        var otherBuilt = otherScenario.System.AttachPreparedTacticalBattle(Prepare(otherScenario));
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        var pending = orchestrator.ReactionExecution!.PendingMovements
+            .Where(m => ReferenceEquals(m.Company.Company.ParentBattalion, first)).ToArray();
+        Assert.Equal(units.Count, pending.Length);
+        Assert.DoesNotContain(pending, m => ReferenceEquals(m.Destination, occupiedRearSector));
+        Assert.All(pending, m => Assert.Contains(
+            built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(m.Destination)).Id, rearIds));
 
-        var battle = built.Battle;
-        var profile = RegisteredHour(scenario.System, scenario.Battle).Orchestrator.BattalionAssessmentProfile!;
-        var battalion = scenario.First.Battalions[0];
-        var front = battle.GetBattalionDeployments(battalion)
-            .First(d => d.Role == CompanyDeploymentRole.FrontLine);
-        int grandSectorId = built.Layout.Partition.GetSectorOfCell(
-            built.Layout.GetCellIndex(front.Sector)).Id;
-        int otherCell = built.Layout.CellIndices.First(cell =>
-            built.Layout.Partition.GetSectorOfCell(cell).Id != grandSectorId);
-        var outsideAnchor = built.Layout.GetSector(otherCell);
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Blocked,
+            orchestrator.GetBattalionWithdrawalStatus(second));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, second)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalBlocked);
 
-        Assert.Throws<InvalidOperationException>(() =>
-            battle.BattalionAssessments.SetPriorityGrandSectors(
-                battalion, otherBuilt.Layout, new[] { grandSectorId }));
-        Assert.Throws<InvalidOperationException>(() =>
-            battle.BattalionAssessments.SetPriorityGrandSectors(
-                battalion, built.Layout, new[] { 999_999 }));
-        Assert.Throws<ArgumentException>(() =>
-            battle.BattalionAssessments.SetPriorityGrandSectors(
-                battalion, built.Layout, Array.Empty<int>()));
-        Assert.Throws<InvalidOperationException>(() =>
-            battle.BattalionAssessments.SetPriorityGrandSectors(
-                battalion, built.Layout, new[] { grandSectorId }, outsideAnchor));
-        Assert.Null(battle.BattalionAssessments.Evaluate(battalion, profile).PrioritySector);
-
-        // Atomicité : si le second bataillon a une case hors layout, le premier reste sans mission.
-        AddUnmappedSector(built.Layout);
-        var unmapped = battle.Battlefield.Sectors[^1];
-        var secondFront = battle.GetBattalionDeployments(scenario.Second.Battalions[0])
-            .First(d => d.Role == CompanyDeploymentRole.FrontLine);
-        secondFront.ApplyMovementArrival(unmapped, CompanyDeploymentRole.FrontLine, isInTransit: false);
-
-        Assert.Throws<InvalidOperationException>(() =>
-            EngagementBattleBuilder.AssignInitialBattalionMissions(built));
-        Assert.Null(battle.BattalionAssessments.Evaluate(battalion, profile).PrioritySector);
+        // À l'heure suivante, Blocked ne réémet pas la transition.
+        engine.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Blocked,
+            orchestrator.GetBattalionWithdrawalStatus(second));
+        Assert.DoesNotContain(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, second)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalBlocked);
     }
 ```
 
-## 6. Vérifier les blocs puis la saisie
+## 7. Vérifier les blocs puis la saisie
 
 ### Vérification préalable en copie de travail isolée
 
-**Contrôle du 14 décembre 2026 avant saisie.** Dans une archive Git de `c155cff` complétée par les blocs C# ci-dessus sous Debian WSL, SDK 10.0.401 de [global.json](../global.json) :
+**Contrôle du 14 décembre 2026 avant saisie.** Dans une archive Git de `4765bac` complétée par le nouveau fichier et les blocs ci-dessus sous Debian WSL, SDK 10.0.401 de [global.json](../global.json) :
 
 | Vérification des blocs | Résultat dans la copie |
 |---|---|
 | Compilation Release de la solution | 0 avertissement, 0 erreur |
-| 6 nouveaux tests de mission grand secteur | 6 réussis, 0 échoué, 0 ignoré |
-| Classe `EngagementBattleAttachmentTests` | 71 réussis, 0 échoué, 0 ignoré |
-| Suite complète `PrototypeWoF.slnx` | 1 222 réussis, 0 échoué, 0 ignoré |
-| Mutations jetables (M1 à M15), une à la fois | 15 compilées, 15 détectées, 0 survivante |
-| Build et suite complète après restauration | 0 avertissement, 0 erreur ; 1 222 réussis, 0 ignoré |
+| 3 nouveaux tests moteur (hors `TacticalAdvancePlaytest`) | 3 réussis, 0 échoué, 0 ignoré |
+| Classe `EngagementBattleAttachmentTests` | 74 réussis, 0 échoué, 0 ignoré |
+| Suite complète `PrototypeWoF.slnx` | 1 225 réussis, 0 échoué, 0 ignoré |
+| Mutations jetables (M1 à M16), une à la fois | 16 compilées, 16 détectées, 0 survivante |
+| Build et suite complète après restauration | 0 avertissement, 0 erreur ; 1 225 réussis, 0 ignoré |
 
-**Non vérifié.** Saisie réelle dans le dépôt, raccordement automatique dans `AttachPreparedTacticalBattle` et rapatriement du décrochage collectif hors de `TacticalAdvancePlaytest` (Étape 1b), rendu natif Windows.
+**Non vérifié.** Saisie réelle dans le dépôt, décision autonome du QG divisionnaire (retraite de division et clôture par jauge), raccordement automatique à `SimulationEngine.Tick()`, rendu natif Windows.
 
 ### Après saisie du créateur
 
-Vérifier `git log -1`, `git status --short`, la saisie des quatre fichiers C# et la mise à jour de `Journaux_Dev.md`. Sous Debian WSL avec le SDK 10.0.401 :
+Vérifier `git log -1`, `git status --short`, la création de `TacticalBattalionWithdrawalCommandSystem.cs`, les quatre fichiers C# modifiés et la mise à jour de `Journaux_Dev.md`. Sous Debian WSL avec le SDK 10.0.401 :
 
 ```bash
 dotnet build PrototypeWoF.slnx -c Release --no-restore --nologo
-dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~GrandSectorMissionAggregatesAllFrontLineCompaniesInSector|FullyQualifiedName~GrandSectorEvaluateSectorsKeepsPerCellReadiness|FullyQualifiedName~GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness|FullyQualifiedName~GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange|FullyQualifiedName~AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned|FullyQualifiedName~GrandSectorMissionRejectsInvalidInputsWithoutMutation'
+dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement|FullyQualifiedName~PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve|FullyQualifiedName~PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked'
 dotnet test tests/WoF.Simulation.Tests/WoF.Simulation.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~EngagementBattleAttachmentTests'
 dotnet test PrototypeWoF.slnx -c Release --no-build
 ```
 
-Rejouer une par une les 15 mutations jetables dans une copie (recompiler à chaque fois ; un défaut de compilation ne compte pas comme détection ; restaurer entre chaque mutation) :
+Rejouer une par une les 16 mutations jetables dans une copie (recompiler à chaque fois ; un défaut de compilation ne compte pas comme détection ; restaurer entre chaque mutation) :
 
 | N° | Changement jetable | Test qui doit échouer |
 |---|---|---|
-| M1 | Dans `TacticalBattalionAssessmentSystem.Evaluate`, tester `ReferenceEquals(deployment.Sector, priority)` au lieu de `mission.Contains(deployment.Sector)` | `GrandSectorMissionAggregatesAllFrontLineCompaniesInSector` |
-| M2 | Dans `TacticalBattalionAssessmentSystem.Evaluate`, remplacer `mission.Contains(deployment.Sector)` par `true` | `GrandSectorMissionAggregatesAllFrontLineCompaniesInSector` |
-| M3 | Dans `TacticalBattalionAssessmentSystem.EvaluateSectors`, remplacer `if (mission is { IsSingleSector: true }` par `if (mission is not null` | `GrandSectorEvaluateSectorsKeepsPerCellReadiness` |
-| M4 | Dans `TacticalBattalionAssessmentSystem.EvaluateSectors`, remplacer `mission?.Contains(sector) ?? false` par `ReferenceEquals(sector, priority)` | `GrandSectorEvaluateSectorsKeepsPerCellReadiness` |
-| M5 | Dans `TacticalBattalionReactionState.ApplyHour`, remplacer `? SelectWeakestFrontSector(frontline, sector)` par `? sector` | `GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness` |
-| M6 | Dans `TacticalBattalionReactionState.ApplyHour`, remplacer `IsInPriorityMission(battalion, d.Sector)` par `ReferenceEquals(d.Sector, sector)` | `GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness` |
-| M7 | Dans `TacticalBattalionReactionState.SelectWeakestFrontSector`, inverser `pair.Key.Id < weakest.Id` en `pair.Key.Id > weakest.Id` | `GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness` |
-| M8 | Dans `TacticalBattalionReactionState.ApplyHour`, comparer `previous.Sector` à la case la plus faible au lieu de l’ancre stable `sector` | `GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange` |
-| M9 | Dans `TacticalBattalionReactionState.ApplyHour`, retirer `&& SameGrandSectors(previous.GrandSectorIds, grandSectors)` de `sameMission` | `GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange` |
-| M10 | Dans `EngagementBattleBuilder.AssignInitialBattalionMissions`, appeler `SetPrioritySector(battalion, anchor)` au lieu de `SetPriorityGrandSectors` | `AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned` |
-| M11 | Dans `EngagementBattleBuilder.AssignInitialBattalionMissions`, dédupliquer les bataillons par `Id` au lieu de la référence | `AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned` |
-| M12 | Dans `EngagementBattleBuilder.AssignInitialBattalionMissions`, retirer le filtre `unit.Role != CompanyDeploymentRole.FrontLine` | `AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned` |
-| M13 | Dans `TacticalBattalionAssessmentSystem.SetPriorityGrandSectors`, retirer le contrôle `!ReferenceEquals(layout.Battlefield, _battle.Battlefield)` | `GrandSectorMissionRejectsInvalidInputsWithoutMutation` |
-| M14 | Dans `TacticalBattalionAssessmentSystem.SetPriorityGrandSectors`, retirer le contrôle `!zoneSectors.Contains(anchorSector)` | `GrandSectorMissionRejectsInvalidInputsWithoutMutation` |
-| M15 | Dans `EngagementBattleBuilder.AssignInitialBattalionMissions`, appeler `SetPriorityGrandSectors` dans la première boucle avant la fin des validations | `GrandSectorMissionRejectsInvalidInputsWithoutMutation` |
+| M1 | Dans `EngagementSystem.AttachPreparedTacticalBattle`, omettre `AssignInitialBattalionMissions(built)` | `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` |
+| M2 | Dans `EngagementSystem.AttachPreparedTacticalBattle`, omettre `orchestrator.EnableAutomaticBattalionWithdrawals(built)` | `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` |
+| M3 | Dans `TacticalBattalionWithdrawalCommandSystem`, ne pas attendre la fin d’un renfort en transit | `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` |
+| M4 | Dans `TacticalBattalionWithdrawalCommandSystem`, retirer le `continue;` après `ReinforcementArrived` | `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` |
+| M5 | Dans `TacticalBattalionWithdrawalCommandSystem`, passer `PostReinforcementConfirmationHours` à `3` | `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` |
+| M6 | Dans `TacticalBattalionWithdrawalCommandSystem`, désactiver le suivi d’achèvement de `Withdrawing` | `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` |
+| M7 | Dans `TacticalBattalionWithdrawalCommandSystem`, ne pas remettre `CriticalAfterArrival` à `0` quand `!critical` | `PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve` |
+| M8 | Dans `TacticalBattalionWithdrawalCommandSystem`, refuser le déclenchement immédiat sans renfort en observation | `PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve` |
+| M9 | Dans `TacticalBattalionWithdrawalCommandSystem`, retirer `if (HasTransit(battalionUnits)) continue;` | `PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve` |
+| M10 | Dans `TacticalBattalionWithdrawalCommandSystem.TrySelectRearDestinations`, retirer `occupiedSectors.Contains(sector)` | `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` |
+| M11 | Dans `TacticalBattalionWithdrawalCommandSystem.TryGetRearSectors`, renvoyer `_facingRearSectors` au camp entrant | `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` |
+| M12 | Dans `TacticalBattalionWithdrawalCommandSystem`, retirer `if (state.Status == TacticalBattalionWithdrawalStatus.Blocked) continue;` | `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` |
+| M13 | Dans `TacticalHourlyCombatOrchestrator.Run`, désactiver l’appel à `_automaticWithdrawalCommander` | `EncounterWaitsForReinforcementAndTwoFurtherHours` |
+| M14 | Dans `TacticalAdvancePlaytest`, omettre `InitializeBattalionRows()` | `EncounterMissionsUseEightActualFronts` |
+| M15 | Dans `TacticalAdvancePlaytest.SyncBattalionEvents`, ne pas lire `withdrawalPhase` | `EncounterWaitsForReinforcementAndTwoFurtherHours` |
+| M16 | Dans `TacticalAdvancePlaytest.SyncBattalionEvents`, retourner `null` pour `WithdrawalCompleted` | `EncounterHistoryIsDatedAndReadOnlyAcrossReplays` |
 
-## 7. Mise à jour à saisir dans `Journaux_Dev.md`
+## 8. Mise à jour à saisir dans `Journaux_Dev.md`
 
-1. À [Journaux_Dev.md:9376](../Journaux_Dev.md#L9376), remplacer `# COMMIT #` par :
-
-```markdown
-# COMMIT c155cff36a2f611e66dd977c6b5b29150cbf64a6 #
-```
-
-2. À la fin du fichier (après la ligne 9394 `RunPassesHashedPhaseSeedsToPersonnelAndEffectPhases`), ajouter le bloc suivant en laissant la ligne `# COMMIT #` vide :
+Conserver la ligne `# COMMIT 4765bacecaf5da9806f5ac2a03c1cb315c3b6c9e #` déjà renseignée localement à [Journaux_Dev.md:9396](../Journaux_Dev.md#L9396). À la fin du fichier (après la ligne 9418 `GrandSectorMissionRejectsInvalidInputsWithoutMutation`), ajouter le bloc suivant en laissant la nouvelle ligne `# COMMIT #` vide :
 
 ```markdown
 
 # COMMIT #
-**Étape 1a — Missions de bataillon par grand secteur**
+**Étape 1b — Missions génériques et décrochage collectif dans le moteur**
 
-Le moteur n’évaluait jusqu’ici la mission d’un bataillon que sur une seule case hexagonale de 200 m (`BattleSector`), ce qui écartait ses autres compagnies de première ligne placées dans le même grand secteur. Cette itération introduit les missions de bataillon à l’échelle du grand secteur (~1,4 km) tout en gardant la gestion des compagnies à l’échelle de la tranche de 200 m.
+Jusqu’ici, l’attribution initiale des missions de bataillon et le déclenchement du décrochage collectif après échec d’un renfort vivaient encore dans le scénario de débogage `TacticalAdvancePlaytest`. Cette itération rapatrie dans le moteur générique les trois seules briques absentes — sans dupliquer les mécanismes existants — et retire le code remplacé du scénario.
 
 **Règle et modifications**
 
-`TacticalBattalionAssessmentSystem` remplace son dictionnaire de cases prioritaires par un enregistrement interne `PriorityMission` réunissant une case d’ancre stable (`Anchor`), la liste triée des identifiants de grands secteurs (`GrandSectorIds`) et un `HashSet<BattleSector>` de toutes les cases du champ appartenant à la mission (`null` pour le cas historique à une case unique via `SetPrioritySector`). `SetPriorityGrandSectors` valide l’état actif de la bataille, l’identité par référence de `layout.Battlefield`, la présence du bataillon, l’appartenance de chaque grand secteur au champ et celle d’une éventuelle ancre avant toute mutation. `Evaluate` inclut dans `holdsPriority` et `PrioritySectorReadiness` toutes les compagnies `FrontLine` non en transit du bataillon présentes dans sa zone de mission, et publie `PriorityGrandSectorIds` sur `TacticalBattalionAssessment`. `EvaluateSectors` marque `IsPrioritySector` sur chaque case de la zone tout en préservant la capacité individuelle de chaque tranche de 200 m sur les missions multi-cases.
+`TacticalBattalionWithdrawalCommandSystem` est introduit dans le moteur tactique (symétrique à `TacticalBattalionReinforcementCommandSystem`). Il suit par bataillon (par référence) les renforts approuvés, observe deux nouvelles heures consécutives sous `RiskThreshold` après l’arrivée effective d’un renfort (remise à zéro sur amélioration, déclenchement immédiat en rupture confirmée sans réserve disponible hors transit), sélectionne dynamiquement des cases arrière libres dans la zone arrière du camp, puis délègue toute validation et exécution atomique à `TacticalReactionExecutionState.TryWithdrawBattalion`. Pour tenir la montée en charge sur des milliers de compagnies, `EvaluateHour` traite chaque bataillon calme en temps constant $O(1)$ (aucun parcours d’unités ni de grille), construit paresseusement les index de déploiements et d’occupation au plus une fois par heure en cas de crise, et parcourt les grands secteurs arrière (~37 cases chacun) par distance croissante plutôt que toute la province.
 
-`TacticalBattalionReactionState` stocke `GrandSectorIds` dans `Tracking` afin que `sameMission` reste stable tant que le bataillon garde la même mission et se réinitialise lors d’un changement de grand secteur, même à ancre identique. `AffectedFrontline` rassemble toutes les compagnies `FrontLine` du bataillon dans sa zone via `IsInPriorityMission`. Lors d’une demande `Reinforce` sur une mission de grand secteur, `SelectWeakestFrontSector` choisit de manière déterministe la tranche de 200 m stationnaire de plus faible capacité (départagée par plus petit `Sector.Id`, repli sur l’ancre) pour `request.Sector`, déjà consommé comme destination par `TacticalBattalionReinforcementCommandSystem` et `TacticalReactionExecutionState`.
+`TacticalHourlyCombatOrchestrator` expose `EnableAutomaticBattalionWithdrawals(EngagementBattleBuildResult)`, appelle `EvaluateHour` en fin de `Run(long hour)` juste après l’approbation des renforts, et publie `LastBattalionWithdrawalPhase` ainsi que `GetBattalionWithdrawalStatus(Battalion)`. `EngagementSystem.AttachPreparedTacticalBattle` appelle automatiquement `EngagementBattleBuilder.AssignInitialBattalionMissions(built)` et `EnableAutomaticBattalionWithdrawals(built)` lorsque `settings.EnableAutomaticReinforcements` est actif, tout en préservant les appels sans mouvement ou sans renfort automatique.
 
-`EngagementBattleBuilder.AssignInitialBattalionMissions` fournit l’attribution générique hors scénario : elle parcourt les bataillons déployés par référence, collecte les grands secteurs réels de leurs compagnies `FrontLine` dans `built.Layout`, laisse les bataillons sans première ligne à `Unassigned`, puis n’applique `SetPriorityGrandSectors` qu’après validation complète de toute la bataille.
+`TacticalAdvancePlaytest` supprime `PrepareMissions` (missions sur case unique et pré-calcul figé des places arrière) et toute logique décisionnelle dans `UpdateMission`, pour ne conserver qu’un adaptateur de vue (`BattalionViewRow` + `SyncBattalionEvents`) lisant les phases publiées par l’orchestrateur. Pour correspondre à l’évaluation par grand secteur (1a), la rencontre Azur–Ambre place les deux compagnies de front d’Ambre 1 sur des cases voisines non boisées face aux deux compagnies de front d’Azur 1 (avec `FacingDegrees` orienté vers le vis-à-vis) et affaiblit les deux compagnies de front d’Azur 1 dans la variante « Azur éprouvé ». `TacticalBattleWindow` reste inchangé.
 
 **Tests ajoutés et raison d’être**
 
 | Test | Raison d’être |
 |---|---|
-| `GrandSectorMissionAggregatesAllFrontLineCompaniesInSector` | Vérifier l’agrégation de toutes les compagnies de front d’un même grand secteur et l’exclusion d’une compagnie déplacée hors du grand secteur. |
-| `GrandSectorEvaluateSectorsKeepsPerCellReadiness` | Vérifier que `EvaluateSectors` marque toutes les cases de la mission tout en conservant la capacité propre à chaque tranche de 200 m. |
-| `GrandSectorReinforcementTargetsWeakestFrontCellAndJoinsReadiness` | Vérifier l’envoi du renfort vers la tranche de 200 m la plus affaiblie, le départage déterministe à égalité, le contenu de `AffectedFrontline` et la remontée de capacité à l’arrivée. |
-| `GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange` | Vérifier la continuité des compteurs lorsque la tranche faible change dans le même grand secteur et leur réinitialisation lors d’un changement de grand secteur à ancre égale. |
-| `AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned` | Vérifier l’attribution générique par référence sur deux divisions de même identifiant de bataillon et le maintien des bataillons de réserve à `Unassigned`. |
-| `GrandSectorMissionRejectsInvalidInputsWithoutMutation` | Vérifier le rejet sans mutation partielle d’un layout étranger, d’un grand secteur absent, d’une liste vide, d’une ancre hors zone et d’une case hors layout dans `AssignInitialBattalionMissions`. |
+| `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` | Prouver hors `TacticalAdvancePlaytest` l’attribution automatique des missions de grand secteur, l’attente du renfort en transit, les deux heures post-arrivée, le décrochage collectif et son achèvement en zone arrière. |
+| `PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve` | Vérifier la remise à zéro du compteur sur amélioration, le décrochage immédiat sans réserve et l’attente sans blocage lorsqu’une compagnie est encore en transit. |
+| `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` | Vérifier le contournement dynamique d’une case arrière nouvellement occupée, le respect de la zone arrière du camp et la publication unique de l’état `Blocked`. |
 ```

@@ -667,10 +667,10 @@ public sealed class EngagementBattleAttachmentTests
         var battalion = AzureOne(demo).ParentDivision!.Battalions[1];
         var units = built.Battle.GetBattalionDeployments(battalion);
         var reserve = units.Single(d => d.Role == CompanyDeploymentRole.Reserve);
-        var sector = units.First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector;
-        Relocate(built, reserve, sector);
-        reserve.ApplyMovementArrival(sector, CompanyDeploymentRole.FrontLine);
-        SetCriticalSector(built.Battle, battalion, sector);
+        var fronts = units.Where(d => d.Role == CompanyDeploymentRole.FrontLine).ToArray();
+        Relocate(built, reserve, fronts[0].Sector);
+        reserve.ApplyMovementArrival(fronts[0].Sector, CompanyDeploymentRole.FrontLine);
+        foreach (var unit in units) unit.Company.Cohesion = 0;
         demo.Advance();
         Assert.DoesNotContain(units, d => d.IsInTransit);
         demo.Advance();
@@ -689,9 +689,11 @@ public sealed class EngagementBattleAttachmentTests
         var execution = hour.ReactionExecution!;
         var order = Assert.Single(execution.PendingMovements);
         var battalion = AzureOne(demo);
-        var sector = hour.Battle.GetBattalionDeployments(battalion)
-            .First(d => d.Role == CompanyDeploymentRole.FrontLine).Sector;
-        SetCriticalSector(hour.Battle, battalion, sector);
+        foreach (var unit in hour.Battle.GetBattalionDeployments(battalion)
+            .Where(d => d.Role == CompanyDeploymentRole.FrontLine))
+        {
+            unit.Company.Cohesion = 0;
+        }
         demo.Advance();
         demo.Advance();
         Assert.Same(order, Assert.Single(execution.PendingMovements));
@@ -862,21 +864,33 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(32, before.Count);
         Assert.Equal(16, before.Count(m => m.SameDivision));
         Assert.DoesNotContain(before, m => m.Involved);
-        var change = Assert.Single(original.Zip(before), pair => pair.First != pair.Second);
-        Assert.False(change.First.SameDivision);
-        Assert.False(change.Second.SameDivision);
+        var changes = original.Zip(before).Where(pair => pair.First != pair.Second).ToArray();
+        Assert.Equal(2, changes.Length);
+        Assert.All(changes, pair =>
+        {
+            Assert.False(pair.First.SameDivision);
+            Assert.False(pair.Second.SameDivision);
+        });
         Assert.Equal(control.Tracking.Destination, demo.Tracking.Destination);
 
         control.Advance();
         demo.Advance();
         Assert.Null(control.LastEncounter);
         Assert.DoesNotContain(control.CaptureOverview().Markers, m => m.Involved);
-        // Témoin pour cette graine. Les deux divisions agissent, sans perte à H1.
-        var side = new TacticalSideReport(1, 1, 0, 0, 1600);
-        Assert.Equal(new TacticalEncounterReport(1, side, side), demo.LastEncounter);
+        // Les deux compagnies de front de chaque 1er bataillon agissent dès H1 et l'effectif concorde avec les pertes.
+        var encounter = Assert.IsType<TacticalEncounterReport>(demo.LastEncounter);
+        Assert.Equal(1L, encounter.Hour);
+        Assert.Equal(2, encounter.Azure.ActiveCompanies);
+        Assert.Equal(2, encounter.Azure.Salvos);
+        Assert.Equal(1600 - encounter.Azure.Killed - encounter.Azure.Wounded, encounter.Azure.Available);
+        Assert.Equal(2, encounter.Amber.ActiveCompanies);
+        Assert.Equal(2, encounter.Amber.Salvos);
+        Assert.Equal(1600 - encounter.Amber.Killed - encounter.Amber.Wounded, encounter.Amber.Available);
         var actors = demo.CaptureOverview().Markers.Where(m => m.Involved).ToArray();
-        Assert.Single(actors, m => m.SameDivision);
-        Assert.Equal(change.Second.Position, Assert.Single(actors, m => !m.SameDivision).Position);
+        Assert.Equal(2, actors.Count(m => m.SameDivision));
+        Assert.Equal(
+            changes.Select(c => c.Second.Position).OrderBy(p => p.XMeters).ThenBy(p => p.YMeters).ToArray(),
+            actors.Where(m => !m.SameDivision).Select(m => m.Position).OrderBy(p => p.XMeters).ThenBy(p => p.YMeters).ToArray());
         Assert.DoesNotContain(actors, m => m.IsTracked);
         Assert.DoesNotContain(before, m => m.Involved);
     }
@@ -892,8 +906,8 @@ public sealed class EngagementBattleAttachmentTests
             replay.Advance();
             var report = Assert.IsType<TacticalEncounterReport>(first.LastEncounter);
             Assert.Equal(hour, report.Hour);
-            Assert.Equal(1, report.Azure.Salvos);
-            Assert.Equal(1, report.Amber.Salvos);
+            Assert.Equal(2, report.Azure.Salvos);
+            Assert.Equal(2, report.Amber.Salvos);
             Assert.Equal(report, replay.LastEncounter);
             Assert.Equal(first.CaptureOverview().Markers.ToArray(), replay.CaptureOverview().Markers.ToArray());
         }
@@ -2095,6 +2109,280 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Throws<InvalidOperationException>(() =>
             EngagementBattleBuilder.AssignInitialBattalionMissions(built));
         Assert.Null(battle.BattalionAssessments.Evaluate(battalion, profile).PrioritySector);
+    }
+
+   [Fact]
+    public void PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 500));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        var profile = orchestrator.BattalionAssessmentProfile!;
+
+        // Missions de grand secteur déjà assignées automatiquement dès l'attachement (hors scénario).
+        var first = scenario.First.Battalions[0];
+        var second = scenario.Second.Battalions[0];
+        Assert.NotEmpty(battle.BattalionAssessments.Evaluate(first, profile).PriorityGrandSectorIds);
+        Assert.NotEmpty(battle.BattalionAssessments.Evaluate(second, profile).PriorityGrandSectorIds);
+
+        var units = battle.GetBattalionDeployments(first);
+        var reserve = Assert.Single(units, d => d.Role == CompanyDeploymentRole.Reserve);
+        var nonReserve = units.Where(d => !ReferenceEquals(d, reserve)).ToArray();
+
+        // Maintenir le front et la réserve à 0 pour forcer un renfort insuffisant.
+        void Exhaust() { foreach (var u in units) u.Company.Cohesion = 0; }
+        Exhaust();
+
+        engine.Tick(); // 1re heure critique
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Idle, orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Empty(orchestrator.LastBattalionWithdrawalPhase!.Transitions);
+
+        Exhaust();
+        engine.Tick(); // 2e heure critique -> rupture + renfort approuvé
+        Assert.Equal(TacticalBattalionWithdrawalStatus.WaitingReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.ReinforcementApproved);
+        Assert.True(reserve.IsInTransit);
+        Assert.All(nonReserve, d => Assert.False(d.IsInTransit));
+
+        // Pendant le trajet du renfort (distance > 500 m), aucun décrochage ne démarre.
+        Exhaust();
+        engine.Tick();
+        Assert.True(reserve.IsInTransit);
+        Assert.Equal(TacticalBattalionWithdrawalStatus.WaitingReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.All(nonReserve, d => Assert.False(d.IsInTransit));
+
+        // Avancer jusqu'à l'arrivée effective du renfort.
+        for (int i = 0; i < 20 && reserve.IsInTransit; i++)
+        {
+            Exhaust();
+            engine.Tick();
+        }
+        Assert.False(reserve.IsInTransit);
+        Assert.Equal(CompanyDeploymentRole.FrontLine, reserve.Role);
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.ReinforcementArrived);
+        Assert.All(units, d => Assert.False(d.IsInTransit));
+
+        // 1re nouvelle heure critique après arrivée : pas encore de décrochage.
+        Exhaust();
+        engine.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.All(units, d => Assert.False(d.IsInTransit));
+
+        // 2e nouvelle heure critique : décrochage collectif automatique.
+        Exhaust();
+        engine.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalStarted);
+        Assert.All(units, d => Assert.True(d.IsInTransit));
+        Assert.Null(battle.BattalionAssessments.Evaluate(first, profile).PrioritySector);
+
+        // Arrivée collective en zone arrière.
+        for (int i = 0; i < 30 && units.Any(d => d.IsInTransit); i++)
+            engine.Tick();
+
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Completed,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, first)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalCompleted);
+        var rearIds = built.InitialZones!.EnteringRearSectorIds.ToHashSet();
+        Assert.Equal(units.Count, units.Select(d => d.Sector).Distinct().Count());
+        foreach (var unit in units)
+        {
+            Assert.Equal(CompanyDeploymentRole.Reserve, unit.Role);
+            Assert.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(unit.Sector)).Id, rearIds);
+        }
+    }
+
+    [Fact]
+    public void PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+
+        // First : renfort en 1 h, puis 1 h critique, puis remontée >= 30, puis 1 h critique (insuffisant), puis 2e h -> repli.
+        var first = scenario.First.Battalions[0];
+        var firstUnits = battle.GetBattalionDeployments(first);
+        void SetFirst(double c) { foreach (var u in firstUnits) u.Company.Cohesion = c; }
+        SetFirst(0);
+
+        // Second : sans réserve disponible, mais avec une compagnie déjà en transit -> bloque jusqu'à fin du transit.
+        var second = scenario.Second.Battalions[0];
+        var secondUnits = battle.GetBattalionDeployments(second);
+        var secondReserve = Assert.Single(secondUnits, d => d.Role == CompanyDeploymentRole.Reserve);
+        var secondFront = secondUnits.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, secondReserve, secondFront.Sector);
+        secondReserve.ApplyMovementArrival(secondFront.Sector, CompanyDeploymentRole.FrontLine);
+        void SetSecond(double c) { foreach (var u in secondUnits) u.Company.Cohesion = c; }
+        SetSecond(0);
+
+        engine.Tick(); // H2 : 1re heure critique pour First et Second
+        SetFirst(0);
+        SetSecond(0);
+        // Mettre une compagnie de Second en transit manuel pour tester le refus pendant transit.
+        var neighbor = battle.Battlefield.GetNeighbors(secondFront.Sector)
+            .First(s => !ReferenceEquals(s, secondFront.Sector));
+        Assert.True(orchestrator.TryOrderAdvance(second, secondFront, neighbor, engine.Clock.CurrentHour));
+
+        engine.Tick(); // H3 : First engage sa réserve ; Second est en transit donc ne décroche pas encore (fin du transit au début de H3)
+        // Vérifier le cas immédiat sans réserve sur une autre bataille propre.
+        SetFirst(0);
+        engine.Tick(); // H4 : arrivée réserve de First (ObservingAfterReinforcement)
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+
+        SetFirst(0);
+        engine.Tick(); // H5 : 1re heure critique post-renfort
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+
+        SetFirst(40); // Remontée >= 30 (reste RuptureConfirmed par hystérésis) -> remet le compteur à 0
+        engine.Tick(); // H6
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+
+        SetFirst(0);
+        engine.Tick(); // H7 : 1re nouvelle heure critique seulement -> pas encore de décrochage
+        Assert.Equal(TacticalBattalionWithdrawalStatus.ObservingAfterReinforcement,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+
+        SetFirst(0);
+        engine.Tick(); // H8 : 2e nouvelle heure critique -> décrochage démarre
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+
+        // Cas sans réserve + transit : tester séparation nette sur une seconde instance.
+        var engine2 = new SimulationEngine();
+        var scenario2 = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine2);
+        var built2 = scenario2.System.AttachPreparedTacticalBattle(
+            Prepare(scenario2), new TacticalReactionMovementProfile(metersPerHour: 100));
+        var orch2 = RegisteredHour(scenario2.System, scenario2.Battle).Orchestrator;
+        var b1 = scenario2.First.Battalions[0];
+        var u1 = built2.Battle.GetBattalionDeployments(b1);
+        var r1 = Assert.Single(u1, d => d.Role == CompanyDeploymentRole.Reserve);
+        var f1 = u1.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built2, r1, f1.Sector);
+        r1.ApplyMovementArrival(f1.Sector, CompanyDeploymentRole.FrontLine);
+
+        var b2 = scenario2.Second.Battalions[0];
+        var u2 = built2.Battle.GetBattalionDeployments(b2);
+        var r2 = Assert.Single(u2, d => d.Role == CompanyDeploymentRole.Reserve);
+        var f2 = u2.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built2, r2, f2.Sector);
+        r2.ApplyMovementArrival(f2.Sector, CompanyDeploymentRole.FrontLine);
+
+        foreach (var u in u1) u.Company.Cohesion = 0;
+        foreach (var u in u2) u.Company.Cohesion = 0;
+        engine2.Tick(); // 1re heure critique
+
+        // b2 a une compagnie en transit lent (200 m à 100 m/h = 2 h), donc encore en transit à la 2e heure critique.
+        var dest2 = built2.Battle.Battlefield.GetNeighbors(f2.Sector)
+            .First(s => !ReferenceEquals(s, f2.Sector));
+        Assert.True(orch2.TryOrderAdvance(b2, f2, dest2, engine2.Clock.CurrentHour));
+
+        foreach (var u in u1) u.Company.Cohesion = 0;
+        foreach (var u in u2) u.Company.Cohesion = 0;
+        engine2.Tick(); // 2e heure critique : b1 décroche immédiatement, b2 attend la fin du transit sans passer Blocked !
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing, orch2.GetBattalionWithdrawalStatus(b1));
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Idle, orch2.GetBattalionWithdrawalStatus(b2));
+        Assert.True(f2.IsInTransit);
+
+        // Dès que le transit de f2 se termine, b2 (toujours critique) décroche enfin.
+        foreach (var u in u2) u.Company.Cohesion = 0;
+        engine2.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing, orch2.GetBattalionWithdrawalStatus(b2));
+    }
+
+    [Fact]
+    public void PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+
+        var first = scenario.First.Battalions[0];
+        var units = battle.GetBattalionDeployments(first);
+        var reserve = Assert.Single(units, d => d.Role == CompanyDeploymentRole.Reserve);
+        var front = units.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, reserve, front.Sector);
+        reserve.ApplyMovementArrival(front.Sector, CompanyDeploymentRole.FrontLine);
+
+        // Un renfort ami vient occuper dynamiquement la case arrière la plus proche de l'origine de repli.
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
+        engine.Tick(); // Admission du renfort + H2
+        var blocker = Assert.Single(battle.GetBattalionDeployments(reinforcement.Battalions[0]));
+        var rearIds = built.InitialZones!.EnteringRearSectorIds.ToHashSet();
+        var originPoint = built.Layout.GetCellCenter(units[0].Sector);
+        int nearestRearCell = built.Layout.CellIndices
+            .Where(cell => rearIds.Contains(built.Layout.Partition.GetSectorOfCell(cell).Id))
+            .OrderBy(cell => built.Layout.GetCellCenter(built.Layout.GetSector(cell)).HorizontalDistanceTo(originPoint))
+            .ThenBy(cell => cell).First();
+        var occupiedRearSector = built.Layout.GetSector(nearestRearCell);
+        Relocate(built, blocker, occupiedRearSector);
+
+        // Vider Second pour forcer un refus dans TryWithdrawBattalion -> Blocked.
+        var second = scenario.Second.Battalions[0];
+        var secondUnits = battle.GetBattalionDeployments(second);
+        var secondReserve = Assert.Single(secondUnits, d => d.Role == CompanyDeploymentRole.Reserve);
+        var secondFront = secondUnits.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, secondReserve, secondFront.Sector);
+        secondReserve.ApplyMovementArrival(secondFront.Sector, CompanyDeploymentRole.FrontLine);
+        foreach (var u in secondUnits)
+        {
+            double depth = battle.PersonnelExposure.Get(u).ExposedDepthMeters;
+            EngagementBattleTestScenario.Empty(u.Company);
+            battle.PersonnelExposure.Set(u, new TacticalPersonnelExposure(0, 0, 0, depth));
+        }
+
+        foreach (var u in units) u.Company.Cohesion = 0;
+        engine.Tick(); // H3 : 1re heure critique pour First et Second
+        foreach (var u in units) u.Company.Cohesion = 0;
+        engine.Tick(); // H4 : 2e heure critique -> First décroche en évitant blocker ; Second est Blocked.
+
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing,
+            orchestrator.GetBattalionWithdrawalStatus(first));
+        var pending = orchestrator.ReactionExecution!.PendingMovements
+            .Where(m => ReferenceEquals(m.Company.Company.ParentBattalion, first)).ToArray();
+        Assert.Equal(units.Count, pending.Length);
+        Assert.DoesNotContain(pending, m => ReferenceEquals(m.Destination, occupiedRearSector));
+        Assert.All(pending, m => Assert.Contains(
+            built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(m.Destination)).Id, rearIds));
+
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Blocked,
+            orchestrator.GetBattalionWithdrawalStatus(second));
+        Assert.Contains(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, second)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalBlocked);
+
+        // À l'heure suivante, Blocked ne réémet pas la transition.
+        engine.Tick();
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Blocked,
+            orchestrator.GetBattalionWithdrawalStatus(second));
+        Assert.DoesNotContain(orchestrator.LastBattalionWithdrawalPhase!.Transitions,
+            t => ReferenceEquals(t.Battalion, second)
+                && t.Kind == TacticalBattalionWithdrawalTransitionKind.WithdrawalBlocked);
     }
 
     private static Division StartReinforcement(

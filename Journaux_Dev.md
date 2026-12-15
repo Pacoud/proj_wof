@@ -9393,7 +9393,7 @@ Dans `TacticalHourlyCombatOrchestrator.Run(long hour)`, l’ancien calcul `phase
 | `RankZeroConsecutiveHourKilledStreamsAreWeaklyCorrelated` | Détecter sur 100 000 paires d’heures consécutives toute réapparition du chevauchement par pas `Gamma` sur le flux `Target0.Killed`. |
 | `RunPassesHashedPhaseSeedsToPersonnelAndEffectPhases` | Confirmer de bout en bout que `Run` transmet bien les deux graines hachées distinctes et variables selon l’heure aux phases stockées dans `DirectFire`. |
 
-# COMMIT #
+# COMMIT 4765bacecaf5da9806f5ac2a03c1cb315c3b6c9e #
 **Étape 1a — Missions de bataillon par grand secteur**
 
 Le moteur n’évaluait jusqu’ici la mission d’un bataillon que sur une seule case hexagonale de 200 m (`BattleSector`), ce qui écartait ses autres compagnies de première ligne placées dans le même grand secteur. Cette itération introduit les missions de bataillon à l’échelle du grand secteur (~1,4 km) tout en gardant la gestion des compagnies à l’échelle de la tranche de 200 m.
