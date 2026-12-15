@@ -519,22 +519,30 @@ public sealed class EngagementBattleAttachmentTests
     public void EncounterMissionsUseEightActualFronts()
     {
         using var demo = TacticalPlaytestFactory.CreateProvincePlaytest(true);
-        var battle = BuiltFor(demo).Battle;
+        var built = BuiltFor(demo);
+        var battle = built.Battle;
         Assert.Empty(demo.Events);
         Assert.Equal(8, demo.Battalions.Count);
         Assert.Equal(4, demo.Battalions.Count(b => b.Azure));
         Assert.All(demo.Battalions, b => Assert.NotNull(b.Priority));
         demo.Advance();
+        var orchestrator = ReadField<TacticalHourlyCombatOrchestrator>(demo, "_orchestrator");
         var reports = battle.BattalionReactions.LastPhase!.Battalions;
         Assert.Equal(8, reports.Count);
         foreach (var r in reports)
         {
-            var front = battle.GetBattalionDeployments(r.Battalion)
-                .First(d => d.Role == CompanyDeploymentRole.FrontLine);
-            Assert.Same(front.Sector, r.Sector);
+            var fronts = battle.GetBattalionDeployments(r.Battalion)
+                .Where(d => d.Role == CompanyDeploymentRole.FrontLine).ToArray();
+            var expectedGrands = fronts
+                .Select(d => built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(d.Sector)).Id)
+                .Distinct().Order().ToArray();
+            var assessment = Assert.Single(orchestrator.LastBattalionAssessments,
+                a => ReferenceEquals(a.Battalion, r.Battalion));
+            Assert.Same(fronts[0].Sector, r.Sector);
+            Assert.Equal(expectedGrands, assessment.PriorityGrandSectorIds);
             bool azure = ReferenceEquals(r.Battalion.ParentDivision, AzureOne(demo).ParentDivision);
             var view = Assert.Single(demo.Battalions, b => b.Azure == azure && b.Name == r.Battalion.Name);
-            Assert.Equal(front.Sector.Name, view.Priority);
+            Assert.Equal(fronts[0].Sector.Name, view.Priority);
             Assert.Equal(r.SectorReadiness, view.Readiness);
         }
     }

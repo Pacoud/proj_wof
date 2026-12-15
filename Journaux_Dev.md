@@ -9416,3 +9416,24 @@ Le moteur n’évaluait jusqu’ici la mission d’un bataillon que sur une seul
 | `GrandSectorReactionTrackingStaysStableWithinMissionAndResetsOnSectorChange` | Vérifier la continuité des compteurs lorsque la tranche faible change dans le même grand secteur et leur réinitialisation lors d’un changement de grand secteur à ancre égale. |
 | `AssignInitialBattalionMissionsCoversFrontBattalionsAndLeavesReserveUnassigned` | Vérifier l’attribution générique par référence sur deux divisions de même identifiant de bataillon et le maintien des bataillons de réserve à `Unassigned`. |
 | `GrandSectorMissionRejectsInvalidInputsWithoutMutation` | Vérifier le rejet sans mutation partielle d’un layout étranger, d’un grand secteur absent, d’une liste vide, d’une ancre hors zone et d’une case hors layout dans `AssignInitialBattalionMissions`. |
+
+# COMMIT bd2570cb9ae05b187af0b1b3f04a1f6c063be865 #
+**Étape 1b — Missions génériques et décrochage collectif dans le moteur**
+
+Jusqu’ici, l’attribution initiale des missions de bataillon et le déclenchement du décrochage collectif après échec d’un renfort vivaient encore dans le scénario de débogage `TacticalAdvancePlaytest`. Cette itération rapatrie dans le moteur générique les trois seules briques absentes — sans dupliquer les mécanismes existants — et retire le code remplacé du scénario.
+
+**Règle et modifications**
+
+`TacticalBattalionWithdrawalCommandSystem` est introduit dans le moteur tactique (symétrique à `TacticalBattalionReinforcementCommandSystem`). Il suit par bataillon (par référence) les renforts approuvés, observe deux nouvelles heures consécutives sous `RiskThreshold` après l’arrivée effective d’un renfort (remise à zéro sur amélioration, déclenchement immédiat en rupture confirmée sans réserve disponible hors transit), sélectionne dynamiquement des cases arrière libres dans la zone arrière du camp, puis délègue toute validation et exécution atomique à `TacticalReactionExecutionState.TryWithdrawBattalion`. Pour tenir la montée en charge sur des milliers de compagnies, `EvaluateHour` traite chaque bataillon calme en temps constant $O(1)$ (aucun parcours d’unités ni de grille), construit paresseusement les index de déploiements et d’occupation au plus une fois par heure en cas de crise, et parcourt les grands secteurs arrière (~37 cases chacun) par distance croissante plutôt que toute la province.
+
+`TacticalHourlyCombatOrchestrator` expose `EnableAutomaticBattalionWithdrawals(EngagementBattleBuildResult)`, appelle `EvaluateHour` en fin de `Run(long hour)` juste après l’approbation des renforts, et publie `LastBattalionWithdrawalPhase` ainsi que `GetBattalionWithdrawalStatus(Battalion)`. `EngagementSystem.AttachPreparedTacticalBattle` appelle automatiquement `EngagementBattleBuilder.AssignInitialBattalionMissions(built)` et `EnableAutomaticBattalionWithdrawals(built)` lorsque `settings.EnableAutomaticReinforcements` est actif, tout en préservant les appels sans mouvement ou sans renfort automatique.
+
+`TacticalAdvancePlaytest` supprime `PrepareMissions` (missions sur case unique et pré-calcul figé des places arrière) et toute logique décisionnelle dans `UpdateMission`, pour ne conserver qu’un adaptateur de vue (`BattalionViewRow` + `SyncBattalionEvents`) lisant les phases publiées par l’orchestrateur. Pour correspondre à l’évaluation par grand secteur (1a), la rencontre Azur–Ambre place les deux compagnies de front d’Ambre 1 sur des cases voisines non boisées face aux deux compagnies de front d’Azur 1 (avec `FacingDegrees` orienté vers le vis-à-vis) et affaiblit les deux compagnies de front d’Azur 1 dans la variante « Azur éprouvé ». `TacticalBattleWindow` reste inchangé.
+
+**Tests ajoutés et raison d’être**
+
+| Test | Raison d’être |
+|---|---|
+| `PreparedBattleAutomaticallyAssignsGrandSectorMissionsAndWithdrawsAfterFailedReinforcement` | Prouver hors `TacticalAdvancePlaytest` l’attribution automatique des missions de grand secteur, l’attente du renfort en transit, les deux heures post-arrivée, le décrochage collectif et son achèvement en zone arrière. |
+| `PreparedBattleWithdrawalResetsAfterRecoveryAndTriggersImmediatelyWithoutReserve` | Vérifier la remise à zéro du compteur sur amélioration, le décrochage immédiat sans réserve et l’attente sans blocage lorsqu’une compagnie est encore en transit. |
+| `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` | Vérifier le contournement dynamique d’une case arrière nouvellement occupée, le respect de la zone arrière du camp et la publication unique de l’état `Blocked`. |
