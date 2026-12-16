@@ -195,6 +195,7 @@ Tout ce qui suit est un calcul pur, ou la construction d'objets neufs. Rien n'es
 | Exposition : 25 %, minimum 1, 0 à l'abri | `EngagementBattleBuilder` | Reprise du benchmark de densité, pas de données historiques ; minimum validé en 3e.1b |
 | Protection des groupes : 90 % d'interception d'abri, 300 m de profondeur arrière, 90 % de défilement | `TacticalDefenseProfile` | Valeurs provisoires de l'itération à trois groupes, sans calibrage |
 | Tirage du camp qui fait face | `EngagementDeploymentZones` | `DeterministicRandom.Hash(ProvinceSeed, « FACE », heure de début)` ; arbitrage sans sens militaire |
+| Délais montants d’état ami (Courier) : 20 min C→B, 25 min B→R, 30 min R→D, 55 min B→D sans régiment | `TacticalCommandCommunicationProfile` | Valeurs provisoires de l’Étape 2a (sans avantage artificiel au saut d’exception) |
 
 ### Réglages du combat horaire (3e.2a)
 
@@ -305,9 +306,16 @@ La vue de débogage conserve les bilans horaires et ajoute les pertes cumulées,
 
 En Étape 1b, lorsque `EngagementSystem.AttachPreparedTacticalBattle` active le mouvement tactique et les renforts automatiques, le moteur attribue automatiquement les missions de grand secteur et active `TacticalBattalionWithdrawalCommandSystem` en fin d’heure dans `TacticalHourlyCombatOrchestrator.Run`. Ce service suit les renforts approuvés, compte deux nouvelles heures consécutives sous `RiskThreshold` après arrivée (ou décroche immédiatement en rupture confirmée sans réserve disponible hors transit), choisit dynamiquement les cases arrière libres grand secteur par grand secteur (~37 cases, coût $O(1)$ par bataillon calme) et délègue le mouvement collectif à `TacticalReactionExecutionState.TryWithdrawBattalion`. `TacticalAdvancePlaytest` ne pilote plus ni les missions ni le décrochage et se limite à un adaptateur de lecture ; la rencontre place les deux compagnies de front d’Ambre 1 face aux deux compagnies de front d’Azur 1.
 
+**Commandement divisionnaire, initiative locale et retraite progressive (arbitrages du 16 décembre 2026, Étape 2 à planifier dans l’ordre 2a → 2b → 2c).**
+- **Initiative des échelons subordonnés.** L’absence d’ordre concret émanant de la division ne bloque jamais les compagnies, bataillons ni régiments : chaque échelon conserve sa capacité à agir de son propre chef sur son périmètre (tranche de 200 m, grand secteur, coordination régimentaire).
+- **Chaîne de remontée événementielle (2a).** Les rapports d’état remontent selon la chaîne `Compagnie → Bataillon → Régiment → Division`, avec délai de transmission et traitement strictement événementiel ($O(\text{changements})$ pour tenir des milliers de compagnies sans surcoût sur les unités calmes). Un saut direct (par exemple `Bataillon → Division` sans régiment affecté) est admis pour tout échelon absent, mais doit rester un cas d’exception et non la norme.
+- **Décision de retraite divisionnaire et déplacement progressif (2b).** Le QG divisionnaire décide de la retraite sur la base de ce qu’il sait lorsque ses bataillons ont tous décroché et sont hors de combat. La retraite divisionnaire est un **déplacement progressif** (jamais une disparition instantanée hors de la province).
+- **Encerclement sans sortie sûre (2b).** Si aucune province voisine amie sûre n’existe, la division reste engagée sur place et tente de se replier dans un secteur ; les suites d’encerclement (tenue, percée, reddition) seront déclinées ultérieurement.
+- **Ordre des travaux.** **2a** (remontée événementielle datée vers le QG) → **2b** (décision autonome de retraite et départ progressif généralisé) → **2c** (`Division.Organization` dérivée et règles d’attribution de province par la jauge).
+
 **Questions à trancher avant 3e.5**
 1. **Refus et retrait de Legacy.** Un refus renvoie l'engagement au combat Legacy. Pour chaque raison (`LegacyResources`, `NoCompanies`, `NoEntryBorder`, `BattlefieldTooShallow`, `ParticipantWithoutSide`) : peut-elle se produire dans un scénario hiérarchique ? Si oui, que devient l'engagement une fois Legacy retiré ?
-2. **Fin d'engagement.** Hors du cas explicite de la rencontre, comment généraliser l’ordre de retraite et quelle décision le QG divisionnaire prend-il à partir de ses rapports, notamment quand tous ses bataillons ont décroché ? Qui attribue la province d’après la jauge ? Ces questions restent à traiter avant le retrait de Legacy.
+2. **Fin d'engagement.** Les principes de la retraite autonome du QG et de l’encerclement sont arrêtés ci-dessus (16 décembre 2026) ; restent ouverts le détail du déplacement progressif pendant la retraite et la règle d’attribution de la province d’après la jauge (Étape 2c), à trancher avant le retrait de Legacy.
 3. **Plusieurs engagements dans une même province.** Il y a un seul engagement de province à la fois, mais autant de rencontres sur liaison que l'on veut peuvent se jouer dans la même grille, avec des champs de bataille séparés sur les mêmes cases : leurs compagnies ne se verraient pas. Cela contredit « une bataille = une province ». Options : fusion en une seule bataille, interdiction, autre.
 
 ## 9. Limites connues

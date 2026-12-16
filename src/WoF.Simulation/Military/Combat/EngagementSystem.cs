@@ -419,6 +419,8 @@ public sealed class EngagementSystem
         foreach (var placement in placements)
             EngagementBattleBuilder.PlacePreparedCompany(built, placement);
 
+        registration?.Orchestrator.CommandStatus?.RegisterDivisionLinks(candidate);
+
         ClearReinforcementWait(candidate);
     }
 
@@ -1818,6 +1820,8 @@ public sealed class EngagementSystem
             EngagementBattleBuilder.AssignInitialBattalionMissions(built);
             orchestrator.EnableAutomaticBattalionWithdrawals(built);
         }
+
+        orchestrator.EnableDefaultCommandStatusReporting();
         
         // Le même contrôle garde la mémoire des prises entre les heures.
         var control = new TacticalSectorOccupationControl(built.Map, _diplomacy);

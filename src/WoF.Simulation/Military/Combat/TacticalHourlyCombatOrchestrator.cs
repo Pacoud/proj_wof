@@ -167,6 +167,40 @@ internal sealed class TacticalHourlyCombatOrchestrator
             new TacticalBattalionWithdrawalCommandSystem(built, ReactionExecution);
     }
     
+        private TacticalCommandStatusRelay? _commandStatusRelay;
+
+    internal TacticalCommandStatusRelay? CommandStatus => _commandStatusRelay;
+
+    internal TacticalCommandStatusPhaseResult? LastCommandStatusPhase =>
+        _commandStatusRelay?.LastPhase;
+
+    internal void EnableCommandStatusReporting(TacticalCommandStatusRelay relay)
+    {
+        ArgumentNullException.ThrowIfNull(relay);
+
+        if (_lastCompletedHour is not null)
+            throw new InvalidOperationException(
+                "Command status reporting must be enabled before the first tactical hour.");
+
+        if (!ReferenceEquals(relay.Battle, _battle))
+            throw new InvalidOperationException(
+                "Command status relay must belong to the same battle.");
+
+        _commandStatusRelay = relay;
+    }
+
+    internal TacticalCommandStatusRelay EnableDefaultCommandStatusReporting(
+        TacticalCommandCommunicationProfile? profile = null)
+    {
+        if (_lastCompletedHour is not null)
+            throw new InvalidOperationException(
+                "Command status reporting must be enabled before the first tactical hour.");
+
+        var relay = TacticalCommandStatusRelay.CreateDefault(_battle, profile);
+        _commandStatusRelay = relay;
+        return relay;
+    }
+
     private readonly Func<
         Battalion,
         IReadOnlyList<BattleSector>,
@@ -891,7 +925,23 @@ internal sealed class TacticalHourlyCombatOrchestrator
                     _settings.BattalionAssessment!);
         }
 
+        if (_commandStatusRelay is not null)
+        {
+            _commandStatusRelay.ProcessHour(
+                hour,
+                casualties,
+                cohesionPhase,
+                LastMovementPhase,
+                ReactionExecution?.PendingMovements,
+                LastBattalionAssessments,
+                reactionPhase,
+                LastBattalionWithdrawalPhase,
+                GetBattalionWithdrawalStatus,
+                _settings.BattalionAssessment);
+        }
+
         return result;
+
     }
 
 

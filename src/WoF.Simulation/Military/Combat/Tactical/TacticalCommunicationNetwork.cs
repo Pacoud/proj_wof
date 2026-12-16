@@ -80,6 +80,13 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
 
     private int _nextNodeId = 1;
     private int _nextLinkId = 1;
+    private int _indexedDeploymentCount;
+
+    private readonly HashSet<Battalion> _deployedBattalions =
+        new(ReferenceEqualityComparer.Instance);
+
+    private readonly HashSet<Regiment> _deployedRegiments =
+        new(ReferenceEqualityComparer.Instance);
 
     public long Version { get; private set; }
 
@@ -109,14 +116,12 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
         Battalion battalion)
     {
         ArgumentNullException.ThrowIfNull(battalion);
+        EnsureDeploymentIndexCurrent();
 
         if (battalion.ParentDivision is null
             || !_battle.Engagement.Participants.Contains(
                 battalion.ParentDivision)
-            || !_battle.Deployments.Any(d =>
-                ReferenceEquals(
-                    d.Company.ParentBattalion,
-                    battalion)))
+            || !_deployedBattalions.Contains(battalion))
         {
             throw new InvalidOperationException(
                 "Battalion is outside this battle.");
@@ -131,16 +136,42 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
         Regiment regiment)
     {
         ArgumentNullException.ThrowIfNull(regiment);
+        EnsureDeploymentIndexCurrent();
 
         if (regiment.ParentDivision is null
             || !_battle.Engagement.Participants.Contains(regiment.ParentDivision)
-            || !_battle.Deployments.Any(deployment => ReferenceEquals(
-                deployment.Company.ParentBattalion?.ParentRegiment, regiment)))
+            || !_deployedRegiments.Contains(regiment))
         {
             throw new InvalidOperationException("Regiment is outside this battle.");
         }
 
         return GetOrCreate(regiment, TacticalCommunicationNodeKind.Regiment);
+    }
+
+    internal bool HasNode(object formation)
+    {
+        ArgumentNullException.ThrowIfNull(formation);
+        return _nodes.ContainsKey(formation);
+    }
+
+    private void EnsureDeploymentIndexCurrent()
+    {
+        var deployments = _battle.Deployments;
+        if (_indexedDeploymentCount == deployments.Count)
+            return;
+
+        // TacticalBattle ajoute les déploiements sans les retirer : mise à jour incrémentale O(1) amorti.
+        for (int i = _indexedDeploymentCount; i < deployments.Count; i++)
+        {
+            if (deployments[i].Company.ParentBattalion is { } battalion)
+            {
+                _deployedBattalions.Add(battalion);
+                if (battalion.ParentRegiment is { } regiment)
+                    _deployedRegiments.Add(regiment);
+            }
+        }
+
+        _indexedDeploymentCount = deployments.Count;
     }
     public TacticalCommunicationNode ForDivision(
         Division division)
