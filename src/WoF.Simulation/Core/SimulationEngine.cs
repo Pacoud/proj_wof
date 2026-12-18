@@ -55,7 +55,7 @@ public sealed class SimulationEngine
         // Execute automatiquement les batailles dotees
         // d'un orchestrateur et valide les batailles
         // encore preparees manuellement.
-        Engagements.PrepareTacticalHours(nextHour);
+       Engagements.PrepareTacticalHours(nextHour, _divisions);
         
         
         //Refuse un tick incomplet avant d'avancer le temps
@@ -63,7 +63,7 @@ public sealed class SimulationEngine
 
         Clock.AdvanceOneHour();
 
-        Engagements.ProcessEngagements(Clock.CurrentHour);
+        Engagements.ProcessEngagements(Clock.CurrentHour, _divisions, SupplyNetwork.Links);
 
         var arrivals = new List<Division>();
         foreach (var division in _divisions)

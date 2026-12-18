@@ -1,5 +1,6 @@
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.World;
+using WoF.Simulation.World.Infrastructure;
 using WoF.Simulation.Military.Combat.Power;
 using WoF.Simulation.Military.Combat.Fuel;
 using WoF.Simulation.Military.Combat.Losses;
@@ -694,6 +695,14 @@ public sealed class EngagementSystem
     }
 
     public void ProcessEngagements(long currentHour)
+    {
+        ProcessEngagements(currentHour, divisions: null, infrastructureLinks: null);
+    }
+
+    internal void ProcessEngagements(
+        long currentHour,
+        IReadOnlyList<Division>? divisions,
+        IReadOnlyList<InfrastructureLink>? infrastructureLinks)
    {
     // Validation complete des engagements tactiques
     // AVANT le traitement d'une bataille historique.
@@ -721,18 +730,13 @@ public sealed class EngagementSystem
                 .Where(d => ReferenceEquals(
                     d.CurrentEngagement, engagement))
                 .ToList();
-                            
-            // Le dernier cycle tactique est achevé. Seule la liste qui détermine
-            // le vainqueur exclut la division dont le départ est effectif.
-            if (_withdrawals.Remove(engagement, out var order) && CanDepart(engagement, order))
-            {
-                var departing = order.Division;
-                departing.BeginRetreat([order.Destination]);
-                if (!departing.TryStartRetreatMovement(order.Destination, order.Plan))
-                    throw new InvalidOperationException("Validated retreat could not start.");
-                departing.ConfirmNextSegmentStarted();
-                participants.RemoveAll(d => ReferenceEquals(d, departing));
-            }
+
+            ApplyValidatedTacticalDepartures(
+                engagement,
+                participants,
+                currentHour,
+                divisions,
+                infrastructureLinks);
 
             // Conserver le traitement operationnel
             // de fin de bataille : vainqueur,
@@ -1098,6 +1102,76 @@ public sealed class EngagementSystem
     private readonly Dictionary<Engagement, Withdrawal> _withdrawals =
         new(ReferenceEqualityComparer.Instance);
 
+    internal static bool IsSafeExitProvince(
+        Province origin,
+        Province destination,
+        Country country,
+        IReadOnlyList<Division> divisions,
+        DiplomacySystem diplomacy)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(country);
+        ArgumentNullException.ThrowIfNull(divisions);
+        ArgumentNullException.ThrowIfNull(diplomacy);
+
+        if (!origin.IsNeighbourOf(destination)
+            || !ReferenceEquals(destination.Controller, country))
+        {
+            return false;
+        }
+
+        // Validation physique dans le moteur, sans exposer de position adverse à l'interface.
+        for (int i = 0; i < divisions.Count; i++)
+        {
+            var d = divisions[i];
+            if (ReferenceEquals(d.CurrentProvince, destination)
+                && (d.Country is null || diplomacy.AreAtWar(country, d.Country)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static Province? SelectSafeExitProvince(
+        Engagement engagement,
+        Division division,
+        IReadOnlyList<Division> divisions,
+        DiplomacySystem diplomacy)
+    {
+        ArgumentNullException.ThrowIfNull(engagement);
+        ArgumentNullException.ThrowIfNull(division);
+        ArgumentNullException.ThrowIfNull(divisions);
+        ArgumentNullException.ThrowIfNull(diplomacy);
+
+        if (engagement.Type != EngagementType.ProvinceBattle
+            || engagement.Province is not { } origin
+            || division.Country is not { } country)
+        {
+            return null;
+        }
+
+        if (engagement.GetEntryProvince(division) is { } entry
+            && IsSafeExitProvince(origin, entry, country, divisions, diplomacy))
+        {
+            return entry;
+        }
+
+        Province? best = null;
+        foreach (var neighbour in origin.Neighbours)
+        {
+            if (!IsSafeExitProvince(origin, neighbour, country, divisions, diplomacy))
+                continue;
+
+            if (best is null || neighbour.Id < best.Id)
+                best = neighbour;
+        }
+
+        return best;
+    }
+
     internal bool TryRequestDeparture(Engagement engagement, Division division,
         Province destination, MovementPlan plan, IReadOnlyList<Division> divisions)
     {
@@ -1109,23 +1183,137 @@ public sealed class EngagementSystem
     {
         var unit = order.Division;
         if (!engagement.IsActive || engagement.Type != EngagementType.ProvinceBattle
-            || engagement.Province is not { } origin || engagement.Participants.Count != 2
+            || engagement.Province is not { } origin
             || !_hourlyTacticalRegistrations.TryGetValue(engagement, out var entry)
             || entry.PreparedBattle is null || unit.Country is null
             || !engagement.Participants.Any(d => ReferenceEquals(d, unit))
-            || engagement.Participants.Any(d => d.IsBroken || d.IsInTransit || d.IsRetreating
-                || !ReferenceEquals(d.CurrentEngagement, engagement)
-                || !ReferenceEquals(d.CurrentProvince, origin)
-                || !order.Divisions.Any(other => ReferenceEquals(other, d)))
-            || !origin.IsNeighbourOf(order.Destination)
-            || !ReferenceEquals(order.Destination.Controller, unit.Country)
-            || order.Plan.DurationHours <= 0 || !double.IsFinite(order.Plan.FuelPerHour)
-            || order.Plan.FuelPerHour < 0)
+            || !CanDivisionPhysicallyDepart(engagement, origin, unit, order.Destination, order.Plan, order.Divisions))
+        {
             return false;
+        }
 
-        // Validation physique dans le moteur, sans exposer de position adverse à l'interface.
-        return !order.Divisions.Any(d => ReferenceEquals(d.CurrentProvince, order.Destination)
-            && (d.Country is null || _diplomacy.AreAtWar(unit.Country, d.Country)));
+        // Tous les participants actifs doivent appartenir à la liste connue du moteur.
+        foreach (var participant in engagement.Participants)
+        {
+            if (!ReferenceEquals(participant.CurrentEngagement, engagement))
+                continue;
+
+            if (participant.IsBroken || participant.IsInTransit || participant.IsRetreating
+                || !ReferenceEquals(participant.CurrentProvince, origin)
+                || !order.Divisions.Any(other => ReferenceEquals(other, participant)))
+            {
+                return false;
+            }
+        }
+
+        // Un départ explicite d'une seule division n'est valide que s'il clôt la bataille
+        // (au plus un camp capable restant, sans limite artificielle à 2 participants).
+        var remaining = engagement.Participants
+            .Where(d => ReferenceEquals(d.CurrentEngagement, engagement) && !ReferenceEquals(d, unit));
+        return CountCapableCountries(remaining) <= 1;
+    }
+
+    private bool CanDivisionPhysicallyDepart(
+        Engagement engagement,
+        Province origin,
+        Division unit,
+        Province destination,
+        MovementPlan plan,
+        IReadOnlyList<Division> divisions)
+    {
+        return unit.Country is not null
+            && !unit.IsBroken && !unit.IsInTransit && !unit.IsRetreating
+            && ReferenceEquals(unit.CurrentEngagement, engagement)
+            && ReferenceEquals(unit.CurrentProvince, origin)
+            && plan.DurationHours > 0
+            && double.IsFinite(plan.FuelPerHour)
+            && plan.FuelPerHour >= 0
+            && IsSafeExitProvince(origin, destination, unit.Country, divisions, _diplomacy);
+    }
+
+    private void ApplyValidatedTacticalDepartures(
+        Engagement engagement,
+        List<Division> participants,
+        long currentHour,
+        IReadOnlyList<Division>? divisions,
+        IReadOnlyList<InfrastructureLink>? infrastructureLinks)
+    {
+        List<(Division Division, Province Destination, MovementPlan Plan)>? departing = null;
+        HashSet<Division>? departingSet = null;
+
+        void AddDeparting(Division division, Province destination, MovementPlan plan)
+        {
+            departingSet ??= new HashSet<Division>(ReferenceEqualityComparer.Instance);
+            if (!departingSet.Add(division))
+                return;
+            departing ??= new List<(Division, Province, MovementPlan)>();
+            departing.Add((division, destination, plan));
+        }
+
+        if (_withdrawals.Remove(engagement, out var explicitOrder)
+            && CanDepart(engagement, explicitOrder))
+        {
+            AddDeparting(explicitOrder.Division, explicitOrder.Destination, explicitOrder.Plan);
+        }
+
+        TacticalDivisionCommandSystem? divisionCommander = null;
+        if (_hourlyTacticalRegistrations.TryGetValue(engagement, out var registration)
+            && registration.PreparedBattle is not null)
+        {
+            divisionCommander = registration.Orchestrator.DivisionCommander;
+        }
+
+        if (divisionCommander is not null
+            && divisions is not null
+            && engagement.Type == EngagementType.ProvinceBattle
+            && engagement.Province is { } origin)
+        {
+            var links = infrastructureLinks ?? Array.Empty<InfrastructureLink>();
+            for (int i = 0; i < participants.Count; i++)
+            {
+                var candidate = participants[i];
+                if (divisionCommander.GetStatus(candidate) != TacticalDivisionRetreatStatus.ReadyToExit)
+                    continue;
+
+                var destination = divisionCommander.GetExitDestination(candidate);
+                if (destination is null || !origin.IsNeighbourOf(destination))
+                    continue;
+
+                var plan = MovementSystem.CreateMovementPlan(origin, destination, links, candidate.Type);
+                if (CanDivisionPhysicallyDepart(engagement, origin, candidate, destination, plan, divisions))
+                    AddDeparting(candidate, destination, plan);
+            }
+        }
+
+        if (departing is null || departing.Count == 0)
+            return;
+
+        // Ne lancer le départ hors de la bataille tactique que si l'ensemble des
+        // divisions prêtes au bord laisse au plus un camp capable de combattre.
+        var remaining = participants.Where(d => !departingSet!.Contains(d));
+        if (CountCapableCountries(remaining) > 1)
+            return;
+
+        for (int i = 0; i < departing.Count; i++)
+        {
+            var (unit, destination, plan) = departing[i];
+            unit.BeginRetreat([destination]);
+            if (!unit.TryStartRetreatMovement(destination, plan))
+                throw new InvalidOperationException("Validated retreat could not start.");
+            unit.ConfirmNextSegmentStarted();
+            participants.RemoveAll(d => ReferenceEquals(d, unit));
+            divisionCommander?.MarkExited(unit, currentHour);
+        }
+    }
+
+    private static int CountCapableCountries(IEnumerable<Division> divisions)
+    {
+        return divisions
+            .Where(d => !d.IsBroken && d.Country is not null)
+            .Select(d => d.Country!.Id)
+            .Distinct()
+            .Take(2)
+            .Count();
     }
 
     private void ResolveEngagementIfPossible(
@@ -1822,7 +2010,11 @@ public sealed class EngagementSystem
         }
 
         orchestrator.EnableDefaultCommandStatusReporting();
-        
+
+        if (settings.EnableAutomaticReinforcements)
+        {
+            orchestrator.EnableAutonomousDivisionRetreats(built);
+        }        
         // Le même contrôle garde la mémoire des prises entre les heures.
         var control = new TacticalSectorOccupationControl(built.Map, _diplomacy);
         
@@ -2044,6 +2236,11 @@ public sealed class EngagementSystem
     /// </summary>
     internal void PrepareTacticalHours(long hour)
     {
+        PrepareTacticalHours(hour, divisions: null);
+    }
+
+    internal void PrepareTacticalHours(long hour, IReadOnlyList<Division>? divisions)
+    {
         var automatic = new List<TacticalHourlyRegistration>();
 
         // Valider tous les cas connus AVANT de lancer
@@ -2091,7 +2288,7 @@ public sealed class EngagementSystem
         // aux présences et aux effectifs issus du cycle de la bataille.
         foreach (var registration in automatic)
         {
-            registration.Orchestrator.Run(hour);
+            registration.Orchestrator.Run(hour, divisions);
             if (registration.SectorControl is { } sectorControl)
                 sectorControl.Control.ApplyHourlyControl(hour, sectorControl.Layout);
         }

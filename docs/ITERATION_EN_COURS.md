@@ -1,1199 +1,1171 @@
-# WoF — Étape 2a · Chaîne de remontée événementielle d’état vers le QG divisionnaire
+# WoF — Étape 2b · Retraite divisionnaire autonome progressive et encerclement
 
-[Reprise](ETAT_PROJET.md) · [Arbitrages du 16 décembre 2026](CONCEPTION_CHAMP_DE_BATAILLE.md#L308) · [Renseignement et rapports amis](CONCEPTION_WOF.md#L83)
+[Reprise](ETAT_PROJET.md) · [Arbitrages du 16 décembre 2026](CONCEPTION_CHAMP_DE_BATAILLE.md#L309) · [Fin d’engagement](CONCEPTION_WOF.md#L76)
 
-**Départ `40eff644a00000a0784d105236c51612847e492f`** sur `Combat_Refonte_Universel`. Le guide de l’Étape 1b reste consultable avec `git show 40eff64:docs/ITERATION_EN_COURS.md`.
+**Départ `9bfc3b1973ba6cf1da1edf9850ed49b5fdace1b8`** sur `Combat_Refonte_Universel`. Le guide de l’Étape 2a reste consultable avec `git show 9bfc3b1:docs/ITERATION_EN_COURS.md`.
 
 ## 1. Saisie et comportement attendu
 
-Le créateur a validé le 16 décembre 2026 ce lot (quatre fichiers C# de production dont un nouveau, une nouvelle classe de tests, l’entrée du journal et la documentation) afin d’installer la remontée événementielle et datée de l’état des forces amies vers le QG divisionnaire, socle de la décision autonome de retraite (Étape 2b) :
+Le créateur a validé le 16 décembre 2026 ce lot (six fichiers C# de production dont un nouveau et trois factorisations sans doublon, une nouvelle classe de tests, l’entrée du journal et la documentation) afin que le QG divisionnaire décide de façon autonome et non omnisciente de battre en retraite ou de se replier en encerclement :
 
-1. **Chaîne normale et sauts directs d’exception.** Les rapports d’état de compagnie remontent selon `Compagnie → Bataillon → Régiment → Division`, et les rapports d’état de bataillon selon `Bataillon → Régiment → Division`, sur le réseau existant `TacticalCommunicationNetwork` + `TacticalMessageRouter`. Si un échelon intermédiaire manque (`ParentRegiment is null`, ou nœud intermédiaire absent du réseau), le relais effectue un saut direct d’exception (`DirectFallbackHopCount`). En revanche, une liaison coupée vers un échelon **existant** dans le réseau interrompt le message sans jamais le court-circuiter.
-2. **Délais sans livraison instantanée et présence fantôme.** En fin de cycle horaire (`hour`, minute `hour * 60`), le relais livre d’abord les paquets des heures précédentes (`Step(hour * 60)`), puis publie les nouveaux changements à la minute `hour * 60` : aucun changement de l’heure $H$ n’est connu d’un échelon supérieur dès $H$. Les délais provisoires par défaut en `Courier` valent **20 min** (`Compagnie → Bataillon`), **25 min** (`Bataillon → Régiment`), **30 min** (`Régiment → Division`) et **55 min** (`Bataillon → Division` sans régiment). Un paquet ancien arrivé après un rapport plus récent est ignoré ; une compagnie ou un bataillon tombé à effectif disponible nul ne peut plus émettre et conserve son dernier état connu (« présence fantôme »).
-3. **Coût $O(\text{changements})$ et initiative locale préservée.** Les compagnies calmes (aucune perte, aucun mouvement démarré/achevé, aucun changement de palier de cohésion) et les bataillons calmes (y compris la prise de mission initiale `Unassigned → Holding` à H1) ne publient rien et ne sollicitent pas le routeur. `TacticalCommunicationNetwork.ForBattalion` / `ForRegiment` passent en $O(1)$ amorti via un index incrémental synchronisé sur `_battle.Deployments.Count`. `EngagementSystem.AttachPreparedTacticalBattle` active la remontée par défaut et `TryAdmitReinforcement` raccorde automatiquement chaque renfort admis, sans jamais bloquer l’initiative des compagnies, bataillons ou régiments.
+1. **Décision strictement non-omnisciente du QG divisionnaire.** `TacticalDivisionCommandSystem` lit uniquement les rapports reçus au QG dans `TacticalCommandStatusRelay` (`TryGetDivisionBattalionReport`), jamais l’état physique direct des bataillons ou compagnies. La retraite ne se déclenche que lorsque **tous** les bataillons déployés de la division ont fait parvenir un rapport `HasWithdrawn == true` (`WithdrawalStatus == Completed`). En coût $O(1)$ sur les divisions calmes, si aucune division n’est suivie et qu’aucun saut de rapport n’a été livré depuis la dernière heure (`_lastEvaluatedDeliveredHops == _commandStatus.DeliveredHopCount`), `EvaluateHour` retourne immédiatement sans parcourir divisions, bataillons ni grille.
+2. **Retraite progressive en deux temps (aucune disparition instantanée hors de la province).** Lorsqu’une province voisine amie sûre existe (`EngagementSystem.SelectSafeExitProvince`, source unique partagée avec `CanDepart`, priorisant `Engagement.GetEntryProvince(division)` puis la première voisine amie sûre par `Id`), la division lance un mouvement tactique collectif progressif (`TacticalReactionExecutionState.TryOrderDivisionRetreat`) vers les cases libres du bord de sortie (`layout.Grid.GetBorderCells(destination.Id)`). Pendant ce trajet (`RetreatingToBorder`), la division reste engagée dans la province. Une fois toutes ses compagnies survivantes arrivées sur le bord (`ReadyToExit`), `EngagementSystem.ProcessEngagements` engage le transit stratégique progressif (`BeginRetreat` + `TryStartRetreatMovement` via `MovementSystem.CreateMovementPlan`) et clôt proprement l’engagement dès que l’ensemble des divisions sortantes laisse au plus un camp capable (levant la limite fixe `Participants.Count == 2` pour 1 vs 1, 1 vs $N$ et $M$ vs $N$).
+3. **Encerclement sans sortie sûre (`EncircledFallback`).** Si aucune province voisine amie sûre n’existe — ou si l’itinéraire tactique vers le bord est coupé/bloqué par l’ennemi (`RetreatInterrupted`) —, la division reste engagée sur place (`IsEngaged == true`, `IsRetreating == false`) et replie ses compagnies survivantes vers un grand secteur libre de sa zone arrière (en réutilisant `TacticalBattalionWithdrawalCommandSystem.TrySelectFreeRearSectors`). Si une province voisine redevient amie sûre à une heure ultérieure, le QG bascule vers `RetreatingToBorder`.
+4. **Factorisations sans doublon.** Trois briques existantes ont été partagées plutôt que dupliquées :
+   - `TacticalBattalionWithdrawalCommandSystem.TryResolveCampSide`, `IndexRearGrandSectors` et `TrySelectFreeRearSectors` (incluant la reconnaissance par pays d’un renfort admis en cours de bataille) ;
+   - `TacticalReactionExecutionState.TryOrderCollectiveWithdrawal` (cœur atomique partagé par `TryWithdrawBattalion` et `TryOrderDivisionRetreat`) ;
+   - `EngagementSystem.IsSafeExitProvince` et `SelectSafeExitProvince` (partagés par `CanDepart`, `ApplyValidatedTacticalDepartures` et `TacticalDivisionCommandSystem`).
 
-Créer les deux nouveaux fichiers (§2 et §6), saisir les blocs des §3 à §5 puis l’entrée du journal du §7 (laisser `# COMMIT #` vide pour l’Étape 2a). Les numéros de ligne indiqués désignent **le commit de départ (`40eff64`)**.
+Créer les deux nouveaux fichiers (§2 et §8), saisir les blocs des §3 à §7 puis l’entrée du journal du §9 (laisser `# COMMIT #` vide pour l’Étape 2b). Les numéros de ligne indiqués désignent **le commit de départ (`9bfc3b1`)**.
 
 ---
 
-## 2. Nouveau fichier : src/WoF.Simulation/Military/Combat/Tactical/TacticalCommandStatusRelay.cs
+## 2. Nouveau fichier : src/WoF.Simulation/Military/Combat/Tactical/TacticalDivisionCommandSystem.cs
 
 Créer ce nouveau fichier avec le contenu complet ci-dessous.
 
 ```csharp
+using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military.Organization;
+using WoF.Simulation.World;
 
 namespace WoF.Simulation.Military.Combat.Tactical;
 
-internal enum TacticalCohesionBand
+internal enum TacticalDivisionRetreatStatus
 {
-    Healthy,
-    Shaken,
-    Critical,
-    Collapsed
+    Engaged,
+    RetreatingToBorder,
+    ReadyToExit,
+    EncircledFallback,
+    Exited
 }
 
-/// <summary>
-/// Délais provisoires par défaut pour la chaîne montante d'état des forces amies.
-/// </summary>
-internal sealed record TacticalCommandCommunicationProfile(
-    int CompanyToBattalionDelayMinutes,
-    int BattalionToRegimentDelayMinutes,
-    int RegimentToDivisionDelayMinutes,
-    int DirectBattalionToDivisionDelayMinutes,
-    TacticalCommunicationMedium Medium = TacticalCommunicationMedium.Courier)
+internal enum TacticalDivisionCommandTransitionKind
 {
-    internal static TacticalCommandCommunicationProfile CreateDefault() =>
-        new(
-            CompanyToBattalionDelayMinutes: 20,
-            BattalionToRegimentDelayMinutes: 25,
-            RegimentToDivisionDelayMinutes: 30,
-            DirectBattalionToDivisionDelayMinutes: 55,
-            Medium: TacticalCommunicationMedium.Courier);
-
-    internal void Validate()
-    {
-        if (CompanyToBattalionDelayMinutes <= 0)
-            throw new ArgumentOutOfRangeException(nameof(CompanyToBattalionDelayMinutes));
-        if (BattalionToRegimentDelayMinutes <= 0)
-            throw new ArgumentOutOfRangeException(nameof(BattalionToRegimentDelayMinutes));
-        if (RegimentToDivisionDelayMinutes <= 0)
-            throw new ArgumentOutOfRangeException(nameof(RegimentToDivisionDelayMinutes));
-        if (DirectBattalionToDivisionDelayMinutes <= 0)
-            throw new ArgumentOutOfRangeException(nameof(DirectBattalionToDivisionDelayMinutes));
-        if (!Enum.IsDefined(Medium))
-            throw new ArgumentOutOfRangeException(nameof(Medium));
-    }
+    RetreatOrderedToBorder,
+    ReachedExitBorder,
+    RetreatInterrupted,
+    EncircledFallbackOrdered,
+    ExitedProvince
 }
 
-/// <summary>
-/// Instantané figé émis par une compagnie vers sa chaîne hiérarchique.
-/// Ne contient aucune référence vers un objet militaire vivant.
-/// </summary>
-internal sealed record TacticalCompanyStatusSnapshot(
-    int BattalionId,
-    int CompanyId,
-    int SectorId,
-    CompanyDeploymentRole Role,
-    bool IsInTransit,
-    int AvailablePersonnel,
-    TacticalCohesionBand CohesionBand,
-    long ReportedHour);
-
-internal sealed record TacticalCompanyStatusReport(
-    TacticalCompanyStatusSnapshot Snapshot,
-    long ReceivedMinute);
-
-/// <summary>
-/// Instantané figé émis par un bataillon vers son régiment puis sa division.
-/// Ne contient aucune référence vers un objet militaire vivant.
-/// </summary>
-internal sealed record TacticalBattalionStatusSnapshot(
-    int BattalionId,
-    TacticalBattalionFrontState FrontState,
-    TacticalBattalionWithdrawalStatus WithdrawalStatus,
-    int AvailablePersonnel,
-    double Cohesion,
-    long ReportedHour)
-{
-    internal bool HasWithdrawn =>
-        WithdrawalStatus == TacticalBattalionWithdrawalStatus.Completed;
-}
-
-internal sealed record TacticalBattalionStatusReport(
-    TacticalBattalionStatusSnapshot Snapshot,
-    long ReceivedMinute);
-
-internal sealed record TacticalCommandStatusPhaseResult(
+internal sealed record TacticalDivisionCommandTransition(
     long Hour,
-    int CompanyReportsPublished,
-    int BattalionReportsPublished,
-    int DeliveredHops,
-    int DroppedHops,
-    int RoutingFailures,
-    int DirectFallbackHops);
+    Division Division,
+    TacticalDivisionCommandTransitionKind Kind,
+    Province? ExitDestination);
+
+internal sealed record TacticalDivisionCommandPhaseResult(
+    long Hour,
+    IReadOnlyList<TacticalDivisionCommandTransition> Transitions);
 
 /// <summary>
-/// Relais événementiel des rapports d'état amis selon la chaîne
-/// Compagnie -> Bataillon -> Régiment -> Division, avec délais et
-/// saut direct d'exception lorsqu'un échelon intermédiaire manque.
+/// Pilote la décision autonome du QG divisionnaire dans une bataille de province
+/// uniquement à partir des rapports reçus dans TacticalCommandStatusRelay.
 ///
-/// Coût strictement O(changements) : les unités calmes ne publient ni
-/// ne routent aucun message.
+/// Coût O(1) lorsque aucune livraison de rapport n'a eu lieu et qu'aucune
+/// division n'est en retraite ou encerclée. Délègue toute exécution tactique
+/// atomique à TacticalReactionExecutionState et réutilise les utilitaires
+/// d'arrière-zone de TacticalBattalionWithdrawalCommandSystem.
 /// </summary>
-internal sealed class TacticalCommandStatusRelay
+internal sealed class TacticalDivisionCommandSystem
 {
-    private const double DefaultHoldThreshold = 60.0;
-    private const double DefaultRiskThreshold = 30.0;
-
-    private enum DeliveryKind
+    private sealed class DivisionTracking
     {
-        CompanyToBattalion,
-        CompanyToRegiment,
-        CompanyToDivision,
-        BattalionToRegiment,
-        BattalionToDivision
+        internal TacticalDivisionRetreatStatus Status;
+        internal Province? ExitDestination;
+        internal bool WaitingTransitBeforeRetreat;
     }
 
-    private sealed record Packet(
-        CompanyDeployment? SourceCompany,
-        Battalion OriginBattalion,
-        Regiment? OriginRegiment,
-        Division OriginDivision,
-        TacticalCompanyStatusSnapshot? CompanySnapshot,
-        TacticalBattalionStatusSnapshot? BattalionSnapshot,
-        TacticalCommunicationNode Destination,
-        DeliveryKind Kind);
-
-    private sealed record InFlight(
-        Packet Packet,
-        TacticalCommunicationLink Link,
-        long DueMinute);
-
+    private readonly EngagementBattleBuildResult _built;
     private readonly TacticalBattle _battle;
-    private readonly TacticalCommunicationNetwork _network;
-    private readonly TacticalMessageRouter _router;
-    private readonly TacticalCommandCommunicationProfile? _defaultProfile;
+    private readonly TacticalReactionExecutionState _movements;
+    private readonly TacticalCommandStatusRelay _commandStatus;
+    private readonly DiplomacySystem _diplomacy;
+    private readonly EngagementDeploymentZones _zones;
 
-    private readonly PriorityQueue<InFlight, (long DueMinute, long Sequence)> _pending = new();
+    private readonly (int Id, TacticalPoint Center)[] _enteringRearSectors;
+    private readonly (int Id, TacticalPoint Center)[] _facingRearSectors;
+    private readonly HashSet<int> _enteringRearSet;
+    private readonly HashSet<int> _facingRearSet;
 
-    private readonly Dictionary<CompanyDeployment, long> _lastPublishedCompanyHour =
+    private readonly Dictionary<Division, DivisionTracking> _states =
         new(ReferenceEqualityComparer.Instance);
 
-    private readonly Dictionary<Battalion, long> _lastPublishedBattalionHour =
+    private readonly Dictionary<Division, List<Battalion>> _battalionsByDivision =
         new(ReferenceEqualityComparer.Instance);
 
-    private readonly Dictionary<Battalion, Dictionary<CompanyDeployment, TacticalCompanyStatusReport>>
-        _battalionCompanyReports = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Division, List<CompanyDeployment>> _unitsByDivision =
+        new(ReferenceEqualityComparer.Instance);
 
-    private readonly Dictionary<Regiment, Dictionary<CompanyDeployment, TacticalCompanyStatusReport>>
-        _regimentCompanyReports = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Division, HashSet<Battalion>> _seenBattalionsByDivision =
+        new(ReferenceEqualityComparer.Instance);
 
-    private readonly Dictionary<Division, Dictionary<CompanyDeployment, TacticalCompanyStatusReport>>
-        _divisionCompanyReports = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<int, HashSet<BattleSector>> _borderSectorsCache = new();
 
-    private readonly Dictionary<Regiment, Dictionary<Battalion, TacticalBattalionStatusReport>>
-        _regimentBattalionReports = new(ReferenceEqualityComparer.Instance);
+    private int _indexedDeploymentCount;
+    private long _lastEvaluatedDeliveredHops = -1;
 
-    private readonly Dictionary<Division, Dictionary<Battalion, TacticalBattalionStatusReport>>
-        _divisionBattalionReports = new(ReferenceEqualityComparer.Instance);
+    internal TacticalDivisionCommandPhaseResult? LastPhase { get; private set; }
 
-    private long _sequence;
-    private long? _lastStepMinute;
-
-    internal TacticalBattle Battle => _battle;
-    internal TacticalCommunicationNetwork Network => _network;
-    internal TacticalMessageRouter Router => _router;
-
-    internal int PendingMessageCount => _pending.Count;
-    internal long DeliveredHopCount { get; private set; }
-    internal long DroppedHopCount { get; private set; }
-    internal long RoutingFailureCount { get; private set; }
-    internal long DirectFallbackHopCount { get; private set; }
-
-    internal TacticalCommandStatusPhaseResult? LastPhase { get; private set; }
-
-    internal TacticalCommandStatusRelay(
-        TacticalBattle battle,
-        TacticalCommunicationNetwork network,
-        TacticalMessageRouter router,
-        TacticalCommandCommunicationProfile? defaultProfile = null)
+    internal TacticalDivisionCommandSystem(
+        EngagementBattleBuildResult built,
+        TacticalReactionExecutionState movements,
+        TacticalCommandStatusRelay commandStatus,
+        DiplomacySystem diplomacy)
     {
-        ArgumentNullException.ThrowIfNull(battle);
-        ArgumentNullException.ThrowIfNull(network);
-        ArgumentNullException.ThrowIfNull(router);
+        ArgumentNullException.ThrowIfNull(built);
+        ArgumentNullException.ThrowIfNull(movements);
+        ArgumentNullException.ThrowIfNull(commandStatus);
+        ArgumentNullException.ThrowIfNull(diplomacy);
 
-        if (!ReferenceEquals(network.Battle, battle)
-            || !ReferenceEquals(router.Network, network))
+        if (!ReferenceEquals(built.Battle, movements.Battle)
+            || !ReferenceEquals(built.Battle, commandStatus.Battle))
         {
             throw new InvalidOperationException(
-                "Command status relay dependencies must share the same battle.");
+                "Division commander requires matching battle services.");
         }
 
-        defaultProfile?.Validate();
+        _zones = built.InitialZones
+            ?? throw new InvalidOperationException(
+                "Autonomous division retreat requires initial deployment zones.");
 
-        _battle = battle;
-        _network = network;
-        _router = router;
-        _defaultProfile = defaultProfile;
+        _built = built;
+        _battle = built.Battle;
+        _movements = movements;
+        _commandStatus = commandStatus;
+        _diplomacy = diplomacy;
+
+        _enteringRearSet = _zones.EnteringRearSectorIds.ToHashSet();
+        _facingRearSet = _zones.FacingRearSectorIds.ToHashSet();
+        _enteringRearSectors = TacticalBattalionWithdrawalCommandSystem.IndexRearGrandSectors(
+            _built.Layout, _zones.EnteringRearSectorIds);
+        _facingRearSectors = TacticalBattalionWithdrawalCommandSystem.IndexRearGrandSectors(
+            _built.Layout, _zones.FacingRearSectorIds);
     }
 
-    internal static TacticalCommandStatusRelay CreateDefault(
-        TacticalBattle battle,
-        TacticalCommandCommunicationProfile? profile = null)
-    {
-        ArgumentNullException.ThrowIfNull(battle);
-
-        var resolved = profile ?? TacticalCommandCommunicationProfile.CreateDefault();
-        resolved.Validate();
-
-        var network = new TacticalCommunicationNetwork(battle);
-        var router = new TacticalMessageRouter(network);
-        var relay = new TacticalCommandStatusRelay(battle, network, router, resolved);
-        relay.RegisterBattleLinks();
-        return relay;
-    }
-
-    internal static TacticalCohesionBand ClassifyCohesionBand(
-        double cohesion,
-        TacticalBattalionAssessmentProfile? profile)
-    {
-        double risk = profile?.RiskThreshold ?? DefaultRiskThreshold;
-        double hold = profile?.HoldThreshold ?? DefaultHoldThreshold;
-
-        if (cohesion <= 0.0)
-            return TacticalCohesionBand.Collapsed;
-        if (cohesion < risk)
-            return TacticalCohesionBand.Critical;
-        if (cohesion < hold)
-            return TacticalCohesionBand.Shaken;
-        return TacticalCohesionBand.Healthy;
-    }
-
-    /// <summary>
-    /// Relie en un passage linéaire O(N) toutes les compagnies déjà déployées
-    /// selon la chaîne hiérarchique montante (ou saut direct sans régiment).
-    /// </summary>
-    internal void RegisterBattleLinks()
-    {
-        if (_defaultProfile is null)
-            return;
-
-        var linkedBattalions = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
-        var linkedRegiments = new HashSet<Regiment>(ReferenceEqualityComparer.Instance);
-
-        foreach (var deployment in _battle.Deployments)
-        {
-            RegisterDeploymentChain(deployment, linkedBattalions, linkedRegiments);
-        }
-    }
-
-    /// <summary>
-    /// Raccorde au réseau par défaut les compagnies déployées d'une division
-    /// (par exemple lors de l'admission d'un renfort en cours de bataille).
-    /// Coût O(compagnies de la division).
-    /// </summary>
-    internal void RegisterDivisionLinks(Division division)
+    internal TacticalDivisionRetreatStatus GetStatus(Division division)
     {
         ArgumentNullException.ThrowIfNull(division);
-        if (_defaultProfile is null)
-            return;
-
-        var linkedBattalions = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
-        var linkedRegiments = new HashSet<Regiment>(ReferenceEqualityComparer.Instance);
-
-        foreach (var battalion in division.Battalions)
-        {
-            foreach (var company in battalion.Companies)
-            {
-                if (_battle.FindDeployment(company) is { } deployment)
-                {
-                    RegisterDeploymentChain(deployment, linkedBattalions, linkedRegiments);
-                }
-            }
-        }
+        return _states.TryGetValue(division, out var state)
+            ? state.Status
+            : TacticalDivisionRetreatStatus.Engaged;
     }
 
-    private void RegisterDeploymentChain(
-        CompanyDeployment deployment,
-        HashSet<Battalion> linkedBattalions,
-        HashSet<Regiment> linkedRegiments)
+    internal Province? GetExitDestination(Division division)
     {
-        var profile = _defaultProfile!;
-        var battalion = deployment.Company.ParentBattalion!;
-        var division = battalion.ParentDivision!;
-
-        var companyNode = _network.ForCompany(deployment);
-        var battalionNode = _network.ForBattalion(battalion);
-        EnsureLink(companyNode, battalionNode, profile.Medium, profile.CompanyToBattalionDelayMinutes);
-
-        if (!linkedBattalions.Add(battalion))
-            return;
-
-        var divisionNode = _network.ForDivision(division);
-        if (battalion.ParentRegiment is { } regiment)
-        {
-            var regimentNode = _network.ForRegiment(regiment);
-            EnsureLink(battalionNode, regimentNode, profile.Medium, profile.BattalionToRegimentDelayMinutes);
-
-            if (linkedRegiments.Add(regiment))
-            {
-                EnsureLink(regimentNode, divisionNode, profile.Medium, profile.RegimentToDivisionDelayMinutes);
-            }
-        }
-        else
-        {
-            // Cas d'exception : aucun régiment affecté, saut direct vers la division.
-            EnsureLink(battalionNode, divisionNode, profile.Medium, profile.DirectBattalionToDivisionDelayMinutes);
-        }
+        ArgumentNullException.ThrowIfNull(division);
+        return _states.TryGetValue(division, out var state)
+            ? state.ExitDestination
+            : null;
     }
 
-    private void EnsureLink(
-        TacticalCommunicationNode from,
-        TacticalCommunicationNode to,
-        TacticalCommunicationMedium medium,
-        int delayMinutes)
+    internal void MarkExited(Division division, long hour)
     {
-        foreach (var existing in _network.Outgoing(from))
-        {
-            if (ReferenceEquals(existing.To, to) && existing.Medium == medium)
-                return;
-        }
-
-        _network.AddDirectedLink(from, to, medium, delayMinutes);
+        ArgumentNullException.ThrowIfNull(division);
+        var state = GetOrCreateState(division);
+        state.Status = TacticalDivisionRetreatStatus.Exited;
+        state.WaitingTransitBeforeRetreat = false;
     }
 
-    internal bool PublishCompanyStatus(
-        CompanyDeployment source,
-        TacticalCompanyStatusSnapshot snapshot,
-        long currentMinute)
-    {
-        ArgumentNullException.ThrowIfNull(source);
-        ArgumentNullException.ThrowIfNull(snapshot);
-
-        ValidateTime(currentMinute);
-        var fromNode = _network.ForCompany(source);
-
-        if (snapshot.ReportedHour < 0 || snapshot.ReportedHour > currentMinute / 60)
-            throw new InvalidOperationException("Status report cannot precede its observation hour.");
-
-        // Présence fantôme : une compagnie sans personnel ne peut plus émettre.
-        if (snapshot.AvailablePersonnel <= 0
-            || source.Company.Composition is null
-            || source.Company.Composition.Manpower.Current <= 0)
-        {
-            return false;
-        }
-
-        if (_lastPublishedCompanyHour.TryGetValue(source, out long previous)
-            && previous >= snapshot.ReportedHour)
-        {
-            return false;
-        }
-
-        var battalion = source.Company.ParentBattalion!;
-        var regiment = battalion.ParentRegiment;
-        var division = battalion.ParentDivision!;
-
-        TacticalCommunicationNode destination;
-        DeliveryKind kind;
-        bool directFallback;
-
-        if (_network.HasNode(battalion))
-        {
-            destination = _network.ForBattalion(battalion);
-            kind = DeliveryKind.CompanyToBattalion;
-            directFallback = false;
-        }
-        else if (regiment is not null && _network.HasNode(regiment))
-        {
-            destination = _network.ForRegiment(regiment);
-            kind = DeliveryKind.CompanyToRegiment;
-            directFallback = true;
-        }
-        else
-        {
-            destination = _network.ForDivision(division);
-            kind = DeliveryKind.CompanyToDivision;
-            directFallback = true;
-        }
-
-        var packet = new Packet(
-            source,
-            battalion,
-            regiment,
-            division,
-            snapshot,
-            BattalionSnapshot: null,
-            destination,
-            kind);
-
-        if (!Dispatch(packet, fromNode, currentMinute, directFallback))
-            return false;
-
-        _lastPublishedCompanyHour[source] = snapshot.ReportedHour;
-        return true;
-    }
-
-    internal bool PublishBattalionStatus(
-        Battalion battalion,
-        TacticalBattalionStatusSnapshot snapshot,
-        long currentMinute)
-    {
-        ArgumentNullException.ThrowIfNull(battalion);
-        ArgumentNullException.ThrowIfNull(snapshot);
-
-        ValidateTime(currentMinute);
-        var fromNode = _network.ForBattalion(battalion);
-
-        if (snapshot.ReportedHour < 0 || snapshot.ReportedHour > currentMinute / 60)
-            throw new InvalidOperationException("Status report cannot precede its observation hour.");
-
-        // Sans personnel disponible, le bataillon ne peut plus émettre lui-même.
-        if (snapshot.AvailablePersonnel <= 0)
-            return false;
-
-        if (_lastPublishedBattalionHour.TryGetValue(battalion, out long previous)
-            && previous >= snapshot.ReportedHour)
-        {
-            return false;
-        }
-
-        var regiment = battalion.ParentRegiment;
-        var division = battalion.ParentDivision!;
-
-        TacticalCommunicationNode destination;
-        DeliveryKind kind;
-        bool directFallback;
-
-        if (regiment is not null && _network.HasNode(regiment))
-        {
-            destination = _network.ForRegiment(regiment);
-            kind = DeliveryKind.BattalionToRegiment;
-            directFallback = false;
-        }
-        else
-        {
-            destination = _network.ForDivision(division);
-            kind = DeliveryKind.BattalionToDivision;
-            directFallback = true;
-        }
-
-        var packet = new Packet(
-            SourceCompany: null,
-            battalion,
-            regiment,
-            division,
-            CompanySnapshot: null,
-            snapshot,
-            destination,
-            kind);
-
-        if (!Dispatch(packet, fromNode, currentMinute, directFallback))
-            return false;
-
-        _lastPublishedBattalionHour[battalion] = snapshot.ReportedHour;
-        return true;
-    }
-
-    internal void Step(long currentMinute)
-    {
-        ValidateTime(currentMinute);
-
-        while (_pending.TryPeek(out var next, out _) && next.DueMinute <= currentMinute)
-        {
-            _pending.Dequeue();
-
-            if (!_network.IsAvailable(next.Link))
-            {
-                DroppedHopCount++;
-                continue;
-            }
-
-            DeliveredHopCount++;
-
-            var arrival = next.Link.To;
-            if (!ReferenceEquals(arrival, next.Packet.Destination))
-            {
-                Dispatch(next.Packet, arrival, next.DueMinute, isDirectFallback: false);
-                continue;
-            }
-
-            Deliver(next.Packet, next.DueMinute);
-        }
-
-        _lastStepMinute = currentMinute;
-    }
-
-    internal TacticalCommandStatusPhaseResult ProcessHour(
+    internal TacticalDivisionCommandPhaseResult EvaluateHour(
         long hour,
-        TacticalCasualtyPhaseResult casualties,
-        TacticalCohesionPhaseResult? cohesionPhase,
-        TacticalMovementPhaseResult? movementPhase,
-        IReadOnlyList<TacticalSectorMovementOrder>? pendingMovements,
-        IReadOnlyList<TacticalBattalionAssessment> battalionAssessments,
-        TacticalBattalionReactionPhaseResult? reactionPhase,
-        TacticalBattalionWithdrawalPhaseResult? withdrawalPhase,
-        Func<Battalion, TacticalBattalionWithdrawalStatus> getWithdrawalStatus,
-        TacticalBattalionAssessmentProfile? assessmentProfile)
+        IReadOnlyList<Division>? allDivisions)
     {
-        ArgumentNullException.ThrowIfNull(casualties);
-        ArgumentNullException.ThrowIfNull(battalionAssessments);
-        ArgumentNullException.ThrowIfNull(getWithdrawalStatus);
+        var engagement = _battle.Engagement;
+        if (!engagement.IsActive
+            || engagement.Type != EngagementType.ProvinceBattle
+            || engagement.Province is not { } origin
+            || allDivisions is null)
+        {
+            var empty = new TacticalDivisionCommandPhaseResult(
+                hour, Array.Empty<TacticalDivisionCommandTransition>());
+            LastPhase = empty;
+            return empty;
+        }
 
-        long deliveredBefore = DeliveredHopCount;
-        long droppedBefore = DroppedHopCount;
-        long routingBefore = RoutingFailureCount;
-        long fallbackBefore = DirectFallbackHopCount;
+        // Chemin rapide O(1) : aucun rapport livré depuis la dernière évaluation
+        // et aucune division en retraite ou en encerclement.
+        if (_states.Count == 0 && _lastEvaluatedDeliveredHops == _commandStatus.DeliveredHopCount)
+        {
+            var empty = new TacticalDivisionCommandPhaseResult(
+                hour, Array.Empty<TacticalDivisionCommandTransition>());
+            LastPhase = empty;
+            return empty;
+        }
 
-        long currentMinute = checked(hour * 60);
+        _lastEvaluatedDeliveredHops = _commandStatus.DeliveredHopCount;
+        EnsureDivisionIndexCurrent();
 
-        // Livrer d'abord les paquets des heures précédentes : aucun changement
-        // de l'heure courante ne peut être connu d'un échelon supérieur dès cette heure.
-        Step(currentMinute);
+        HashSet<BattleSector>? occupiedSectors = null;
+        List<TacticalDivisionCommandTransition>? transitions = null;
 
-        int companyPublished = PublishChangedCompanies(
+        void Record(Division division, TacticalDivisionCommandTransitionKind kind, Province? destination)
+        {
+            transitions ??= new List<TacticalDivisionCommandTransition>();
+            transitions.Add(new TacticalDivisionCommandTransition(hour, division, kind, destination));
+        }
+
+        foreach (var division in engagement.Participants)
+        {
+            if (division.IsBroken
+                || division.IsRetreating
+                || division.Country is null
+                || !ReferenceEquals(division.CurrentEngagement, engagement)
+                || !ReferenceEquals(division.CurrentProvince, origin))
+            {
+                continue;
+            }
+
+            if (!_battalionsByDivision.TryGetValue(division, out var battalions)
+                || !_unitsByDivision.TryGetValue(division, out var units)
+                || battalions.Count == 0
+                || units.Count == 0)
+            {
+                continue;
+            }
+
+            bool hasState = _states.TryGetValue(division, out var state);
+            if (hasState && state!.Status == TacticalDivisionRetreatStatus.Exited)
+                continue;
+
+            if (hasState && state!.Status == TacticalDivisionRetreatStatus.RetreatingToBorder)
+            {
+                if (HasTransit(units))
+                    continue;
+
+                bool destinationStillSafe = state.ExitDestination is { } dest
+                    && EngagementSystem.IsSafeExitProvince(
+                        origin, dest, division.Country, allDivisions, _diplomacy);
+
+                if (destinationStillSafe && AreAllLivingUnitsInExitZone(division, units, state.ExitDestination!))
+                {
+                    state.Status = TacticalDivisionRetreatStatus.ReadyToExit;
+                    Record(division, TacticalDivisionCommandTransitionKind.ReachedExitBorder, state.ExitDestination);
+                    continue;
+                }
+
+                // Route vers le bord interrompue ou sortie devenue hostile :
+                // tenter une autre province voisine sûre, sinon basculer en repli encerclé.
+                var failedDestination = state.ExitDestination;
+                Record(division, TacticalDivisionCommandTransitionKind.RetreatInterrupted, failedDestination);
+                state.ExitDestination = null;
+
+                var alternative = EngagementSystem.SelectSafeExitProvince(
+                    engagement, division, allDivisions, _diplomacy);
+                if (alternative is not null
+                    && !ReferenceEquals(alternative, failedDestination)
+                    && TryBeginBorderRetreat(division, units, alternative, hour, ref occupiedSectors, state, Record))
+                {
+                    continue;
+                }
+
+                EnterOrMaintainEncircledFallback(division, units, hour, ref occupiedSectors, state, Record);
+                continue;
+            }
+
+            if (hasState && state!.Status == TacticalDivisionRetreatStatus.ReadyToExit)
+            {
+                bool destinationStillSafe = state.ExitDestination is { } dest
+                    && EngagementSystem.IsSafeExitProvince(
+                        origin, dest, division.Country, allDivisions, _diplomacy);
+
+                if (destinationStillSafe && AreAllLivingUnitsInExitZone(division, units, state.ExitDestination!))
+                    continue;
+
+                state.ExitDestination = null;
+                var alternative = EngagementSystem.SelectSafeExitProvince(
+                    engagement, division, allDivisions, _diplomacy);
+                if (alternative is not null
+                    && TryBeginBorderRetreat(division, units, alternative, hour, ref occupiedSectors, state, Record))
+                {
+                    continue;
+                }
+
+                EnterOrMaintainEncircledFallback(division, units, hour, ref occupiedSectors, state, Record);
+                continue;
+            }
+
+            if (hasState && state!.Status == TacticalDivisionRetreatStatus.EncircledFallback)
+            {
+                if (HasTransit(units))
+                    continue;
+
+                var reopened = EngagementSystem.SelectSafeExitProvince(
+                    engagement, division, allDivisions, _diplomacy);
+                if (reopened is not null
+                    && TryBeginBorderRetreat(division, units, reopened, hour, ref occupiedSectors, state, Record))
+                {
+                    continue;
+                }
+
+                TryRegroupIntoRearSector(division, units, hour, ref occupiedSectors);
+                continue;
+            }
+
+            // Décision initiale : strictement fondée sur les rapports reçus au QG divisionnaire.
+            if (!AllBattalionsReportedWithdrawn(division, battalions))
+                continue;
+
+            state ??= GetOrCreateState(division);
+
+            if (HasTransit(units))
+            {
+                state.WaitingTransitBeforeRetreat = true;
+                continue;
+            }
+
+            state.WaitingTransitBeforeRetreat = false;
+
+            var exitProvince = EngagementSystem.SelectSafeExitProvince(
+                engagement, division, allDivisions, _diplomacy);
+
+            if (exitProvince is not null
+                && TryBeginBorderRetreat(division, units, exitProvince, hour, ref occupiedSectors, state, Record))
+            {
+                continue;
+            }
+
+            EnterOrMaintainEncircledFallback(division, units, hour, ref occupiedSectors, state, Record);
+        }
+
+        var result = new TacticalDivisionCommandPhaseResult(
             hour,
-            currentMinute,
-            casualties,
-            cohesionPhase,
-            movementPhase,
-            pendingMovements,
-            assessmentProfile);
-
-        int battalionPublished = PublishChangedBattalions(
-            hour,
-            currentMinute,
-            battalionAssessments,
-            reactionPhase,
-            withdrawalPhase,
-            getWithdrawalStatus);
-
-        var result = new TacticalCommandStatusPhaseResult(
-            Hour: hour,
-            CompanyReportsPublished: companyPublished,
-            BattalionReportsPublished: battalionPublished,
-            DeliveredHops: checked((int)(DeliveredHopCount - deliveredBefore)),
-            DroppedHops: checked((int)(DroppedHopCount - droppedBefore)),
-            RoutingFailures: checked((int)(RoutingFailureCount - routingBefore)),
-            DirectFallbackHops: checked((int)(DirectFallbackHopCount - fallbackBefore)));
+            transitions is null
+                ? Array.Empty<TacticalDivisionCommandTransition>()
+                : Array.AsReadOnly(transitions.ToArray()));
 
         LastPhase = result;
         return result;
     }
 
-    private int PublishChangedCompanies(
-        long hour,
-        long currentMinute,
-        TacticalCasualtyPhaseResult casualties,
-        TacticalCohesionPhaseResult? cohesionPhase,
-        TacticalMovementPhaseResult? movementPhase,
-        IReadOnlyList<TacticalSectorMovementOrder>? pendingMovements,
-        TacticalBattalionAssessmentProfile? assessmentProfile)
+    private bool AllBattalionsReportedWithdrawn(Division division, List<Battalion> battalions)
     {
-        List<CompanyDeployment>? changed = null;
-        HashSet<CompanyDeployment>? seen = null;
-
-        void Add(CompanyDeployment deployment)
+        for (int i = 0; i < battalions.Count; i++)
         {
-            seen ??= new HashSet<CompanyDeployment>(ReferenceEqualityComparer.Instance);
-            if (!seen.Add(deployment))
-                return;
-            changed ??= new List<CompanyDeployment>();
-            changed.Add(deployment);
-        }
-
-        foreach (var entry in casualties.Companies)
-        {
-            if (entry.Casualties.Total > 0)
-                Add(entry.Target);
-        }
-
-        if (movementPhase is { Completed.Count: > 0 })
-        {
-            foreach (var completed in movementPhase.Completed)
-                Add(completed.Order.Company);
-        }
-
-        if (pendingMovements is { Count: > 0 })
-        {
-            foreach (var order in pendingMovements)
+            if (!_commandStatus.TryGetDivisionBattalionReport(division, battalions[i], out var report)
+                || !report!.Snapshot.HasWithdrawn)
             {
-                if (order.IssuedHour == hour)
-                    Add(order.Company);
+                return false;
             }
         }
 
-        if (cohesionPhase is { Companies.Count: > 0 })
+        return true;
+    }
+
+    private bool TryBeginBorderRetreat(
+        Division division,
+        List<CompanyDeployment> units,
+        Province exitProvince,
+        long hour,
+        ref HashSet<BattleSector>? occupiedSectors,
+        DivisionTracking state,
+        Action<Division, TacticalDivisionCommandTransitionKind, Province?> record)
+    {
+        if (!TrySelectExitDestinations(
+            division, units, exitProvince, ref occupiedSectors,
+            out var destinations, out var isAllowed))
         {
-            var companies = cohesionPhase.Companies;
-            for (int i = 0; i < companies.Count; i++)
+            return false;
+        }
+
+        if (!_movements.TryOrderDivisionRetreat(
+            _built, division, units, destinations, hour, isAllowed, out int startedMovements))
+        {
+            return false;
+        }
+
+        state.ExitDestination = exitProvince;
+        if (startedMovements == 0)
+        {
+            state.Status = TacticalDivisionRetreatStatus.ReadyToExit;
+            record(division, TacticalDivisionCommandTransitionKind.ReachedExitBorder, exitProvince);
+        }
+        else
+        {
+            state.Status = TacticalDivisionRetreatStatus.RetreatingToBorder;
+            record(division, TacticalDivisionCommandTransitionKind.RetreatOrderedToBorder, exitProvince);
+        }
+
+        return true;
+    }
+
+    private void EnterOrMaintainEncircledFallback(
+        Division division,
+        List<CompanyDeployment> units,
+        long hour,
+        ref HashSet<BattleSector>? occupiedSectors,
+        DivisionTracking state,
+        Action<Division, TacticalDivisionCommandTransitionKind, Province?> record)
+    {
+        bool wasEncircled = state.Status == TacticalDivisionRetreatStatus.EncircledFallback;
+        state.Status = TacticalDivisionRetreatStatus.EncircledFallback;
+        state.ExitDestination = null;
+
+        TryRegroupIntoRearSector(division, units, hour, ref occupiedSectors);
+
+        if (!wasEncircled)
+            record(division, TacticalDivisionCommandTransitionKind.EncircledFallbackOrdered, null);
+    }
+
+    private void TryRegroupIntoRearSector(
+        Division division,
+        List<CompanyDeployment> units,
+        long hour,
+        ref HashSet<BattleSector>? occupiedSectors)
+    {
+        if (!TryGetRearSectors(division, out var rearSectors, out var rearSet))
+            return;
+
+        if (AreAllLivingUnitsInRearReserve(units, rearSet))
+            return;
+
+        if (!TacticalBattalionWithdrawalCommandSystem.TrySelectFreeRearSectors(
+            _battle, _built.Layout, _movements, units, rearSectors, rearSet,
+            ref occupiedSectors, out var destinations))
+        {
+            return;
+        }
+
+        _movements.TryOrderDivisionRetreat(
+            _built,
+            division,
+            units,
+            destinations,
+            hour,
+            sector => rearSet.Contains(_built.Layout.Partition.GetSectorOfCell(_built.Layout.GetCellIndex(sector)).Id),
+            out _);
+    }
+
+    private bool TrySelectExitDestinations(
+        Division division,
+        List<CompanyDeployment> units,
+        Province exitProvince,
+        ref HashSet<BattleSector>? occupiedSectors,
+        out BattleSector[] destinations,
+        out Func<BattleSector, bool> isAllowed)
+    {
+        var borderSectors = GetBorderSectors(exitProvince.Id);
+        if (borderSectors.Count == 0)
+        {
+            if (TryGetRearSectors(division, out var rearSectors, out var rearSet)
+                && TacticalBattalionWithdrawalCommandSystem.TrySelectFreeRearSectors(
+                    _battle, _built.Layout, _movements, units, rearSectors, rearSet,
+                    ref occupiedSectors, out destinations))
             {
-                var report = companies[i];
-                if (report.CohesionBefore == report.CohesionAfter)
+                isAllowed = sector => rearSet.Contains(
+                    _built.Layout.Partition.GetSectorOfCell(_built.Layout.GetCellIndex(sector)).Id);
+                return true;
+            }
+
+            destinations = Array.Empty<BattleSector>();
+            isAllowed = static _ => false;
+            return false;
+        }
+
+        if (occupiedSectors is null)
+        {
+            occupiedSectors = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+            foreach (var deployment in _battle.Deployments)
+                occupiedSectors.Add(deployment.Sector);
+            foreach (var movement in _movements.PendingMovements)
+                occupiedSectors.Add(movement.Destination);
+        }
+
+        var layout = _built.Layout;
+        double sumX = 0;
+        double sumY = 0;
+        int livingCount = 0;
+
+        for (int i = 0; i < units.Count; i++)
+        {
+            if (units[i].Company.Composition!.Manpower.Current <= 0)
+                continue;
+            var center = layout.GetCellCenter(units[i].Sector);
+            sumX += center.XMeters;
+            sumY += center.YMeters;
+            livingCount++;
+        }
+
+        if (livingCount == 0)
+        {
+            destinations = Array.Empty<BattleSector>();
+            isAllowed = static _ => false;
+            return false;
+        }
+
+        var originPoint = new TacticalPoint(sumX / livingCount, sumY / livingCount, 0);
+        var result = new BattleSector[units.Count];
+        var usedBySelf = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+        int needed = 0;
+
+        for (int i = 0; i < units.Count; i++)
+        {
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0)
+                continue;
+
+            if (borderSectors.Contains(unit.Sector) && usedBySelf.Add(unit.Sector))
+            {
+                result[i] = unit.Sector;
+            }
+            else
+            {
+                needed++;
+            }
+        }
+
+        var freeCandidates = new List<(double Dist, int Cell, BattleSector Sector)>();
+        if (needed > 0)
+        {
+            var borderCells = layout.Grid.GetBorderCells(exitProvince.Id);
+            for (int i = 0; i < borderCells.Count; i++)
+            {
+                int cell = borderCells[i];
+                if (!layout.TryGetSector(cell, out var sector))
+                    continue;
+                if (occupiedSectors.Contains(sector) || usedBySelf.Contains(sector))
                     continue;
 
-                if (ClassifyCohesionBand(report.CohesionBefore, assessmentProfile)
-                    != ClassifyCohesionBand(report.CohesionAfter, assessmentProfile))
-                {
-                    Add(report.Company);
-                }
+                double dist = layout.GetCellCenter(sector).HorizontalDistanceTo(originPoint);
+                freeCandidates.Add((dist, cell, sector));
             }
-        }
 
-        if (changed is null)
-            return 0;
-
-        int published = 0;
-        for (int i = 0; i < changed.Count; i++)
-        {
-            var deployment = changed[i];
-            int available = deployment.Company.Composition?.Manpower.Current ?? 0;
-            if (available <= 0)
-                continue;
-
-            var snapshot = new TacticalCompanyStatusSnapshot(
-                BattalionId: deployment.Company.ParentBattalion!.Id,
-                CompanyId: deployment.Company.Id,
-                SectorId: deployment.Sector.Id,
-                Role: deployment.Role,
-                IsInTransit: deployment.IsInTransit,
-                AvailablePersonnel: available,
-                CohesionBand: ClassifyCohesionBand(deployment.Company.Cohesion, assessmentProfile),
-                ReportedHour: hour);
-
-            if (PublishCompanyStatus(deployment, snapshot, currentMinute))
-                published++;
-        }
-
-        return published;
-    }
-
-    private int PublishChangedBattalions(
-        long hour,
-        long currentMinute,
-        IReadOnlyList<TacticalBattalionAssessment> battalionAssessments,
-        TacticalBattalionReactionPhaseResult? reactionPhase,
-        TacticalBattalionWithdrawalPhaseResult? withdrawalPhase,
-        Func<Battalion, TacticalBattalionWithdrawalStatus> getWithdrawalStatus)
-    {
-        List<Battalion>? changed = null;
-        HashSet<Battalion>? seen = null;
-
-        void Add(Battalion battalion)
-        {
-            seen ??= new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
-            if (!seen.Add(battalion))
-                return;
-            changed ??= new List<Battalion>();
-            changed.Add(battalion);
-        }
-
-        if (reactionPhase is { Battalions.Count: > 0 })
-        {
-            var reports = reactionPhase.Battalions;
-            for (int i = 0; i < reports.Count; i++)
+            if (freeCandidates.Count < needed)
             {
-                var report = reports[i];
-                bool initialQuietHolding =
-                    report.PreviousState == TacticalBattalionFrontState.Unassigned
-                    && report.State == TacticalBattalionFrontState.Holding
-                    && report.NewRequest is null;
+                destinations = Array.Empty<BattleSector>();
+                isAllowed = static _ => false;
+                return false;
+            }
 
-                if ((report.State != report.PreviousState && !initialQuietHolding)
-                    || report.NewRequest is not null)
-                {
-                    Add(report.Battalion);
-                }
+            freeCandidates.Sort((a, b) =>
+            {
+                int cmp = a.Dist.CompareTo(b.Dist);
+                return cmp != 0 ? cmp : a.Cell.CompareTo(b.Cell);
+            });
+        }
+
+        int freeIndex = 0;
+        BattleSector fallback = freeCandidates.Count > 0
+            ? freeCandidates[0].Sector
+            : result.FirstOrDefault(s => s is not null) ?? units[0].Sector;
+
+        for (int i = 0; i < units.Count; i++)
+        {
+            if (result[i] is not null)
+                continue;
+
+            if (units[i].Company.Composition!.Manpower.Current <= 0)
+            {
+                result[i] = fallback;
+            }
+            else
+            {
+                var chosen = freeCandidates[freeIndex++].Sector;
+                result[i] = chosen;
+                occupiedSectors.Add(chosen);
             }
         }
 
-        if (withdrawalPhase is { Transitions.Count: > 0 })
-        {
-            foreach (var transition in withdrawalPhase.Transitions)
-                Add(transition.Battalion);
-        }
-
-        if (changed is null)
-            return 0;
-
-        var assessmentsByBattalion = new Dictionary<Battalion, TacticalBattalionAssessment>(
-            battalionAssessments.Count, ReferenceEqualityComparer.Instance);
-        foreach (var assessment in battalionAssessments)
-            assessmentsByBattalion[assessment.Battalion] = assessment;
-
-        Dictionary<Battalion, TacticalBattalionFrontState>? statesByBattalion = null;
-        if (reactionPhase is { Battalions.Count: > 0 })
-        {
-            statesByBattalion = new Dictionary<Battalion, TacticalBattalionFrontState>(
-                reactionPhase.Battalions.Count, ReferenceEqualityComparer.Instance);
-            foreach (var report in reactionPhase.Battalions)
-                statesByBattalion[report.Battalion] = report.State;
-        }
-
-        int published = 0;
-        for (int i = 0; i < changed.Count; i++)
-        {
-            var battalion = changed[i];
-            if (!assessmentsByBattalion.TryGetValue(battalion, out var assessment))
-                continue;
-
-            if (assessment.AvailablePersonnel <= 0)
-                continue;
-
-            var frontState = statesByBattalion is not null
-                && statesByBattalion.TryGetValue(battalion, out var resolvedFront)
-                    ? resolvedFront
-                    : TacticalBattalionFrontState.Unassigned;
-
-            var snapshot = new TacticalBattalionStatusSnapshot(
-                BattalionId: battalion.Id,
-                FrontState: frontState,
-                WithdrawalStatus: getWithdrawalStatus(battalion),
-                AvailablePersonnel: assessment.AvailablePersonnel,
-                Cohesion: assessment.Cohesion,
-                ReportedHour: hour);
-
-            if (PublishBattalionStatus(battalion, snapshot, currentMinute))
-                published++;
-        }
-
-        return published;
-    }
-
-    private bool Dispatch(
-        Packet packet,
-        TacticalCommunicationNode from,
-        long minute,
-        bool isDirectFallback)
-    {
-        var route = _router.FindRoute(from, packet.Destination);
-        if (route is null || route.Hops.Count == 0)
-        {
-            RoutingFailureCount++;
-            return false;
-        }
-
-        var next = route.Hops[0];
-        long due = checked(minute + next.DelayMinutes);
-
-        _pending.Enqueue(new InFlight(packet, next, due), (due, _sequence++));
-        if (isDirectFallback)
-            DirectFallbackHopCount++;
-
+        destinations = result;
+        isAllowed = borderSectors.Contains;
         return true;
     }
 
-    private void Deliver(Packet packet, long minute)
-    {
-        switch (packet.Kind)
-        {
-            case DeliveryKind.CompanyToBattalion:
-            {
-                var battalion = (Battalion)packet.Destination.Formation;
-                if (!StoreCompanyReport(_battalionCompanyReports, battalion, packet.SourceCompany!, packet.CompanySnapshot!, minute))
-                    return;
-
-                var from = _network.ForBattalion(battalion);
-                if (packet.OriginRegiment is { } regiment && _network.HasNode(regiment))
-                {
-                    Dispatch(
-                        packet with
-                        {
-                            Destination = _network.ForRegiment(regiment),
-                            Kind = DeliveryKind.CompanyToRegiment
-                        },
-                        from,
-                        minute,
-                        isDirectFallback: false);
-                }
-                else
-                {
-                    Dispatch(
-                        packet with
-                        {
-                            Destination = _network.ForDivision(packet.OriginDivision),
-                            Kind = DeliveryKind.CompanyToDivision
-                        },
-                        from,
-                        minute,
-                        isDirectFallback: true);
-                }
-                return;
-            }
-
-            case DeliveryKind.CompanyToRegiment:
-            {
-                var regiment = (Regiment)packet.Destination.Formation;
-                if (!StoreCompanyReport(_regimentCompanyReports, regiment, packet.SourceCompany!, packet.CompanySnapshot!, minute))
-                    return;
-
-                Dispatch(
-                    packet with
-                    {
-                        Destination = _network.ForDivision(packet.OriginDivision),
-                        Kind = DeliveryKind.CompanyToDivision
-                    },
-                    _network.ForRegiment(regiment),
-                    minute,
-                    isDirectFallback: false);
-                return;
-            }
-
-            case DeliveryKind.CompanyToDivision:
-            {
-                StoreCompanyReport(
-                    _divisionCompanyReports,
-                    packet.OriginDivision,
-                    packet.SourceCompany!,
-                    packet.CompanySnapshot!,
-                    minute);
-                return;
-            }
-
-            case DeliveryKind.BattalionToRegiment:
-            {
-                var regiment = (Regiment)packet.Destination.Formation;
-                if (!StoreBattalionReport(_regimentBattalionReports, regiment, packet.OriginBattalion, packet.BattalionSnapshot!, minute))
-                    return;
-
-                Dispatch(
-                    packet with
-                    {
-                        Destination = _network.ForDivision(packet.OriginDivision),
-                        Kind = DeliveryKind.BattalionToDivision
-                    },
-                    _network.ForRegiment(regiment),
-                    minute,
-                    isDirectFallback: false);
-                return;
-            }
-
-            case DeliveryKind.BattalionToDivision:
-            {
-                StoreBattalionReport(
-                    _divisionBattalionReports,
-                    packet.OriginDivision,
-                    packet.OriginBattalion,
-                    packet.BattalionSnapshot!,
-                    minute);
-                return;
-            }
-        }
-    }
-
-    private static bool StoreCompanyReport<TFormation>(
-        Dictionary<TFormation, Dictionary<CompanyDeployment, TacticalCompanyStatusReport>> store,
-        TFormation formation,
-        CompanyDeployment source,
-        TacticalCompanyStatusSnapshot snapshot,
-        long minute)
-        where TFormation : class
-    {
-        if (!store.TryGetValue(formation, out var reports))
-        {
-            reports = new Dictionary<CompanyDeployment, TacticalCompanyStatusReport>(
-                ReferenceEqualityComparer.Instance);
-            store.Add(formation, reports);
-        }
-
-        if (reports.TryGetValue(source, out var existing)
-            && existing.Snapshot.ReportedHour >= snapshot.ReportedHour)
-        {
-            return false;
-        }
-
-        reports[source] = new TacticalCompanyStatusReport(snapshot, minute);
-        return true;
-    }
-
-    private static bool StoreBattalionReport<TFormation>(
-        Dictionary<TFormation, Dictionary<Battalion, TacticalBattalionStatusReport>> store,
-        TFormation formation,
-        Battalion source,
-        TacticalBattalionStatusSnapshot snapshot,
-        long minute)
-        where TFormation : class
-    {
-        if (!store.TryGetValue(formation, out var reports))
-        {
-            reports = new Dictionary<Battalion, TacticalBattalionStatusReport>(
-                ReferenceEqualityComparer.Instance);
-            store.Add(formation, reports);
-        }
-
-        if (reports.TryGetValue(source, out var existing)
-            && existing.Snapshot.ReportedHour >= snapshot.ReportedHour)
-        {
-            return false;
-        }
-
-        reports[source] = new TacticalBattalionStatusReport(snapshot, minute);
-        return true;
-    }
-
-    internal IReadOnlyList<TacticalCompanyStatusReport> GetBattalionCompanyReports(Battalion battalion)
-    {
-        _network.ForBattalion(battalion);
-        return GetCompanyReports(_battalionCompanyReports, battalion);
-    }
-
-    internal IReadOnlyList<TacticalCompanyStatusReport> GetRegimentCompanyReports(Regiment regiment)
-    {
-        _network.ForRegiment(regiment);
-        return GetCompanyReports(_regimentCompanyReports, regiment);
-    }
-
-    internal IReadOnlyList<TacticalCompanyStatusReport> GetDivisionCompanyReports(Division division)
-    {
-        _network.ForDivision(division);
-        return GetCompanyReports(_divisionCompanyReports, division);
-    }
-
-    internal bool TryGetDivisionCompanyReport(
+    private bool AreAllLivingUnitsInExitZone(
         Division division,
-        CompanyDeployment deployment,
-        out TacticalCompanyStatusReport? report)
+        List<CompanyDeployment> units,
+        Province exitProvince)
     {
-        ArgumentNullException.ThrowIfNull(division);
-        ArgumentNullException.ThrowIfNull(deployment);
-        _network.ForDivision(division);
-
-        if (!ReferenceEquals(deployment.Company.ParentBattalion?.ParentDivision, division)
-            || !_divisionCompanyReports.TryGetValue(division, out var reports)
-            || !reports.TryGetValue(deployment, out report))
+        var borderSectors = GetBorderSectors(exitProvince.Id);
+        if (borderSectors.Count > 0)
         {
-            report = null;
-            return false;
+            int living = 0;
+            for (int i = 0; i < units.Count; i++)
+            {
+                var unit = units[i];
+                if (unit.Company.Composition!.Manpower.Current <= 0)
+                    continue;
+                living++;
+                if (!borderSectors.Contains(unit.Sector))
+                    return false;
+            }
+            return living > 0;
         }
 
-        return true;
+        return TryGetRearSectors(division, out _, out var rearSet)
+            && AreAllLivingUnitsInRearReserve(units, rearSet);
     }
 
-    internal IReadOnlyList<TacticalBattalionStatusReport> GetRegimentBattalionReports(Regiment regiment)
+    private bool AreAllLivingUnitsInRearReserve(
+        List<CompanyDeployment> units,
+        HashSet<int> rearSet)
     {
-        _network.ForRegiment(regiment);
-        return GetBattalionReports(_regimentBattalionReports, regiment);
+        int living = 0;
+        for (int i = 0; i < units.Count; i++)
+        {
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0)
+                continue;
+            living++;
+            int cell = _built.Layout.GetCellIndex(unit.Sector);
+            if (unit.Role != CompanyDeploymentRole.Reserve
+                || !rearSet.Contains(_built.Layout.Partition.GetSectorOfCell(cell).Id))
+            {
+                return false;
+            }
+        }
+
+        return living > 0;
     }
 
-    internal IReadOnlyList<TacticalBattalionStatusReport> GetDivisionBattalionReports(Division division)
+    private HashSet<BattleSector> GetBorderSectors(int neighborProvinceId)
     {
-        _network.ForDivision(division);
-        return GetBattalionReports(_divisionBattalionReports, division);
+        if (_borderSectorsCache.TryGetValue(neighborProvinceId, out var cached))
+            return cached;
+
+        var set = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+        var cells = _built.Layout.Grid.GetBorderCells(neighborProvinceId);
+        for (int i = 0; i < cells.Count; i++)
+        {
+            if (_built.Layout.TryGetSector(cells[i], out var sector))
+                set.Add(sector);
+        }
+
+        _borderSectorsCache.Add(neighborProvinceId, set);
+        return set;
     }
 
-    internal bool TryGetDivisionBattalionReport(
+    private bool TryGetRearSectors(
         Division division,
-        Battalion battalion,
-        out TacticalBattalionStatusReport? report)
+        out (int Id, TacticalPoint Center)[] rearSectors,
+        out HashSet<int> rearSet)
     {
-        ArgumentNullException.ThrowIfNull(division);
-        ArgumentNullException.ThrowIfNull(battalion);
-        _network.ForDivision(division);
-
-        if (!ReferenceEquals(battalion.ParentDivision, division)
-            || !_divisionBattalionReports.TryGetValue(division, out var reports)
-            || !reports.TryGetValue(battalion, out report))
+        if (TacticalBattalionWithdrawalCommandSystem.TryResolveCampSide(_zones, division, out bool entering))
         {
-            report = null;
-            return false;
+            rearSectors = entering ? _enteringRearSectors : _facingRearSectors;
+            rearSet = entering ? _enteringRearSet : _facingRearSet;
+            return rearSectors.Length > 0;
         }
 
-        return true;
+        rearSectors = Array.Empty<(int, TacticalPoint)>();
+        rearSet = _enteringRearSet;
+        return false;
     }
 
-    private static IReadOnlyList<TacticalCompanyStatusReport> GetCompanyReports<TFormation>(
-        Dictionary<TFormation, Dictionary<CompanyDeployment, TacticalCompanyStatusReport>> store,
-        TFormation formation)
-        where TFormation : class
+    private void EnsureDivisionIndexCurrent()
     {
-        if (!store.TryGetValue(formation, out var reports) || reports.Count == 0)
-            return Array.Empty<TacticalCompanyStatusReport>();
+        var deployments = _battle.Deployments;
+        if (_indexedDeploymentCount == deployments.Count)
+            return;
 
-        return Array.AsReadOnly(
-            reports.Values
-                .OrderBy(r => r.Snapshot.BattalionId)
-                .ThenBy(r => r.Snapshot.CompanyId)
-                .ToArray());
+        for (int i = _indexedDeploymentCount; i < deployments.Count; i++)
+        {
+            var deployment = deployments[i];
+            if (deployment.Company.ParentBattalion is not { ParentDivision: { } division } battalion)
+                continue;
+
+            if (!_unitsByDivision.TryGetValue(division, out var units))
+            {
+                units = new List<CompanyDeployment>();
+                _unitsByDivision.Add(division, units);
+            }
+            units.Add(deployment);
+
+            if (!_seenBattalionsByDivision.TryGetValue(division, out var seen))
+            {
+                seen = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
+                _seenBattalionsByDivision.Add(division, seen);
+                _battalionsByDivision.Add(division, new List<Battalion>());
+            }
+
+            if (seen.Add(battalion))
+                _battalionsByDivision[division].Add(battalion);
+        }
+
+        _indexedDeploymentCount = deployments.Count;
     }
 
-    private static IReadOnlyList<TacticalBattalionStatusReport> GetBattalionReports<TFormation>(
-        Dictionary<TFormation, Dictionary<Battalion, TacticalBattalionStatusReport>> store,
-        TFormation formation)
-        where TFormation : class
+    private DivisionTracking GetOrCreateState(Division division)
     {
-        if (!store.TryGetValue(formation, out var reports) || reports.Count == 0)
-            return Array.Empty<TacticalBattalionStatusReport>();
+        if (!_states.TryGetValue(division, out var state))
+        {
+            state = new DivisionTracking { Status = TacticalDivisionRetreatStatus.Engaged };
+            _states.Add(division, state);
+        }
 
-        return Array.AsReadOnly(
-            reports.Values
-                .OrderBy(r => r.Snapshot.BattalionId)
-                .ToArray());
+        return state;
     }
 
-    private void ValidateTime(long minute)
+    private static bool HasTransit(List<CompanyDeployment> units)
     {
-        if (minute < 0 || minute / 60 < _battle.Engagement.StartHour)
-            throw new ArgumentOutOfRangeException(nameof(minute));
+        for (int i = 0; i < units.Count; i++)
+        {
+            if (units[i].IsInTransit)
+                return true;
+        }
 
-        if (_lastStepMinute is long previous && minute < previous)
-            throw new InvalidOperationException("Communication time cannot move backwards.");
+        return false;
     }
 }
 ```
 
 ---
 
-## 3. src/WoF.Simulation/Military/Combat/Tactical/TacticalCommunicationNetwork.cs
+## 3. src/WoF.Simulation/Military/Combat/Tactical/TacticalBattalionWithdrawalCommandSystem.cs
 
-### Bloc 1 — Champs d’index incrémental (lignes 81–82)
+### Bloc 1 — Partage des utilitaires de zone arrière et reconnaissance des renforts (lignes 358–513)
 
-Remplacer :
-
-```csharp
-    private int _nextNodeId = 1;
-    private int _nextLinkId = 1;
-```
-
-par :
+Remplacer `TrySelectRearDestinations`, `TryGetRearSectors`, `GetRearSet` et la signature de `IndexRearGrandSectors` (lignes 358 à 513) par :
 
 ```csharp
-    private int _nextNodeId = 1;
-    private int _nextLinkId = 1;
-    private int _indexedDeploymentCount;
-
-    private readonly HashSet<Battalion> _deployedBattalions =
-        new(ReferenceEqualityComparer.Instance);
-
-    private readonly HashSet<Regiment> _deployedRegiments =
-        new(ReferenceEqualityComparer.Instance);
-```
-
-### Bloc 2 — `ForBattalion`, `ForRegiment`, `HasNode` et `EnsureDeploymentIndexCurrent` (lignes 108–144)
-
-Remplacer `ForBattalion` et `ForRegiment` (lignes 108 à 144) par :
-
-```csharp
-    public TacticalCommunicationNode ForBattalion(
-        Battalion battalion)
+    private bool TrySelectRearDestinations(
+        Battalion battalion,
+        List<CompanyDeployment> units,
+        ref HashSet<BattleSector>? occupiedSectors,
+        out BattleSector[] destinations)
     {
-        ArgumentNullException.ThrowIfNull(battalion);
-        EnsureDeploymentIndexCurrent();
+        destinations = Array.Empty<BattleSector>();
+        if (units.Count == 0 || !TryGetRearSectors(battalion, out var rearSectors, out var rearSet))
+            return false;
 
-        if (battalion.ParentDivision is null
-            || !_battle.Engagement.Participants.Contains(
-                battalion.ParentDivision)
-            || !_deployedBattalions.Contains(battalion))
+        return TrySelectFreeRearSectors(
+            _battle, _built.Layout, _movements, units, rearSectors, rearSet,
+            ref occupiedSectors, out destinations);
+    }
+
+    internal static bool TrySelectFreeRearSectors(
+        TacticalBattle battle,
+        ProvinceBattlefieldLayout layout,
+        TacticalReactionExecutionState movements,
+        IReadOnlyList<CompanyDeployment> units,
+        (int Id, TacticalPoint Center)[] rearSectors,
+        HashSet<int> rearSet,
+        ref HashSet<BattleSector>? occupiedSectors,
+        out BattleSector[] destinations)
+    {
+        destinations = Array.Empty<BattleSector>();
+        if (units.Count == 0 || rearSectors.Length == 0)
+            return false;
+
+        if (occupiedSectors is null)
         {
-            throw new InvalidOperationException(
-                "Battalion is outside this battle.");
+            occupiedSectors = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+            foreach (var deployment in battle.Deployments)
+                occupiedSectors.Add(deployment.Sector);
+            foreach (var movement in movements.PendingMovements)
+                occupiedSectors.Add(movement.Destination);
         }
 
-        return GetOrCreate(
-            battalion,
-            TacticalCommunicationNodeKind.Battalion);
-    }
+        var originUnit = units.FirstOrDefault(u => u.Role == CompanyDeploymentRole.Reserve) ?? units[0];
+        var origin = layout.GetCellCenter(originUnit.Sector);
 
-    public TacticalCommunicationNode ForRegiment(
-        Regiment regiment)
-    {
-        ArgumentNullException.ThrowIfNull(regiment);
-        EnsureDeploymentIndexCurrent();
+        var orderedRear = rearSectors
+            .OrderBy(item => item.Center.HorizontalDistanceTo(origin))
+            .ThenBy(item => item.Id)
+            .ToArray();
 
-        if (regiment.ParentDivision is null
-            || !_battle.Engagement.Participants.Contains(regiment.ParentDivision)
-            || !_deployedRegiments.Contains(regiment))
+        var result = new BattleSector[units.Count];
+        var usedBySelf = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+        int needed = 0;
+
+        for (int i = 0; i < units.Count; i++)
         {
-            throw new InvalidOperationException("Regiment is outside this battle.");
-        }
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0)
+                continue;
 
-        return GetOrCreate(regiment, TacticalCommunicationNodeKind.Regiment);
-    }
-
-    internal bool HasNode(object formation)
-    {
-        ArgumentNullException.ThrowIfNull(formation);
-        return _nodes.ContainsKey(formation);
-    }
-
-    private void EnsureDeploymentIndexCurrent()
-    {
-        var deployments = _battle.Deployments;
-        if (_indexedDeploymentCount == deployments.Count)
-            return;
-
-        // TacticalBattle ajoute les déploiements sans les retirer : mise à jour incrémentale O(1) amorti.
-        for (int i = _indexedDeploymentCount; i < deployments.Count; i++)
-        {
-            if (deployments[i].Company.ParentBattalion is { } battalion)
+            int unitCell = layout.GetCellIndex(unit.Sector);
+            if (unit.Role == CompanyDeploymentRole.Reserve
+                && rearSet.Contains(layout.Partition.GetSectorOfCell(unitCell).Id)
+                && usedBySelf.Add(unit.Sector))
             {
-                _deployedBattalions.Add(battalion);
-                if (battalion.ParentRegiment is { } regiment)
-                    _deployedRegiments.Add(regiment);
+                result[i] = unit.Sector;
+            }
+            else
+            {
+                needed++;
             }
         }
 
-        _indexedDeploymentCount = deployments.Count;
+        var freeCandidates = new List<BattleSector>(needed);
+        if (needed > 0)
+        {
+            // Explorer grand secteur par grand secteur (~37 cases) au lieu de toute la province.
+            foreach (var (grandId, _) in orderedRear)
+            {
+                var grandSector = layout.Partition.GetSector(grandId);
+                var sectorFree = new List<(double Dist, int Cell, BattleSector Sector)>();
+
+                foreach (int cell in grandSector.Cells)
+                {
+                    if (!layout.TryGetSector(cell, out var sector))
+                        continue;
+                    if (occupiedSectors.Contains(sector) || usedBySelf.Contains(sector))
+                        continue;
+
+                    double dist = layout.GetCellCenter(sector).HorizontalDistanceTo(origin);
+                    sectorFree.Add((dist, cell, sector));
+                }
+
+                sectorFree.Sort((a, b) =>
+                {
+                    int cmp = a.Dist.CompareTo(b.Dist);
+                    return cmp != 0 ? cmp : a.Cell.CompareTo(b.Cell);
+                });
+
+                foreach (var entry in sectorFree)
+                {
+                    freeCandidates.Add(entry.Sector);
+                    if (freeCandidates.Count == needed)
+                        break;
+                }
+
+                if (freeCandidates.Count == needed)
+                    break;
+            }
+
+            if (freeCandidates.Count < needed)
+                return false;
+        }
+
+        int freeIndex = 0;
+        BattleSector fallback = freeCandidates.Count > 0
+            ? freeCandidates[0]
+            : result.FirstOrDefault(s => s is not null) ?? units[0].Sector;
+
+        for (int i = 0; i < units.Count; i++)
+        {
+            if (result[i] is not null)
+                continue;
+
+            if (units[i].Company.Composition!.Manpower.Current <= 0)
+            {
+                result[i] = fallback;
+            }
+            else
+            {
+                var chosen = freeCandidates[freeIndex++];
+                result[i] = chosen;
+                occupiedSectors.Add(chosen);
+            }
+        }
+
+        destinations = result;
+        return true;
+    }
+
+    internal static bool TryResolveCampSide(
+        EngagementDeploymentZones zones,
+        Division division,
+        out bool entering)
+    {
+        if (zones.EnteringDivisions.Any(d => ReferenceEquals(d, division)))
+        {
+            entering = true;
+            return true;
+        }
+
+        if (zones.FacingDivisions.Any(d => ReferenceEquals(d, division)))
+        {
+            entering = false;
+            return true;
+        }
+
+        if (division.Country is { } country)
+        {
+            bool sameEntering = zones.EnteringDivisions.Any(d => ReferenceEquals(d.Country, country));
+            bool sameFacing = zones.FacingDivisions.Any(d => ReferenceEquals(d.Country, country));
+            if (sameEntering != sameFacing)
+            {
+                entering = sameEntering;
+                return true;
+            }
+        }
+
+        entering = false;
+        return false;
+    }
+
+    private bool TryGetRearSectors(
+        Battalion battalion,
+        out (int Id, TacticalPoint Center)[] rearSectors,
+        out HashSet<int> rearSet)
+    {
+        if (battalion.ParentDivision is { } division
+            && TryResolveCampSide(_zones, division, out bool entering))
+        {
+            rearSectors = entering ? _enteringRearSectors : _facingRearSectors;
+            rearSet = entering ? _enteringRearSet : _facingRearSet;
+            return rearSectors.Length > 0;
+        }
+
+        rearSectors = Array.Empty<(int, TacticalPoint)>();
+        rearSet = _enteringRearSet;
+        return false;
+    }
+
+    private HashSet<int> GetRearSet(Battalion battalion)
+    {
+        if (battalion.ParentDivision is { } division
+            && TryResolveCampSide(_zones, division, out bool entering)
+            && entering)
+        {
+            return _enteringRearSet;
+        }
+        return _facingRearSet;
+    }
+
+    internal static (int Id, TacticalPoint Center)[] IndexRearGrandSectors(
+```
+
+---
+
+## 4. src/WoF.Simulation/Military/Combat/Tactical/TacticalReactionExecutionState.cs
+
+### Bloc 2 — Factorisation du mouvement collectif et ajout de `TryOrderDivisionRetreat` (lignes 489–543)
+
+Remplacer `TryWithdrawBattalion` (lignes 489 à 543) par :
+
+```csharp
+    // L'ordre collectif de bataillon réutilise la validation et le départ atomiques partagés.
+    internal bool TryWithdrawBattalion(EngagementBattleBuildResult built, Battalion battalion,
+        IReadOnlyList<BattleSector> destinations, long hour)
+    {
+        EnsureActive();
+        if (!ReferenceEquals(built.Battle, _battle) || built.InitialZones is not { } zones
+            || hour != _lastAdvancedHour || battalion.ParentDivision is not { } division
+            || !TacticalBattalionWithdrawalCommandSystem.TryResolveCampSide(zones, division, out bool entering))
+        {
+            return false;
+        }
+
+        var rear = entering ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+        var units = _battle.GetBattalionDeployments(battalion);
+        return TryOrderCollectiveWithdrawal(
+            units,
+            destinations,
+            hour,
+            sector => rear.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(sector)).Id),
+            allowAlreadyOnTargetRoleSwitch: false,
+            [battalion],
+            out _);
+    }
+
+    /// <summary>
+    /// Ordonne de façon atomique le repli progressif des compagnies d'une division
+    /// vers un ensemble de destinations validées (bord de sortie ou secteur arrière).
+    /// </summary>
+    internal bool TryOrderDivisionRetreat(
+        EngagementBattleBuildResult built,
+        Division division,
+        IReadOnlyList<CompanyDeployment> units,
+        IReadOnlyList<BattleSector> destinations,
+        long hour,
+        Func<BattleSector, bool> isAllowedDestination,
+        out int startedMovements)
+    {
+        startedMovements = 0;
+        ArgumentNullException.ThrowIfNull(built);
+        ArgumentNullException.ThrowIfNull(division);
+        ArgumentNullException.ThrowIfNull(units);
+        ArgumentNullException.ThrowIfNull(destinations);
+        ArgumentNullException.ThrowIfNull(isAllowedDestination);
+
+        EnsureActive();
+        if (!ReferenceEquals(built.Battle, _battle) || hour != _lastAdvancedHour)
+            return false;
+
+        var battalions = new List<Battalion>();
+        var seenBattalions = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < units.Count; i++)
+        {
+            var parent = units[i].Company.ParentBattalion;
+            if (parent is null || !ReferenceEquals(parent.ParentDivision, division))
+                return false;
+            if (seenBattalions.Add(parent))
+                battalions.Add(parent);
+        }
+
+        return TryOrderCollectiveWithdrawal(
+            units,
+            destinations,
+            hour,
+            isAllowedDestination,
+            allowAlreadyOnTargetRoleSwitch: true,
+            battalions,
+            out startedMovements);
+    }
+
+    private bool TryOrderCollectiveWithdrawal(
+        IReadOnlyList<CompanyDeployment> units,
+        IReadOnlyList<BattleSector> destinations,
+        long hour,
+        Func<BattleSector, bool> isAllowedDestination,
+        bool allowAlreadyOnTargetRoleSwitch,
+        IReadOnlyList<Battalion> battalionsToClear,
+        out int startedMovements)
+    {
+        startedMovements = 0;
+        if (units.Count == 0 || units.Count != destinations.Count)
+            return false;
+
+        var used = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
+        var planned = new List<ActiveMovement>();
+        List<CompanyDeployment>? roleSwitches = null;
+
+        for (int i = 0; i < units.Count; i++)
+        {
+            var unit = units[i];
+            if (unit.Company.Composition!.Manpower.Current <= 0)
+                continue;
+
+            var target = destinations[i];
+            if (!_battle.ContainsDeployment(unit) || unit.IsInTransit || _pending.ContainsKey(unit)
+                || !_battle.Battlefield.ContainsSector(target) || !used.Add(target)
+                || !isAllowedDestination(target)
+                || IsEnemyOccupied(target, unit))
+            {
+                return false;
+            }
+
+            // Une unité déjà sur sa cible n'a pas besoin d'un trajet de longueur zéro.
+            if (ReferenceEquals(unit.Sector, target))
+            {
+                if (unit.Role != CompanyDeploymentRole.Reserve)
+                {
+                    if (!allowAlreadyOnTargetRoleSwitch)
+                        return false;
+                    roleSwitches ??= new List<CompanyDeployment>();
+                    roleSwitches.Add(unit);
+                }
+                continue;
+            }
+
+            try
+            {
+                var route = FindGeometricRoute(unit, target);
+                planned.Add(PrepareMovement(unit, target, CompanyDeploymentRole.Reserve,
+                    TacticalBattalionReactionType.RequestWithdrawal, hour, route));
+            }
+            catch (InvalidOperationException)
+            {
+                // Une route ou une géométrie manque. Aucune compagnie n'est partie.
+                return false;
+            }
+        }
+
+        if (used.Count == 0)
+            return false;
+
+        foreach (var movement in planned)
+            StartMovement(movement);
+
+        if (roleSwitches is not null)
+        {
+            foreach (var unit in roleSwitches)
+            {
+                unit.ApplyMovementArrival(unit.Sector, CompanyDeploymentRole.Reserve, isInTransit: false);
+                _battle.DefensiveState.Clear(unit);
+            }
+        }
+
+        for (int i = 0; i < battalionsToClear.Count; i++)
+            _battle.BattalionAssessments.ClearPrioritySector(battalionsToClear[i]);
+
+        startedMovements = planned.Count;
+        return true;
     }
 ```
 
 ---
 
-## 4. src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs
+## 5. src/WoF.Simulation/Military/Combat/TacticalHourlyCombatOrchestrator.cs
 
-### Bloc 3 — Activation et consultation du relais d’état (juste après `EnableAutomaticBattalionWithdrawals`, ligne 168)
-
-Après l’accolade fermante de `EnableAutomaticBattalionWithdrawals` (ligne 168), ajouter :
-
-```csharp
-    private TacticalCommandStatusRelay? _commandStatusRelay;
-
-    internal TacticalCommandStatusRelay? CommandStatus => _commandStatusRelay;
-
-    internal TacticalCommandStatusPhaseResult? LastCommandStatusPhase =>
-        _commandStatusRelay?.LastPhase;
-
-    internal void EnableCommandStatusReporting(TacticalCommandStatusRelay relay)
-    {
-        ArgumentNullException.ThrowIfNull(relay);
-
-        if (_lastCompletedHour is not null)
-            throw new InvalidOperationException(
-                "Command status reporting must be enabled before the first tactical hour.");
-
-        if (!ReferenceEquals(relay.Battle, _battle))
-            throw new InvalidOperationException(
-                "Command status relay must belong to the same battle.");
-
-        _commandStatusRelay = relay;
-    }
-
-    internal TacticalCommandStatusRelay EnableDefaultCommandStatusReporting(
-        TacticalCommandCommunicationProfile? profile = null)
-    {
-        if (_lastCompletedHour is not null)
-            throw new InvalidOperationException(
-                "Command status reporting must be enabled before the first tactical hour.");
-
-        var relay = TacticalCommandStatusRelay.CreateDefault(_battle, profile);
-        _commandStatusRelay = relay;
-        return relay;
-    }
-```
-
-### Bloc 4 — Exécution en fin de `Run(long hour)` (lignes 883–895)
+### Bloc 3 — Ajout de `using WoF.Simulation.World;` (lignes 1–4)
 
 Remplacer :
 
 ```csharp
-        if (_automaticWithdrawalCommander is not null)
-        {
-            LastBattalionWithdrawalPhase =
-                _automaticWithdrawalCommander.EvaluateHour(
-                    hour,
-                    reactionPhase,
-                    LastMovementPhase,
-                    LastAutomaticReinforcementPhase,
-                    _settings.BattalionAssessment!);
-        }
-
-        return result;
+using WoF.Simulation.Core;
+using WoF.Simulation.Diplomacy;
+using WoF.Simulation.Military.Composition;
+using WoF.Simulation.Military.Organization;
 ```
 
 par :
 
 ```csharp
-        if (_automaticWithdrawalCommander is not null)
+using WoF.Simulation.Core;
+using WoF.Simulation.Diplomacy;
+using WoF.Simulation.Military.Composition;
+using WoF.Simulation.Military.Organization;
+using WoF.Simulation.World;
+```
+
+### Bloc 4 — Activation et lecture du commandement divisionnaire (après `EnableDefaultCommandStatusReporting`, ligne 202)
+
+Juste après l’accolade fermante de `EnableDefaultCommandStatusReporting` (ligne 202), ajouter :
+
+```csharp
+    private TacticalDivisionCommandSystem? _divisionCommander;
+
+    internal TacticalDivisionCommandSystem? DivisionCommander => _divisionCommander;
+
+    internal TacticalDivisionCommandPhaseResult? LastDivisionCommandPhase =>
+        _divisionCommander?.LastPhase;
+
+    internal TacticalDivisionRetreatStatus GetDivisionRetreatStatus(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+        return _divisionCommander?.GetStatus(division)
+            ?? TacticalDivisionRetreatStatus.Engaged;
+    }
+
+    internal Province? GetDivisionExitDestination(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+        return _divisionCommander?.GetExitDestination(division);
+    }
+
+    internal void EnableAutonomousDivisionRetreats(EngagementBattleBuildResult built)
+    {
+        ArgumentNullException.ThrowIfNull(built);
+
+        if (_lastCompletedHour is not null)
+            throw new InvalidOperationException(
+                "Autonomous division retreats must be enabled before the first tactical hour.");
+
+        if (ReactionExecution is null || _commandStatusRelay is null)
         {
-            LastBattalionWithdrawalPhase =
-                _automaticWithdrawalCommander.EvaluateHour(
-                    hour,
-                    reactionPhase,
-                    LastMovementPhase,
-                    LastAutomaticReinforcementPhase,
-                    _settings.BattalionAssessment!);
+            throw new InvalidOperationException(
+                "Autonomous division retreats require tactical movement and command status reporting.");
         }
 
+        _divisionCommander = new TacticalDivisionCommandSystem(
+            built, ReactionExecution, _commandStatusRelay, _diplomacy);
+    }
+```
+
+### Bloc 5 — Signature de `Run` et évaluation en fin d’heure (lignes 549 et 928–945)
+
+Ligne 549, remplacer :
+
+```csharp
+    internal TacticalHourlyCombatResult Run(long hour)
+```
+
+par :
+
+```csharp
+    internal TacticalHourlyCombatResult Run(
+        long hour,
+        IReadOnlyList<Division>? allDivisions = null)
+```
+
+Lignes 928–944, remplacer :
+
+```csharp
         if (_commandStatusRelay is not null)
         {
             _commandStatusRelay.ProcessHour(
@@ -1212,59 +1184,439 @@ par :
         return result;
 ```
 
+par :
+
+```csharp
+        if (_commandStatusRelay is not null)
+        {
+            _commandStatusRelay.ProcessHour(
+                hour,
+                casualties,
+                cohesionPhase,
+                LastMovementPhase,
+                ReactionExecution?.PendingMovements,
+                LastBattalionAssessments,
+                reactionPhase,
+                LastBattalionWithdrawalPhase,
+                GetBattalionWithdrawalStatus,
+                _settings.BattalionAssessment);
+        }
+
+        if (_divisionCommander is not null)
+        {
+            _divisionCommander.EvaluateHour(hour, allDivisions);
+        }
+
+        return result;
+```
+
 ---
 
-## 5. src/WoF.Simulation/Military/Combat/EngagementSystem.cs
+## 6. src/WoF.Simulation/Military/Combat/EngagementSystem.cs
 
-### Bloc 5 — Raccordement des renforts admis dans `TryAdmitReinforcement` (lignes 419–423)
+### Bloc 6 — Ajout de `using WoF.Simulation.World.Infrastructure;` (lignes 1–2)
 
 Remplacer :
 
 ```csharp
-        foreach (var placement in placements)
-            EngagementBattleBuilder.PlacePreparedCompany(built, placement);
-
-        ClearReinforcementWait(candidate);
+using WoF.Simulation.Diplomacy;
+using WoF.Simulation.World;
 ```
 
 par :
 
 ```csharp
-        foreach (var placement in placements)
-            EngagementBattleBuilder.PlacePreparedCompany(built, placement);
-
-        registration?.Orchestrator.CommandStatus?.RegisterDivisionLinks(candidate);
-
-        ClearReinforcementWait(candidate);
+using WoF.Simulation.Diplomacy;
+using WoF.Simulation.World;
+using WoF.Simulation.World.Infrastructure;
 ```
 
-### Bloc 6 — Activation par défaut dans `AttachPreparedTacticalBattle` (lignes 1816–1821)
+### Bloc 7 — Surcharge interne `ProcessEngagements` et délégation à `ApplyValidatedTacticalDepartures` (lignes 696–756)
 
-Remplacer :
+Remplacer `ProcessEngagements` (lignes 696 à 756) par :
 
 ```csharp
-        if (settings.EnableAutomaticReinforcements)
+    public void ProcessEngagements(long currentHour)
+    {
+        ProcessEngagements(currentHour, divisions: null, infrastructureLinks: null);
+    }
+
+    internal void ProcessEngagements(
+        long currentHour,
+        IReadOnlyList<Division>? divisions,
+        IReadOnlyList<InfrastructureLink>? infrastructureLinks)
+   {
+    // Validation complete des engagements tactiques
+    // AVANT le traitement d'une bataille historique.
+    // Une phase tactique manquante ne doit pas provoquer
+    // une mutation partielle d'autres engagements.
+    EnsureTacticalHoursReady(currentHour);
+
+    _endedThisTick.Clear();
+
+    foreach (var engagement in _activeEngagements.ToArray())
+    {
+        if (_activeTacticalBattles.ContainsKey(engagement))
         {
-            EngagementBattleBuilder.AssignInitialBattalionMissions(built);
-            orchestrator.EnableAutomaticBattalionWithdrawals(built);
+            // IMPORTANT :
+            // Les pertes tactiques ont deja ete appliquees
+            // directement aux compagnies avant cet appel.
+            //
+            // Aucun appel au calcul de puissance,
+            // de pertes humaines, de pertes de chars
+            // ou de pertes d'organisation legacy.
+            _lastTacticalProcessedHour[engagement] =
+                currentHour;
+
+            var participants = engagement.Participants
+                .Where(d => ReferenceEquals(
+                    d.CurrentEngagement, engagement))
+                .ToList();
+
+            ApplyValidatedTacticalDepartures(
+                engagement,
+                participants,
+                currentHour,
+                divisions,
+                infrastructureLinks);
+
+            // Conserver le traitement operationnel
+            // de fin de bataille : vainqueur,
+            // historique et liberation des divisions.
+            ResolveEngagementIfPossible(
+                engagement,
+                participants,
+                currentHour);
+
+            continue;
         }
+
+        // Une bataille sans simulation tactique
+        // conserve temporairement l'ancien moteur.
+        _legacyProcessedEngagements.Add(engagement);
+
+        ProcessEngagementTick(
+            engagement,
+            currentHour);
+    }
+}
 ```
 
-par :
+### Bloc 8 — Source unique de sortie sûre et généralisation des départs multi-divisions (lignes 1101–1129)
+
+Remplacer `TryRequestDeparture` et `CanDepart` (lignes 1101 à 1129) par :
 
 ```csharp
-        if (settings.EnableAutomaticReinforcements)
+    internal static bool IsSafeExitProvince(
+        Province origin,
+        Province destination,
+        Country country,
+        IReadOnlyList<Division> divisions,
+        DiplomacySystem diplomacy)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(country);
+        ArgumentNullException.ThrowIfNull(divisions);
+        ArgumentNullException.ThrowIfNull(diplomacy);
+
+        if (!origin.IsNeighbourOf(destination)
+            || !ReferenceEquals(destination.Controller, country))
         {
-            EngagementBattleBuilder.AssignInitialBattalionMissions(built);
-            orchestrator.EnableAutomaticBattalionWithdrawals(built);
+            return false;
         }
 
+        // Validation physique dans le moteur, sans exposer de position adverse à l'interface.
+        for (int i = 0; i < divisions.Count; i++)
+        {
+            var d = divisions[i];
+            if (ReferenceEquals(d.CurrentProvince, destination)
+                && (d.Country is null || diplomacy.AreAtWar(country, d.Country)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static Province? SelectSafeExitProvince(
+        Engagement engagement,
+        Division division,
+        IReadOnlyList<Division> divisions,
+        DiplomacySystem diplomacy)
+    {
+        ArgumentNullException.ThrowIfNull(engagement);
+        ArgumentNullException.ThrowIfNull(division);
+        ArgumentNullException.ThrowIfNull(divisions);
+        ArgumentNullException.ThrowIfNull(diplomacy);
+
+        if (engagement.Type != EngagementType.ProvinceBattle
+            || engagement.Province is not { } origin
+            || division.Country is not { } country)
+        {
+            return null;
+        }
+
+        if (engagement.GetEntryProvince(division) is { } entry
+            && IsSafeExitProvince(origin, entry, country, divisions, diplomacy))
+        {
+            return entry;
+        }
+
+        Province? best = null;
+        foreach (var neighbour in origin.Neighbours)
+        {
+            if (!IsSafeExitProvince(origin, neighbour, country, divisions, diplomacy))
+                continue;
+
+            if (best is null || neighbour.Id < best.Id)
+                best = neighbour;
+        }
+
+        return best;
+    }
+
+    internal bool TryRequestDeparture(Engagement engagement, Division division,
+        Province destination, MovementPlan plan, IReadOnlyList<Division> divisions)
+    {
+        var order = new Withdrawal(division, destination, plan, divisions);
+        return CanDepart(engagement, order) && _withdrawals.TryAdd(engagement, order);
+    }
+
+    private bool CanDepart(Engagement engagement, Withdrawal order)
+    {
+        var unit = order.Division;
+        if (!engagement.IsActive || engagement.Type != EngagementType.ProvinceBattle
+            || engagement.Province is not { } origin
+            || !_hourlyTacticalRegistrations.TryGetValue(engagement, out var entry)
+            || entry.PreparedBattle is null || unit.Country is null
+            || !engagement.Participants.Any(d => ReferenceEquals(d, unit))
+            || !CanDivisionPhysicallyDepart(engagement, origin, unit, order.Destination, order.Plan, order.Divisions))
+        {
+            return false;
+        }
+
+        // Tous les participants actifs doivent appartenir à la liste connue du moteur.
+        foreach (var participant in engagement.Participants)
+        {
+            if (!ReferenceEquals(participant.CurrentEngagement, engagement))
+                continue;
+
+            if (participant.IsBroken || participant.IsInTransit || participant.IsRetreating
+                || !ReferenceEquals(participant.CurrentProvince, origin)
+                || !order.Divisions.Any(other => ReferenceEquals(other, participant)))
+            {
+                return false;
+            }
+        }
+
+        // Un départ explicite d'une seule division n'est valide que s'il clôt la bataille
+        // (au plus un camp capable restant, sans limite artificielle à 2 participants).
+        var remaining = engagement.Participants
+            .Where(d => ReferenceEquals(d.CurrentEngagement, engagement) && !ReferenceEquals(d, unit));
+        return CountCapableCountries(remaining) <= 1;
+    }
+
+    private bool CanDivisionPhysicallyDepart(
+        Engagement engagement,
+        Province origin,
+        Division unit,
+        Province destination,
+        MovementPlan plan,
+        IReadOnlyList<Division> divisions)
+    {
+        return unit.Country is not null
+            && !unit.IsBroken && !unit.IsInTransit && !unit.IsRetreating
+            && ReferenceEquals(unit.CurrentEngagement, engagement)
+            && ReferenceEquals(unit.CurrentProvince, origin)
+            && plan.DurationHours > 0
+            && double.IsFinite(plan.FuelPerHour)
+            && plan.FuelPerHour >= 0
+            && IsSafeExitProvince(origin, destination, unit.Country, divisions, _diplomacy);
+    }
+
+    private void ApplyValidatedTacticalDepartures(
+        Engagement engagement,
+        List<Division> participants,
+        long currentHour,
+        IReadOnlyList<Division>? divisions,
+        IReadOnlyList<InfrastructureLink>? infrastructureLinks)
+    {
+        List<(Division Division, Province Destination, MovementPlan Plan)>? departing = null;
+        HashSet<Division>? departingSet = null;
+
+        void AddDeparting(Division division, Province destination, MovementPlan plan)
+        {
+            departingSet ??= new HashSet<Division>(ReferenceEqualityComparer.Instance);
+            if (!departingSet.Add(division))
+                return;
+            departing ??= new List<(Division, Province, MovementPlan)>();
+            departing.Add((division, destination, plan));
+        }
+
+        if (_withdrawals.Remove(engagement, out var explicitOrder)
+            && CanDepart(engagement, explicitOrder))
+        {
+            AddDeparting(explicitOrder.Division, explicitOrder.Destination, explicitOrder.Plan);
+        }
+
+        TacticalDivisionCommandSystem? divisionCommander = null;
+        if (_hourlyTacticalRegistrations.TryGetValue(engagement, out var registration)
+            && registration.PreparedBattle is not null)
+        {
+            divisionCommander = registration.Orchestrator.DivisionCommander;
+        }
+
+        if (divisionCommander is not null
+            && divisions is not null
+            && engagement.Type == EngagementType.ProvinceBattle
+            && engagement.Province is { } origin)
+        {
+            var links = infrastructureLinks ?? Array.Empty<InfrastructureLink>();
+            for (int i = 0; i < participants.Count; i++)
+            {
+                var candidate = participants[i];
+                if (divisionCommander.GetStatus(candidate) != TacticalDivisionRetreatStatus.ReadyToExit)
+                    continue;
+
+                var destination = divisionCommander.GetExitDestination(candidate);
+                if (destination is null || !origin.IsNeighbourOf(destination))
+                    continue;
+
+                var plan = MovementSystem.CreateMovementPlan(origin, destination, links, candidate.Type);
+                if (CanDivisionPhysicallyDepart(engagement, origin, candidate, destination, plan, divisions))
+                    AddDeparting(candidate, destination, plan);
+            }
+        }
+
+        if (departing is null || departing.Count == 0)
+            return;
+
+        // Ne lancer le départ hors de la bataille tactique que si l'ensemble des
+        // divisions prêtes au bord laisse au plus un camp capable de combattre.
+        var remaining = participants.Where(d => !departingSet!.Contains(d));
+        if (CountCapableCountries(remaining) > 1)
+            return;
+
+        for (int i = 0; i < departing.Count; i++)
+        {
+            var (unit, destination, plan) = departing[i];
+            unit.BeginRetreat([destination]);
+            if (!unit.TryStartRetreatMovement(destination, plan))
+                throw new InvalidOperationException("Validated retreat could not start.");
+            unit.ConfirmNextSegmentStarted();
+            participants.RemoveAll(d => ReferenceEquals(d, unit));
+            divisionCommander?.MarkExited(unit, currentHour);
+        }
+    }
+
+    private static int CountCapableCountries(IEnumerable<Division> divisions)
+    {
+        return divisions
+            .Where(d => !d.IsBroken && d.Country is not null)
+            .Select(d => d.Country!.Id)
+            .Distinct()
+            .Take(2)
+            .Count();
+    }
+```
+
+### Bloc 9 — Activation dans `AttachPreparedTacticalBattle` et surcharge `PrepareTacticalHours` (lignes 1824 et 2045–2097)
+
+Ligne 1824, remplacer :
+
+```csharp
         orchestrator.EnableDefaultCommandStatusReporting();
 ```
 
+par :
+
+```csharp
+        orchestrator.EnableDefaultCommandStatusReporting();
+
+        if (settings.EnableAutomaticReinforcements)
+        {
+            orchestrator.EnableAutonomousDivisionRetreats(built);
+        }
+```
+
+Ligne 2045, remplacer :
+
+```csharp
+    internal void PrepareTacticalHours(long hour)
+```
+
+par :
+
+```csharp
+    internal void PrepareTacticalHours(long hour)
+    {
+        PrepareTacticalHours(hour, divisions: null);
+    }
+
+    internal void PrepareTacticalHours(long hour, IReadOnlyList<Division>? divisions)
+```
+
+Et ligne 2094 (dans la boucle finale de `PrepareTacticalHours`), remplacer :
+
+```csharp
+        foreach (var registration in automatic)
+        {
+            registration.Orchestrator.Run(hour);
+            if (registration.SectorControl is { } sectorControl)
+                sectorControl.Control.ApplyHourlyControl(hour, sectorControl.Layout);
+        }
+```
+
+par :
+
+```csharp
+        foreach (var registration in automatic)
+        {
+            registration.Orchestrator.Run(hour, divisions);
+            if (registration.SectorControl is { } sectorControl)
+                sectorControl.Control.ApplyHourlyControl(hour, sectorControl.Layout);
+        }
+```
+
 ---
 
-## 6. Nouveau fichier : tests/WoF.Simulation.Tests/Combat/Tactical/TacticalCommandStatusRelayTests.cs
+## 7. src/WoF.Simulation/Core/SimulationEngine.cs
+
+### Bloc 10 — Passage de `_divisions` et `SupplyNetwork.Links` dans `Tick()` (lignes 58–66)
+
+Remplacer :
+
+```csharp
+        Engagements.PrepareTacticalHours(nextHour);
+        
+        
+        //Refuse un tick incomplet avant d'avancer le temps
+        Engagements.EnsureTacticalHoursReady(nextHour);
+
+        Clock.AdvanceOneHour();
+
+        Engagements.ProcessEngagements(Clock.CurrentHour);
+```
+
+par :
+
+```csharp
+        Engagements.PrepareTacticalHours(nextHour, _divisions);
+        
+        
+        //Refuse un tick incomplet avant d'avancer le temps
+        Engagements.EnsureTacticalHoursReady(nextHour);
+
+        Clock.AdvanceOneHour();
+
+        Engagements.ProcessEngagements(Clock.CurrentHour, _divisions, SupplyNetwork.Links);
+```
+
+---
+
+## 8. Nouveau fichier : tests/WoF.Simulation.Tests/Combat/Tactical/TacticalDivisionCommandTests.cs
 
 Créer ce nouveau fichier avec le contenu complet ci-dessous.
 
@@ -1273,113 +1625,28 @@ using WoF.Simulation.Core;
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military;
 using WoF.Simulation.Military.Combat;
-using WoF.Simulation.Military.Combat.Losses;
 using WoF.Simulation.Military.Combat.Tactical;
 using WoF.Simulation.Military.Composition;
 using WoF.Simulation.Military.Organization;
 using WoF.Simulation.World;
+using WoF.Simulation.World.Terrain;
 
 namespace WoF.Simulation.Tests.Combat.Tactical;
 
-public sealed class TacticalCommandStatusRelayTests
+public sealed class TacticalDivisionCommandTests
 {
-    private sealed record ManualScenario(
-        TacticalBattle Battle,
-        TacticalCommunicationNetwork Network,
-        TacticalMessageRouter Router,
-        TacticalCommandStatusRelay Relay,
-        Division Friendly,
-        Division Enemy,
-        Regiment? Regiment,
-        Battalion Battalion,
-        CompanyDeployment Company,
-        CompanyDeployment EnemyCompany,
-        BattleSector Sector);
-
-    private static ManualScenario CreateManualScenario(bool withRegiment, bool createBattalionNode = true, bool createRegimentNode = true)
-    {
-        var france = new Country(1, "France");
-        var germany = new Country(2, "Germany");
-        var province = new Province(1, "Plaine");
-
-        var friendly = MakeDivision("France", france, province, withRegiment);
-        var enemy = MakeDivision("Germany", germany, province, withRegiment);
-
-        var diplomacy = new DiplomacySystem();
-        diplomacy.DeclareWar(france, germany);
-
-        var engagements = new EngagementSystem(diplomacy);
-        engagements.DetectProvinceEngagements([friendly, enemy], currentHour: 1);
-        var engagement = Assert.Single(engagements.ActiveEngagements);
-
-        var field = new TacticalBattlefield();
-        var sector = new BattleSector(1, "Secteur 1", TerrainType.Plains);
-        field.AddSector(sector);
-
-        var battle = new TacticalBattle(engagement, field);
-        var battalion = friendly.Battalions[0];
-        var company = battle.DeployCompany(battalion.Companies[0], sector, CompanyDeploymentRole.FrontLine);
-        var enemyCompany = battle.DeployCompany(enemy.Battalions[0].Companies[0], sector, CompanyDeploymentRole.FrontLine);
-
-        var network = new TacticalCommunicationNetwork(battle);
-        network.ForCompany(company);
-        if (createBattalionNode)
-            network.ForBattalion(battalion);
-        if (withRegiment && createRegimentNode)
-            network.ForRegiment(battalion.ParentRegiment!);
-        network.ForDivision(friendly);
-
-        var router = new TacticalMessageRouter(network);
-        var relay = new TacticalCommandStatusRelay(battle, network, router);
-
-        return new ManualScenario(
-            battle, network, router, relay,
-            friendly, enemy, battalion.ParentRegiment, battalion,
-            company, enemyCompany, sector);
-    }
-
-    private static Division MakeDivision(string name, Country country, Province province, bool withRegiment)
-    {
-        var division = new Division(
-            name, province, fuel: 100, ammunition: 100, country: country,
-            composition: new DivisionComposition(manpower: 100, infantryEquipment: 0, artillery: 0, tanks: 0));
-
-        var battalion = new Battalion(1, "B1", BattalionType.Infantry);
-        battalion.AddCompany(new Company(1, "C1", CompanyType.Infantry, new CompanyComposition(manpower: 100)));
-
-        if (withRegiment)
-        {
-            var regiment = new Regiment(1, "R1");
-            regiment.AddBattalion(battalion);
-            division.AddRegiment(regiment);
-        }
-        else
-        {
-            division.AddBattalion(battalion);
-        }
-
-        division.EnableHierarchicalResources();
-        return division;
-    }
-
-    private static TacticalCompanyStatusSnapshot CompanySnapshot(
-        ManualScenario s, long hour, int available = 95, TacticalCohesionBand band = TacticalCohesionBand.Shaken) =>
-        new(s.Battalion.Id, s.Company.Company.Id, s.Sector.Id, s.Company.Role,
-            IsInTransit: false, available, band, hour);
-
-    private static TacticalBattalionStatusSnapshot BattalionSnapshot(
-        ManualScenario s, long hour,
-        TacticalBattalionFrontState front = TacticalBattalionFrontState.RuptureConfirmed,
-        TacticalBattalionWithdrawalStatus withdrawal = TacticalBattalionWithdrawalStatus.Withdrawing,
-        int available = 95,
-        double cohesion = 25.0) =>
-        new(s.Battalion.Id, front, withdrawal, available, cohesion, hour);
-
     private static EngagementBattlePreparation Prepare(EngagementBattleTestScenario scenario)
     {
         Assert.True(EngagementBattleBuilder.TryBuild(
             scenario.Field, scenario.Battle, out var preparation, out _, scenario.Diplomacy));
         return preparation!;
+    }
+
+    private static TacticalHourlyCombatOrchestrator OrchestratorOf(
+        EngagementSystem system, Engagement engagement)
+    {
+        Assert.True(system.TryGetHourlyRegistration(engagement, out var registration));
+        return registration!.Orchestrator;
     }
 
     private static void Relocate(
@@ -1389,506 +1656,461 @@ public sealed class TacticalCommandStatusRelayTests
         built.Map.RelocateCompany(deployment, destination, built.Layout.GetCellCenter(destination));
     }
 
-    [Fact]
-    public void CompanyAndBattalionReportsFollowHierarchyWithExactMinutes()
+    private static void MoveReserveToFront(EngagementBattleBuildResult built, Battalion battalion)
     {
-        var s = CreateManualScenario(withRegiment: true);
-        var cNode = s.Network.ForCompany(s.Company);
-        var bNode = s.Network.ForBattalion(s.Battalion);
-        var rNode = s.Network.ForRegiment(s.Regiment!);
-        var dNode = s.Network.ForDivision(s.Friendly);
-
-        s.Network.AddDirectedLink(cNode, bNode, TacticalCommunicationMedium.Courier, delayMinutes: 12);
-        s.Network.AddDirectedLink(bNode, rNode, TacticalCommunicationMedium.Courier, delayMinutes: 18);
-        s.Network.AddDirectedLink(rNode, dNode, TacticalCommunicationMedium.FieldTelephone, delayMinutes: 25);
-        // Un lien direct plus rapide existe, mais la chaîne hiérarchique passe par le régiment.
-        s.Network.AddDirectedLink(bNode, dNode, TacticalCommunicationMedium.Radio, delayMinutes: 5);
-
-        var companySnap = CompanySnapshot(s, hour: 1);
-        Assert.True(s.Relay.PublishCompanyStatus(s.Company, companySnap, currentMinute: 60));
-        Assert.Equal(1, s.Relay.PendingMessageCount);
-
-        s.Relay.Step(71);
-        Assert.Empty(s.Relay.GetBattalionCompanyReports(s.Battalion));
-        Assert.Empty(s.Relay.GetRegimentCompanyReports(s.Regiment!));
-        Assert.Empty(s.Relay.GetDivisionCompanyReports(s.Friendly));
-
-        s.Relay.Step(72);
-        var atBattalion = Assert.Single(s.Relay.GetBattalionCompanyReports(s.Battalion));
-        Assert.Equal(72L, atBattalion.ReceivedMinute);
-        Assert.Equal(companySnap, atBattalion.Snapshot);
-        Assert.Empty(s.Relay.GetRegimentCompanyReports(s.Regiment!));
-        Assert.Empty(s.Relay.GetDivisionCompanyReports(s.Friendly));
-
-        s.Relay.Step(89);
-        Assert.Empty(s.Relay.GetRegimentCompanyReports(s.Regiment!));
-        Assert.Empty(s.Relay.GetDivisionCompanyReports(s.Friendly));
-
-        s.Relay.Step(90);
-        var atRegiment = Assert.Single(s.Relay.GetRegimentCompanyReports(s.Regiment!));
-        Assert.Equal(90L, atRegiment.ReceivedMinute);
-        Assert.Equal(companySnap, atRegiment.Snapshot);
-        Assert.Empty(s.Relay.GetDivisionCompanyReports(s.Friendly));
-
-        s.Relay.Step(114);
-        Assert.Empty(s.Relay.GetDivisionCompanyReports(s.Friendly));
-
-        // Un saut de minutes conserve la minute simulée exacte de réception (115, pas 130).
-        s.Relay.Step(130);
-        Assert.True(s.Relay.TryGetDivisionCompanyReport(s.Friendly, s.Company, out var atDivision));
-        Assert.Equal(115L, atDivision!.ReceivedMinute);
-        Assert.Equal(companySnap, atDivision.Snapshot);
-        Assert.Equal(3L, s.Relay.DeliveredHopCount);
-        Assert.Equal(0L, s.Relay.DirectFallbackHopCount);
-
-        // Rapport de bataillon : Bataillon -> Régiment -> Division.
-        var battalionSnap = BattalionSnapshot(s, hour: 2, withdrawal: TacticalBattalionWithdrawalStatus.Completed);
-        Assert.True(battalionSnap.HasWithdrawn);
-        Assert.True(s.Relay.PublishBattalionStatus(s.Battalion, battalionSnap, currentMinute: 130));
-
-        s.Relay.Step(147);
-        Assert.Empty(s.Relay.GetRegimentBattalionReports(s.Regiment!));
-        Assert.Empty(s.Relay.GetDivisionBattalionReports(s.Friendly));
-
-        s.Relay.Step(148);
-        var regReport = Assert.Single(s.Relay.GetRegimentBattalionReports(s.Regiment!));
-        Assert.Equal(148L, regReport.ReceivedMinute);
-        Assert.Equal(battalionSnap, regReport.Snapshot);
-        Assert.Empty(s.Relay.GetDivisionBattalionReports(s.Friendly));
-
-        s.Relay.Step(200);
-        Assert.True(s.Relay.TryGetDivisionBattalionReport(s.Friendly, s.Battalion, out var divReport));
-        Assert.Equal(173L, divReport!.ReceivedMinute);
-        Assert.Equal(battalionSnap, divReport.Snapshot);
-        Assert.Equal(0L, s.Relay.DirectFallbackHopCount);
-        Assert.Equal(0, s.Relay.PendingMessageCount);
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        var reserve = Assert.Single(units, d => d.Role == CompanyDeploymentRole.Reserve);
+        var front = units.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, reserve, front.Sector);
+        reserve.ApplyMovementArrival(front.Sector, CompanyDeploymentRole.FrontLine);
     }
 
-    [Fact]
-    public void MissingIntermediateEchelonsFallBackDirectlyAsException()
+    private static void ExhaustBattalionUntilCompleted(
+        SimulationEngine engine,
+        TacticalBattle battle,
+        TacticalHourlyCombatOrchestrator orchestrator,
+        Battalion battalion)
     {
-        // Cas 1 : aucun régiment affecté -> saut direct Bataillon -> Division.
-        var noRegiment = CreateManualScenario(withRegiment: false);
-        var c1 = noRegiment.Network.ForCompany(noRegiment.Company);
-        var b1 = noRegiment.Network.ForBattalion(noRegiment.Battalion);
-        var d1 = noRegiment.Network.ForDivision(noRegiment.Friendly);
-        noRegiment.Network.AddDirectedLink(c1, b1, TacticalCommunicationMedium.Courier, delayMinutes: 10);
-        noRegiment.Network.AddDirectedLink(b1, d1, TacticalCommunicationMedium.Courier, delayMinutes: 30);
-
-        Assert.True(noRegiment.Relay.PublishCompanyStatus(
-            noRegiment.Company, CompanySnapshot(noRegiment, hour: 1), currentMinute: 60));
-        noRegiment.Relay.Step(120);
-
-        Assert.Equal(70L, Assert.Single(noRegiment.Relay.GetBattalionCompanyReports(noRegiment.Battalion)).ReceivedMinute);
-        Assert.True(noRegiment.Relay.TryGetDivisionCompanyReport(noRegiment.Friendly, noRegiment.Company, out var cDiv1));
-        Assert.Equal(100L, cDiv1!.ReceivedMinute);
-        Assert.Equal(1L, noRegiment.Relay.DirectFallbackHopCount);
-
-        Assert.True(noRegiment.Relay.PublishBattalionStatus(
-            noRegiment.Battalion, BattalionSnapshot(noRegiment, hour: 2), currentMinute: 120));
-        noRegiment.Relay.Step(180);
-        Assert.True(noRegiment.Relay.TryGetDivisionBattalionReport(noRegiment.Friendly, noRegiment.Battalion, out var bDiv1));
-        Assert.Equal(150L, bDiv1!.ReceivedMinute);
-        Assert.Equal(2L, noRegiment.Relay.DirectFallbackHopCount);
-
-        // Cas 2 : nœud bataillon absent du réseau -> saut d'exception Compagnie -> Régiment -> Division.
-        var noBattalionNode = CreateManualScenario(withRegiment: true, createBattalionNode: false, createRegimentNode: true);
-        var c2 = noBattalionNode.Network.ForCompany(noBattalionNode.Company);
-        var r2 = noBattalionNode.Network.ForRegiment(noBattalionNode.Regiment!);
-        var d2 = noBattalionNode.Network.ForDivision(noBattalionNode.Friendly);
-        noBattalionNode.Network.AddDirectedLink(c2, r2, TacticalCommunicationMedium.Courier, delayMinutes: 15);
-        noBattalionNode.Network.AddDirectedLink(r2, d2, TacticalCommunicationMedium.Courier, delayMinutes: 20);
-
-        Assert.True(noBattalionNode.Relay.PublishCompanyStatus(
-            noBattalionNode.Company, CompanySnapshot(noBattalionNode, hour: 1), currentMinute: 60));
-        noBattalionNode.Relay.Step(120);
-
-        Assert.Equal(75L, Assert.Single(noBattalionNode.Relay.GetRegimentCompanyReports(noBattalionNode.Regiment!)).ReceivedMinute);
-        Assert.True(noBattalionNode.Relay.TryGetDivisionCompanyReport(noBattalionNode.Friendly, noBattalionNode.Company, out var cDiv2));
-        Assert.Equal(95L, cDiv2!.ReceivedMinute);
-        Assert.Equal(1L, noBattalionNode.Relay.DirectFallbackHopCount);
-
-        // Cas 3 : nœuds bataillon et régiment absents du réseau -> saut d'exception Compagnie -> Division.
-        var directOnly = CreateManualScenario(withRegiment: true, createBattalionNode: false, createRegimentNode: false);
-        var c3 = directOnly.Network.ForCompany(directOnly.Company);
-        var d3 = directOnly.Network.ForDivision(directOnly.Friendly);
-        directOnly.Network.AddDirectedLink(c3, d3, TacticalCommunicationMedium.Courier, delayMinutes: 40);
-
-        Assert.True(directOnly.Relay.PublishCompanyStatus(
-            directOnly.Company, CompanySnapshot(directOnly, hour: 1), currentMinute: 60));
-        directOnly.Relay.Step(120);
-
-        Assert.True(directOnly.Relay.TryGetDivisionCompanyReport(directOnly.Friendly, directOnly.Company, out var cDiv3));
-        Assert.Equal(100L, cDiv3!.ReceivedMinute);
-        Assert.Equal(1L, directOnly.Relay.DirectFallbackHopCount);
-    }
-
-    [Fact]
-    public void BrokenLinkToExistingEchelonBlocksWithoutBypassAndAllowsRetryAfterRepair()
-    {
-        var s = CreateManualScenario(withRegiment: true);
-        var bNode = s.Network.ForBattalion(s.Battalion);
-        var rNode = s.Network.ForRegiment(s.Regiment!);
-        var dNode = s.Network.ForDivision(s.Friendly);
-
-        var bToR = s.Network.AddDirectedLink(bNode, rNode, TacticalCommunicationMedium.Courier, delayMinutes: 15);
-        var rToD = s.Network.AddDirectedLink(rNode, dNode, TacticalCommunicationMedium.Courier, delayMinutes: 20);
-        // Lien direct opérationnel : ne doit jamais court-circuiter un régiment existant.
-        s.Network.AddDirectedLink(bNode, dNode, TacticalCommunicationMedium.Radio, delayMinutes: 5);
-
-        s.Network.SetOperational(bToR, false);
-        var firstSnap = BattalionSnapshot(s, hour: 1);
-        Assert.False(s.Relay.PublishBattalionStatus(s.Battalion, firstSnap, currentMinute: 60));
-        Assert.Equal(1L, s.Relay.RoutingFailureCount);
-        Assert.Equal(0L, s.Relay.DirectFallbackHopCount);
-        Assert.Equal(0, s.Relay.PendingMessageCount);
-
-        // Après réparation, le rapport de la même heure 1 peut être publié.
-        s.Network.SetOperational(bToR, true);
-        Assert.True(s.Relay.PublishBattalionStatus(s.Battalion, firstSnap, currentMinute: 60));
-        s.Relay.Step(100);
-        Assert.True(s.Relay.TryGetDivisionBattalionReport(s.Friendly, s.Battalion, out var divFirst));
-        Assert.Equal(95L, divFirst!.ReceivedMinute);
-
-        // Coupure en vol du lien Régiment -> Division pour le second rapport.
-        var secondSnap = BattalionSnapshot(s, hour: 2, withdrawal: TacticalBattalionWithdrawalStatus.Completed);
-        Assert.True(s.Relay.PublishBattalionStatus(s.Battalion, secondSnap, currentMinute: 120));
-        s.Relay.Step(135);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetRegimentBattalionReports(s.Regiment!)).Snapshot.ReportedHour);
-        Assert.Equal(1, s.Relay.PendingMessageCount);
-
-        s.Network.SetOperational(rToD, false);
-        s.Relay.Step(200);
-        Assert.Equal(1L, s.Relay.DroppedHopCount);
-        Assert.True(s.Relay.TryGetDivisionBattalionReport(s.Friendly, s.Battalion, out var stillFirst));
-        Assert.Equal(1L, stillFirst!.Snapshot.ReportedHour);
-    }
-
-    [Fact]
-    public void OlderPacketIsIgnoredAndZeroPersonnelCompanyRemainsGhost()
-    {
-        var s = CreateManualScenario(withRegiment: true);
-        var cNode = s.Network.ForCompany(s.Company);
-        var bNode = s.Network.ForBattalion(s.Battalion);
-        var rNode = s.Network.ForRegiment(s.Regiment!);
-        var dNode = s.Network.ForDivision(s.Friendly);
-
-        s.Network.AddDirectedLink(cNode, bNode, TacticalCommunicationMedium.Courier, delayMinutes: 5);
-        s.Network.AddDirectedLink(bNode, rNode, TacticalCommunicationMedium.Courier, delayMinutes: 80);
-        s.Network.AddDirectedLink(rNode, dNode, TacticalCommunicationMedium.FieldTelephone, delayMinutes: 10);
-
-        // Paquets H1 sur le lien lent Bataillon -> Régiment (80 min).
-        var companyH1 = CompanySnapshot(s, hour: 1, available: 90);
-        var battalionH1 = BattalionSnapshot(s, hour: 1, available: 90);
-        Assert.True(s.Relay.PublishCompanyStatus(s.Company, companyH1, currentMinute: 60));
-        Assert.True(s.Relay.PublishBattalionStatus(s.Battalion, battalionH1, currentMinute: 60));
-        s.Relay.Step(65); // Company H1 atteint le bataillon et part sur le lien lent (arrivée 145).
-
-        // Lien rapide ajouté pour H2 : H2 arrive avant H1 au régiment et à la division.
-        s.Network.AddDirectedLink(bNode, rNode, TacticalCommunicationMedium.FieldTelephone, delayMinutes: 2);
-        var companyH2 = CompanySnapshot(s, hour: 2, available: 80);
-        var battalionH2 = BattalionSnapshot(s, hour: 2, available: 80);
-        Assert.True(s.Relay.PublishCompanyStatus(s.Company, companyH2, currentMinute: 120));
-        Assert.True(s.Relay.PublishBattalionStatus(s.Battalion, battalionH2, currentMinute: 120));
-
-        s.Relay.Step(137);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetRegimentCompanyReports(s.Regiment!)).Snapshot.ReportedHour);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetDivisionCompanyReports(s.Friendly)).Snapshot.ReportedHour);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetRegimentBattalionReports(s.Regiment!)).Snapshot.ReportedHour);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetDivisionBattalionReports(s.Friendly)).Snapshot.ReportedHour);
-        Assert.Equal(2, s.Relay.PendingMessageCount); // Les deux paquets H1 lents sont encore en vol.
-
-        long deliveredBeforeOld = s.Relay.DeliveredHopCount;
-        s.Relay.Step(160);
-        // Les deux paquets H1 arrivent au régiment (+2 sauts), sont ignorés et ne repartent pas à la division.
-        Assert.Equal(deliveredBeforeOld + 2, s.Relay.DeliveredHopCount);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetRegimentCompanyReports(s.Regiment!)).Snapshot.ReportedHour);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetDivisionCompanyReports(s.Friendly)).Snapshot.ReportedHour);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetRegimentBattalionReports(s.Regiment!)).Snapshot.ReportedHour);
-        Assert.Equal(2L, Assert.Single(s.Relay.GetDivisionBattalionReports(s.Friendly)).Snapshot.ReportedHour);
-
-        // Présence fantôme : la compagnie perd tous ses hommes et ne peut plus émettre.
-        EngagementBattleTestScenario.Empty(s.Company.Company);
-        Assert.False(s.Relay.PublishCompanyStatus(s.Company, CompanySnapshot(s, hour: 3, available: 0), currentMinute: 180));
-        Assert.False(s.Relay.PublishBattalionStatus(s.Battalion, BattalionSnapshot(s, hour: 3, available: 0), currentMinute: 180));
-
-        s.Relay.Step(240);
-        Assert.True(s.Relay.TryGetDivisionCompanyReport(s.Friendly, s.Company, out var ghostCompany));
-        Assert.Equal(80, ghostCompany!.Snapshot.AvailablePersonnel);
-        Assert.Equal(2L, ghostCompany.Snapshot.ReportedHour);
-        Assert.True(s.Relay.TryGetDivisionBattalionReport(s.Friendly, s.Battalion, out var ghostBattalion));
-        Assert.Equal(80, ghostBattalion!.Snapshot.AvailablePersonnel);
-        Assert.Equal(2L, ghostBattalion.Snapshot.ReportedHour);
-    }
-
-    [Fact]
-    public void CalmUnitsEmitNothingAndDivisionViewsStayIsolated()
-    {
-        var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine, withRegiment: true);
-        var built = scenario.System.AttachPreparedTacticalBattle(
-            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
-        Assert.True(scenario.System.TryGetHourlyRegistration(scenario.Battle, out var registration));
-        var orchestrator = registration!.Orchestrator;
-        var relay = Assert.IsType<TacticalCommandStatusRelay>(orchestrator.CommandStatus);
-
-        // H2 calme : aucun rapport publié, même pour les bataillons passant Unassigned -> Holding.
-        engine.Tick();
-        var phase = Assert.IsType<TacticalCommandStatusPhaseResult>(orchestrator.LastCommandStatusPhase);
-        Assert.Equal(2L, phase.Hour);
-        Assert.Equal(0, phase.CompanyReportsPublished);
-        Assert.Equal(0, phase.BattalionReportsPublished);
-        Assert.Equal(0, phase.DeliveredHops);
-        Assert.Equal(0, relay.PendingMessageCount);
-        Assert.Equal(0L, relay.Router.SearchCount);
-
-        // Variation interne de cohésion dans la même bande (Healthy : 70 -> 73) sans perte ni mouvement.
-        var quietCompany = built.Battle.GetBattalionDeployments(scenario.First.Battalions[0])[0];
-        quietCompany.Company.Cohesion = 70.0;
-        engine.Tick();
-        var phase2 = Assert.IsType<TacticalCommandStatusPhaseResult>(orchestrator.LastCommandStatusPhase);
-        Assert.Equal(3L, phase2.Hour);
-        Assert.Equal(73.0, quietCompany.Company.Cohesion);
-        Assert.Equal(0, phase2.CompanyReportsPublished);
-        Assert.Equal(0, phase2.BattalionReportsPublished);
-        Assert.Equal(0L, relay.Router.SearchCount);
-
-        // Isolation entre camps : même après publication côté Second, First ne voit rien de Second.
-        var secondBattalion = scenario.Second.Battalions[0];
-        var secondCompany = built.Battle.GetBattalionDeployments(secondBattalion)[0];
-        secondCompany.Company.Cohesion = 58.0; // Franchira Shaken -> Healthy (58 -> 61) à H4.
-        engine.Tick(); // H4 : émis à min 240.
-        engine.Tick(); // H5 : min 300 (Bataillon +20, Division +75 = 315 pas encore reçu).
-        engine.Tick(); // H6 : min 360 -> reçu par Second.
-
-        Assert.True(relay.TryGetDivisionCompanyReport(scenario.Second, secondCompany, out var secondReport));
-        Assert.Equal(4L, secondReport!.Snapshot.ReportedHour);
-        Assert.False(relay.TryGetDivisionCompanyReport(scenario.First, secondCompany, out _));
-        Assert.False(relay.TryGetDivisionBattalionReport(scenario.First, secondBattalion, out _));
-        Assert.Empty(relay.GetDivisionCompanyReports(scenario.First));
-
-        // Division étrangère à la bataille rejetée par référence.
-        var other = CreateManualScenario(withRegiment: true);
-        Assert.Throws<InvalidOperationException>(() => relay.GetDivisionBattalionReports(other.Friendly));
-        Assert.Throws<InvalidOperationException>(() => relay.TryGetDivisionBattalionReport(other.Friendly, other.Battalion, out _));
-
-        // Aucune référence vers des objets militaires vivants dans les rapports exposés.
-        Type[] liveTypes = [typeof(Company), typeof(CompanyDeployment), typeof(Battalion), typeof(Regiment), typeof(Division), typeof(BattleSector)];
-        Type[] exposedTypes = [typeof(TacticalCompanyStatusSnapshot), typeof(TacticalCompanyStatusReport), typeof(TacticalBattalionStatusSnapshot), typeof(TacticalBattalionStatusReport)];
-        foreach (var exposed in exposedTypes)
+        var units = battle.GetBattalionDeployments(battalion);
+        for (int i = 0; i < 40 && orchestrator.GetBattalionWithdrawalStatus(battalion) != TacticalBattalionWithdrawalStatus.Completed; i++)
         {
-            Assert.DoesNotContain(exposed.GetProperties(), p => liveTypes.Contains(p.PropertyType));
+            if (orchestrator.GetBattalionWithdrawalStatus(battalion) != TacticalBattalionWithdrawalStatus.Withdrawing)
+            {
+                foreach (var u in units) u.Company.Cohesion = 10.0;
+            }
+            engine.Tick();
         }
+
+        Assert.Equal(TacticalBattalionWithdrawalStatus.Completed,
+            orchestrator.GetBattalionWithdrawalStatus(battalion));
+    }
+
+    private static Division CreateMultiBattalionDivision(
+        string name, Country country, Province province, int battalionCount, int companiesPerBattalion = 4)
+    {
+        const int men = 100;
+        var division = new Division(
+            name, province, fuel: 100, ammunition: 100, country: country,
+            composition: new DivisionComposition(
+                manpower: battalionCount * companiesPerBattalion * men,
+                infantryEquipment: 0, artillery: 0, tanks: 0));
+
+        var regiment = new Regiment(1, "R1");
+        for (int b = 1; b <= battalionCount; b++)
+        {
+            var battalion = new Battalion(b, $"B{b}", BattalionType.Infantry);
+            for (int c = 1; c <= companiesPerBattalion; c++)
+            {
+                battalion.AddCompany(new Company(c, $"C{b}-{c}", CompanyType.Infantry,
+                    new CompanyComposition(manpower: men)));
+            }
+            regiment.AddBattalion(battalion);
+        }
+
+        division.AddRegiment(regiment);
+        division.EnableHierarchicalResources();
+        return division;
     }
 
     [Fact]
-    public void PreparedBattleRelaysWithdrawalAndReinforcementWithDelaysWhilePreservingInitiative()
+    public void DivisionHqWaitsForDelayedReportsAndDoesNotRetreatWhileLinkBrokenOrBattalionHolds()
+    {
+        // Partie A : délai de transmission + coupure de liaison empêchent la retraite omnisciente.
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine, withRegiment: true);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var orchestrator = OrchestratorOf(scenario.System, scenario.Battle);
+        var relay = Assert.IsType<TacticalCommandStatusRelay>(orchestrator.CommandStatus);
+
+        var battalion = scenario.First.Battalions[0];
+        var regiment = battalion.ParentRegiment!;
+        MoveReserveToFront(built, battalion);
+
+        ExhaustBattalionUntilCompleted(engine, built.Battle, orchestrator, battalion);
+
+        // À l'heure exacte où le bataillon passe Completed, le QG ne l'a pas encore reçu : aucune retraite !
+        Assert.Equal(TacticalDivisionRetreatStatus.Engaged, orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.True(scenario.Battle.IsActive);
+
+        // Couper la liaison Régiment -> Division avant l'arrivée du rapport Completed.
+        var regNode = relay.Network.ForRegiment(regiment);
+        var regToDiv = Assert.Single(relay.Network.Outgoing(regNode));
+        relay.Network.SetOperational(regToDiv, false);
+
+        engine.Tick();
+        engine.Tick();
+        // Le rapport n'est jamais parvenu au QG : la division reste Engaged et ne retraite pas.
+        Assert.Equal(TacticalDivisionRetreatStatus.Engaged, orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.True(scenario.Battle.IsActive);
+        Assert.False(scenario.First.IsRetreating);
+
+        // Partie B : sur une division à 2 bataillons de front, le décrochage d'un seul bataillon ne suffit pas.
+        var engine2 = new SimulationEngine();
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var province = new Province(1, "Champ", TerrainType.Plains, blue);
+        var border = new Province(2, "Voisine", TerrainType.Plains, red);
+        province.ConnectTo(border);
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(province, [new ProvinceNeighborBorder(border.Id, 90, 1)]);
+        catalog.SetBorders(border, [new ProvinceNeighborBorder(province.Id, 270, 1)]);
+        var cache = new ProvinceBattlefieldGridCache(catalog);
+
+        var twoBattalionRed = CreateMultiBattalionDivision("Rouge2", red, province, battalionCount: 2);
+        var blueDiv = CreateMultiBattalionDivision("Bleu1", blue, province, battalionCount: 1);
+        engine2.AddDivision(twoBattalionRed);
+        engine2.AddDivision(blueDiv);
+        engine2.DeclareWar(red, blue);
+        engine2.Clock.AdvanceOneHour();
+        engine2.Engagements.DetectProvinceEngagements(engine2.Divisions, engine2.Clock.CurrentHour);
+        var eng2 = Assert.Single(engine2.Engagements.ActiveEngagements);
+        Assert.True(EngagementBattleBuilder.TryBuild(
+            cache.GetOrGenerate(eng2), eng2, out var prep2, out _, engine2.Diplomacy));
+        var built2 = engine2.Engagements.AttachPreparedTacticalBattle(
+            prep2!, new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var orch2 = OrchestratorOf(engine2.Engagements, eng2);
+
+        var b1 = twoBattalionRed.Battalions[0];
+        var b2 = twoBattalionRed.Battalions[1];
+        MoveReserveToFront(built2, b1);
+        MoveReserveToFront(built2, b2);
+
+        ExhaustBattalionUntilCompleted(engine2, built2.Battle, orch2, b1);
+        engine2.Tick(); // Le QG reçoit le rapport Completed de B1, mais B2 tient encore.
+        Assert.True(orch2.CommandStatus!.TryGetDivisionBattalionReport(twoBattalionRed, b1, out var b1Report));
+        Assert.True(b1Report!.Snapshot.HasWithdrawn);
+        Assert.Equal(TacticalDivisionRetreatStatus.Engaged, orch2.GetDivisionRetreatStatus(twoBattalionRed));
+        Assert.True(eng2.IsActive);
+
+        // Dès que B2 décroche aussi et que son rapport arrive au QG, la division ordonne la retraite.
+        ExhaustBattalionUntilCompleted(engine2, built2.Battle, orch2, b2);
+        engine2.Tick();
+        Assert.NotEqual(TacticalDivisionRetreatStatus.Engaged, orch2.GetDivisionRetreatStatus(twoBattalionRed));
+    }
+
+    [Fact]
+    public void AutonomousRetreatMovesProgressivelyToExitBorderThenTransitsToFriendlyProvince()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine, withRegiment: true);
+        // Vitesse finie (100 m/h) pour observer plusieurs heures de marche tactique vers le bord de sortie.
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 100));
+        var orchestrator = OrchestratorOf(scenario.System, scenario.Battle);
+
+        var battalion = scenario.First.Battalions[0];
+        MoveReserveToFront(built, battalion);
+
+        ExhaustBattalionUntilCompleted(engine, built.Battle, orchestrator, battalion);
+        Assert.Equal(TacticalDivisionRetreatStatus.Engaged, orchestrator.GetDivisionRetreatStatus(scenario.First));
+
+        // H + 1 : le QG reçoit Completed et ordonne la retraite progressive vers le bord de Border.
+        engine.Tick();
+        Assert.Equal(TacticalDivisionRetreatStatus.RetreatingToBorder,
+            orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.Same(scenario.Border, orchestrator.GetDivisionExitDestination(scenario.First));
+        Assert.True(scenario.Battle.IsActive);
+        Assert.Same(scenario.Battle, scenario.First.CurrentEngagement);
+        Assert.Same(scenario.Province, scenario.First.CurrentProvince);
+        Assert.False(scenario.First.IsRetreating);
+
+        var firstUnits = built.Battle.GetBattalionDeployments(battalion);
+        Assert.Contains(firstUnits, u => u.IsInTransit);
+
+        // Marche progressive sur plusieurs heures dans la province avant d'atteindre le bord.
+        int marchingHours = 0;
+        while (scenario.Battle.IsActive && marchingHours < 30)
+        {
+            Assert.Equal(TacticalDivisionRetreatStatus.RetreatingToBorder,
+                orchestrator.GetDivisionRetreatStatus(scenario.First));
+            marchingHours++;
+            engine.Tick();
+        }
+
+        // La division n'a pas disparu instantanément : elle a marché vers le bord, puis engagé son transit inter-provincial.
+        Assert.True(marchingHours >= 2);
+        Assert.False(scenario.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.True(scenario.First.IsRetreating);
+        Assert.False(scenario.First.IsBroken);
+        Assert.Null(scenario.First.CurrentProvince);
+        Assert.NotNull(scenario.First.Transit);
+        Assert.Same(scenario.Border, scenario.First.Transit!.Destination);
+        Assert.True(scenario.First.Transit.RemainingHours > 0);
+        Assert.Same(scenario.Blue, scenario.Battle.WinnerCountry);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+
+        // Chaque compagnie survivante a atteint une case réelle du bord de Border avant la sortie.
+        var borderCells = built.Layout.Grid.GetBorderCells(scenario.Border.Id).ToHashSet();
+        Assert.All(firstUnits, u => Assert.Contains(built.Layout.GetCellIndex(u.Sector), borderCells));
+
+        // Le transit stratégique progresse ensuite heure par heure jusqu'à l'arrivée dans Border.
+        int transitHours = 0;
+        while (scenario.First.IsInTransit && transitHours < 20)
+        {
+            transitHours++;
+            engine.Tick();
+        }
+
+        Assert.True(transitHours >= 1);
+        Assert.Same(scenario.Border, scenario.First.CurrentProvince);
+        Assert.False(scenario.First.IsRetreating);
+    }
+
+    [Fact]
+    public void EncircledDivisionStaysEngagedInSectorAndExitsIfCorridorReopens()
     {
         var engine = new SimulationEngine();
         var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine, withRegiment: true);
         var built = scenario.System.AttachPreparedTacticalBattle(
             Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
-        Assert.True(scenario.System.TryGetHourlyRegistration(scenario.Battle, out var registration));
-        var orchestrator = registration!.Orchestrator;
-        var relay = Assert.IsType<TacticalCommandStatusRelay>(orchestrator.CommandStatus);
+        var orchestrator = OrchestratorOf(scenario.System, scenario.Battle);
 
-        // Préparer First (avec régiment) et Second (sans régiment) sans réserve pour décrochage rapide.
-        var firstBattalion = scenario.First.Battalions[0];
-        var firstRegiment = firstBattalion.ParentRegiment!;
-        var firstUnits = built.Battle.GetBattalionDeployments(firstBattalion);
-        var firstReserve = Assert.Single(firstUnits, d => d.Role == CompanyDeploymentRole.Reserve);
-        var firstFront = firstUnits.First(d => d.Role == CompanyDeploymentRole.FrontLine);
-        Relocate(built, firstReserve, firstFront.Sector);
-        firstReserve.ApplyMovementArrival(firstFront.Sector, CompanyDeploymentRole.FrontLine);
+        // Occuper la province voisine amie Border avec une division ennemie : First est encerclée.
+        var blocker = EngagementBattleTestScenario.Formation(scenario.Border, scenario.Blue, menPerCompany: 50);
+        engine.AddDivision(blocker);
 
-        var secondBattalion = scenario.Second.Battalions[0];
-        Assert.Null(secondBattalion.ParentRegiment);
-        var secondUnits = built.Battle.GetBattalionDeployments(secondBattalion);
-        var secondReserve = Assert.Single(secondUnits, d => d.Role == CompanyDeploymentRole.Reserve);
-        var secondFront = secondUnits.First(d => d.Role == CompanyDeploymentRole.FrontLine);
-        Relocate(built, secondReserve, secondFront.Sector);
-        secondReserve.ApplyMovementArrival(secondFront.Sector, CompanyDeploymentRole.FrontLine);
+        var battalion = scenario.First.Battalions[0];
+        MoveReserveToFront(built, battalion);
+        ExhaustBattalionUntilCompleted(engine, built.Battle, orchestrator, battalion);
 
-        // Renfort ami avec régiment qui rejoindra la bataille à H2.
-        var reinforcement = EngagementBattleTestScenario.Formation(
-            scenario.Border, scenario.Red, menPerCompany: 20, companiesPerBattalion: 1, withRegiment: true);
-        engine.AddDivision(reinforcement);
-        Assert.True(reinforcement.TryStartMovement(scenario.Province, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+        // Repositionner une compagnie survivante hors de la zone arrière pour prouver le repli en secteur.
+        var units = built.Battle.GetBattalionDeployments(battalion);
+        var stray = units[0];
+        var frontGrandId = built.InitialZones!.EnteringFrontSectorIds[0];
+        var frontCell = built.Layout.Partition.GetSector(frontGrandId).Cells
+            .First(cell => built.Layout.TryGetSector(cell, out var s) && !built.Battle.Deployments.Any(d => ReferenceEquals(d.Sector, s)));
+        Relocate(built, stray, built.Layout.GetSector(frontCell));
+        stray.ApplyMovementArrival(built.Layout.GetSector(frontCell), CompanyDeploymentRole.FrontLine);
 
-        engine.Tick(); // H2 : admission du renfort + déploiement de sa compagnie.
-        var reinforcementBattalion = reinforcement.Battalions[0];
-        var reinforcementRegiment = reinforcementBattalion.ParentRegiment!;
-        var reinforcementUnit = Assert.Single(built.Battle.GetBattalionDeployments(reinforcementBattalion));
-        // L'index incrémental du réseau reconnaît immédiatement le bataillon/régiment nouvellement déployé.
-        Assert.Equal(TacticalCommunicationNodeKind.Battalion, relay.Network.ForBattalion(reinforcementBattalion).Kind);
-        Assert.Equal(TacticalCommunicationNodeKind.Regiment, relay.Network.ForRegiment(reinforcementRegiment).Kind);
+        // H + 1 : le QG reçoit Completed, constate l'encerclement, reste engagé et replie la compagnie vers la zone arrière.
+        engine.Tick();
+        Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
+            orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.Null(orchestrator.GetDivisionExitDestination(scenario.First));
+        Assert.True(scenario.Battle.IsActive);
+        Assert.Same(scenario.Battle, scenario.First.CurrentEngagement);
+        Assert.Same(scenario.Province, scenario.First.CurrentProvince);
+        Assert.False(scenario.First.IsRetreating);
+        Assert.True(stray.IsInTransit);
 
-        // À H3, la compagnie de renfort franchit Shaken -> Healthy (58 -> 61) et First/Second subissent leur 1re heure critique.
-        // Cohésion 10 -> 13 -> 16 -> 19 reste dans la bande Critical (< 30) : les rapports de firstFront à H4 et H5
-        // proviennent donc uniquement du départ en transit puis de l'arrivée en réserve.
-        reinforcementUnit.Company.Cohesion = 58.0;
-        foreach (var u in firstUnits) u.Company.Cohesion = 10.0;
-        foreach (var u in secondUnits) u.Company.Cohesion = 10.0;
-        engine.Tick(); // H3 (min 180)
+        // H + 2 : la compagnie rejoint un grand secteur arrière et la division reste engagée sur place.
+        engine.Tick();
+        var rearIds = built.InitialZones.EnteringRearSectorIds.ToHashSet();
+        Assert.False(stray.IsInTransit);
+        Assert.Equal(CompanyDeploymentRole.Reserve, stray.Role);
+        Assert.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(stray.Sector)).Id, rearIds);
+        Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
+            orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.True(scenario.Battle.IsActive);
 
-        // Aucune livraison instantanée à H3.
-        Assert.Empty(relay.GetBattalionCompanyReports(reinforcementBattalion));
-        Assert.False(relay.TryGetDivisionCompanyReport(reinforcement, reinforcementUnit, out _));
-        Assert.False(relay.TryGetDivisionBattalionReport(scenario.First, firstBattalion, out _));
-        Assert.False(relay.TryGetDivisionBattalionReport(scenario.Second, secondBattalion, out _));
+        // Retirer l'ennemi mais passer Border sous contrôle ennemi : la province vide ennemie reste fermée.
+        var safeEscape = new Province(3, "Arrière Bleu", TerrainType.Plains, scenario.Blue);
+        scenario.Border.ConnectTo(safeEscape);
+        Assert.True(blocker.TryStartMovement(safeEscape, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+        scenario.Border.ChangeController(scenario.Blue);
+        engine.Tick();
+        Assert.Same(safeEscape, blocker.CurrentProvince);
+        Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
+            orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.True(scenario.Battle.IsActive);
 
-        // À H4 (min 240) : 2e heure critique (13 -> 16 < 30) -> décrochage autonome des deux bataillons (initiative locale).
-        engine.Tick(); // H4 (min 240)
+        // Libération politique de Border : le corridor ami sûr se rouvre, First bascule vers la sortie progressive.
+        scenario.Border.ChangeController(scenario.Red);
+        for (int i = 0; i < 10 && scenario.Battle.IsActive; i++)
+            engine.Tick();
 
-        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing, orchestrator.GetBattalionWithdrawalStatus(firstBattalion));
-        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing, orchestrator.GetBattalionWithdrawalStatus(secondBattalion));
-
-        // Rapport de compagnie du renfort (émis à H3 = 180) : Bataillon (+20 = 200) et Régiment (+45 = 225) l'ont à H4,
-        // mais la Division (+75 = 255) ne l'a PAS encore à H4 !
-        Assert.Equal(200L, Assert.Single(relay.GetBattalionCompanyReports(reinforcementBattalion)).ReceivedMinute);
-        Assert.Equal(225L, Assert.Single(relay.GetRegimentCompanyReports(reinforcementRegiment)).ReceivedMinute);
-        Assert.False(relay.TryGetDivisionCompanyReport(reinforcement, reinforcementUnit, out _));
-
-        // À H4, le QG divisionnaire ne sait pas encore que le bataillon vient de passer Withdrawing à H4 :
-        // il reçoit seulement l'état Threatened de H3 (180 + 55 = 235).
-        Assert.True(relay.TryGetDivisionBattalionReport(scenario.First, firstBattalion, out var firstAtH4));
-        Assert.Equal(3L, firstAtH4!.Snapshot.ReportedHour);
-        Assert.Equal(235L, firstAtH4.ReceivedMinute);
-        Assert.Equal(TacticalBattalionWithdrawalStatus.Idle, firstAtH4.Snapshot.WithdrawalStatus);
-
-        // H5 (min 300) : les deux bataillons arrivent en zone arrière (Completed à H5).
-        engine.Tick(); // H5 (min 300)
-        Assert.Equal(TacticalBattalionWithdrawalStatus.Completed, orchestrator.GetBattalionWithdrawalStatus(firstBattalion));
-        Assert.Equal(TacticalBattalionWithdrawalStatus.Completed, orchestrator.GetBattalionWithdrawalStatus(secondBattalion));
-
-        // La compagnie de front (déjà Critical depuis H3) a signalé son départ en transit à H4 (reçu par le bataillon à 260).
-        var frontTransitAtBattalion = Assert.Single(
-            relay.GetBattalionCompanyReports(firstBattalion),
-            r => r.Snapshot.CompanyId == firstFront.Company.Id);
-        Assert.Equal(4L, frontTransitAtBattalion.Snapshot.ReportedHour);
-        Assert.Equal(260L, frontTransitAtBattalion.ReceivedMinute);
-        Assert.True(frontTransitAtBattalion.Snapshot.IsInTransit);
-
-        // La division du renfort reçoit enfin le rapport de compagnie de H3 à la minute 255.
-        Assert.True(relay.TryGetDivisionCompanyReport(reinforcement, reinforcementUnit, out var reinforcementDivReport));
-        Assert.Equal(3L, reinforcementDivReport!.Snapshot.ReportedHour);
-        Assert.Equal(255L, reinforcementDivReport.ReceivedMinute);
-        Assert.Equal(TacticalCohesionBand.Healthy, reinforcementDivReport.Snapshot.CohesionBand);
-
-        // À H5, les QG divisionnaires reçoivent Withdrawing (de H4, minute 240 + 55 = 295) et PAS encore Completed (de H5).
-        Assert.Equal(265L, Assert.Single(relay.GetRegimentBattalionReports(firstRegiment)).ReceivedMinute);
-        Assert.True(relay.TryGetDivisionBattalionReport(scenario.First, firstBattalion, out var firstAtH5));
-        Assert.Equal(4L, firstAtH5!.Snapshot.ReportedHour);
-        Assert.Equal(295L, firstAtH5.ReceivedMinute);
-        Assert.Equal(TacticalBattalionWithdrawalStatus.Withdrawing, firstAtH5.Snapshot.WithdrawalStatus);
-        Assert.False(firstAtH5.Snapshot.HasWithdrawn);
-
-        // H6 (min 360) : les deux divisions reçoivent Completed (émis à H5 = 300, reçu à 355).
-        engine.Tick(); // H6 (min 360)
-        // L'arrivée de firstFront en réserve à H5 (sans changement de bande) a été reçue par son bataillon à 320.
-        var frontArrivedAtBattalion = Assert.Single(
-            relay.GetBattalionCompanyReports(firstBattalion),
-            r => r.Snapshot.CompanyId == firstFront.Company.Id);
-        Assert.Equal(5L, frontArrivedAtBattalion.Snapshot.ReportedHour);
-        Assert.Equal(320L, frontArrivedAtBattalion.ReceivedMinute);
-        Assert.Equal(CompanyDeploymentRole.Reserve, frontArrivedAtBattalion.Snapshot.Role);
-        Assert.False(frontArrivedAtBattalion.Snapshot.IsInTransit);
-
-        Assert.True(relay.TryGetDivisionBattalionReport(scenario.First, firstBattalion, out var firstAtH6));
-        Assert.Equal(5L, firstAtH6!.Snapshot.ReportedHour);
-        Assert.Equal(355L, firstAtH6.ReceivedMinute);
-        Assert.True(firstAtH6.Snapshot.HasWithdrawn);
-
-        Assert.True(relay.TryGetDivisionBattalionReport(scenario.Second, secondBattalion, out var secondAtH6));
-        Assert.Equal(5L, secondAtH6!.Snapshot.ReportedHour);
-        Assert.Equal(355L, secondAtH6.ReceivedMinute);
-        Assert.True(secondAtH6.Snapshot.HasWithdrawn);
-        Assert.True(relay.DirectFallbackHopCount > 0);
+        Assert.False(scenario.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orchestrator.GetDivisionRetreatStatus(scenario.First));
+        Assert.True(scenario.First.IsRetreating);
+        Assert.Same(scenario.Border, scenario.First.Transit!.Destination);
     }
 
     [Fact]
-    public void CasualtyWithoutCohesionBandChangeTriggersCompanyStatusReport()
+    public void MultiDivisionBattleAllowsExitOfOutnumberedSideAndHoldsSingleAllyAtBorderUntilAllReady()
     {
-        var s = CreateManualScenario(withRegiment: true);
-        var relay = TacticalCommandStatusRelay.CreateDefault(s.Battle);
+        // Partie A : 1 vs 2 (3 participants après renfort ennemi) -> la division seule peut sortir et clore la bataille.
+        var engine1 = new SimulationEngine();
+        var s1 = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine1, withRegiment: true);
+        var built1 = s1.System.AttachPreparedTacticalBattle(
+            Prepare(s1), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var orch1 = OrchestratorOf(s1.System, s1.Battle);
 
-        // 1 blessé sur 100 hommes : la cohésion reste dans Healthy (100 -> 98,5), mais la perte déclenche le rapport.
-        var loss = new PersonnelCasualtyReport(KilledInAction: 0, WoundedInAction: 1, MissingOrCaptured: 0);
-        s.Company.Company.Composition!.Manpower.ApplyCasualties(loss);
-        var casualties = new TacticalCasualtyPhaseResult(
-            Hour: 1,
-            Companies: [new TacticalCompanyCasualtyApplication(s.Company, loss, AvailableBefore: 100, AvailableAfter: 99)]);
-        var cohesion = new TacticalCohesionPhaseResult(
-            Hour: 1,
-            Companies: [new TacticalCohesionCompanyReport(s.Company, 100.0, 1.5, 0.0, 0.0, 98.5)]);
-        s.Company.Company.Cohesion = 98.5;
+        var enemyReinforcement = EngagementBattleTestScenario.Formation(s1.Province, s1.Blue, menPerCompany: 50, companiesPerBattalion: 1);
+        engine1.AddDivision(enemyReinforcement);
 
-        var phase = relay.ProcessHour(
-            hour: 1,
-            casualties: casualties,
-            cohesionPhase: cohesion,
-            movementPhase: null,
-            pendingMovements: null,
-            battalionAssessments: Array.Empty<TacticalBattalionAssessment>(),
-            reactionPhase: null,
-            withdrawalPhase: null,
-            getWithdrawalStatus: _ => TacticalBattalionWithdrawalStatus.Idle,
-            assessmentProfile: null);
+        engine1.Tick(); // Admission du renfort ennemi dans la zone arrière de Blue (3 participants).
+        Assert.Equal(3, s1.Battle.Participants.Count);
 
-        Assert.Equal(1, phase.CompanyReportsPublished);
-        Assert.Equal(0, phase.DeliveredHops);
-        Assert.False(relay.TryGetDivisionCompanyReport(s.Friendly, s.Company, out _));
+        var firstB1 = s1.First.Battalions[0];
+        MoveReserveToFront(built1, firstB1);
+        ExhaustBattalionUntilCompleted(engine1, built1.Battle, orch1, firstB1);
 
-        relay.Step(135); // 60 + 20 + 25 + 30 = 135
-        Assert.True(relay.TryGetDivisionCompanyReport(s.Friendly, s.Company, out var report));
-        Assert.Equal(99, report!.Snapshot.AvailablePersonnel);
-        Assert.Equal(TacticalCohesionBand.Healthy, report.Snapshot.CohesionBand);
-        Assert.Equal(135L, report.ReceivedMinute);
+        for (int i = 0; i < 6 && s1.Battle.IsActive; i++)
+            engine1.Tick();
+
+        Assert.False(s1.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orch1.GetDivisionRetreatStatus(s1.First));
+        Assert.True(s1.First.IsRetreating);
+        Assert.Same(s1.Border, s1.First.Transit!.Destination);
+        Assert.Same(s1.Blue, s1.Battle.WinnerCountry);
+
+        // Partie B : 2 vs 1 (renfort ami Red) -> First attend au bord en ReadyToExit tant qu'Ally combat encore,
+        // puis les deux divisions Red évacuent ensemble dès qu'Ally atteint aussi le bord.
+        var engine2 = new SimulationEngine();
+        var s2 = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine2, withRegiment: true);
+        var built2 = s2.System.AttachPreparedTacticalBattle(
+            Prepare(s2), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var orch2 = OrchestratorOf(s2.System, s2.Battle);
+
+        var ally = EngagementBattleTestScenario.Formation(s2.Border, s2.Red, menPerCompany: 50, companiesPerBattalion: 1, withRegiment: true);
+        engine2.AddDivision(ally);
+        Assert.True(ally.TryStartMovement(s2.Province, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+
+        engine2.Tick(); // Admission d'Ally (2 Red vs 1 Blue = 3 participants).
+        Assert.Equal(3, s2.Battle.Participants.Count);
+
+        // Placer Ally en première ligne avec une mission de grand secteur.
+        var allyBattalion = ally.Battalions[0];
+        var allyUnit = Assert.Single(built2.Battle.GetBattalionDeployments(allyBattalion));
+        var allyFrontGrand = built2.InitialZones!.EnteringFrontSectorIds[0];
+        var allyFrontCell = built2.Layout.Partition.GetSector(allyFrontGrand).Cells
+            .First(cell => built2.Layout.TryGetSector(cell, out var s) && !built2.Battle.Deployments.Any(d => ReferenceEquals(d.Sector, s)));
+        Relocate(built2, allyUnit, built2.Layout.GetSector(allyFrontCell));
+        allyUnit.ApplyMovementArrival(built2.Layout.GetSector(allyFrontCell), CompanyDeploymentRole.FrontLine);
+        built2.Battle.BattalionAssessments.SetPriorityGrandSectors(allyBattalion, built2.Layout, [allyFrontGrand]);
+
+        var firstB2 = s2.First.Battalions[0];
+        MoveReserveToFront(built2, firstB2);
+        ExhaustBattalionUntilCompleted(engine2, built2.Battle, orch2, firstB2);
+
+        // Laisser First recevoir Completed et marcher jusqu'au bord : elle passe ReadyToExit mais reste engagée.
+        for (int i = 0; i < 4; i++)
+            engine2.Tick();
+
+        Assert.Equal(TacticalDivisionRetreatStatus.ReadyToExit, orch2.GetDivisionRetreatStatus(s2.First));
+        Assert.True(s2.Battle.IsActive);
+        Assert.Same(s2.Battle, s2.First.CurrentEngagement);
+        Assert.False(s2.First.IsRetreating);
+
+        // Maintenant Ally décroche aussi et atteint le bord -> les deux évacuent ensemble.
+        ExhaustBattalionUntilCompleted(engine2, built2.Battle, orch2, allyBattalion);
+        for (int i = 0; i < 6 && s2.Battle.IsActive; i++)
+            engine2.Tick();
+
+        Assert.False(s2.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orch2.GetDivisionRetreatStatus(s2.First));
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orch2.GetDivisionRetreatStatus(ally));
+        Assert.True(s2.First.IsRetreating);
+        Assert.True(ally.IsRetreating);
+        Assert.Same(s2.Border, s2.First.Transit!.Destination);
+        Assert.Same(s2.Border, ally.Transit!.Destination);
+    }
+
+    [Fact]
+    public void BlockedBorderRouteFallsBackToEncircledWithoutPartialMovement()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine, withRegiment: true);
+        var built = scenario.System.AttachPreparedTacticalBattle(
+            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 200));
+        var orchestrator = OrchestratorOf(scenario.System, scenario.Battle);
+
+        // Vérifier d'abord le chemin rapide sur une heure calme (0 transition).
+        engine.Tick();
+        Assert.Empty(orchestrator.LastDivisionCommandPhase!.Transitions);
+        Assert.Equal(TacticalDivisionRetreatStatus.Engaged, orchestrator.GetDivisionRetreatStatus(scenario.First));
+
+        var battalion = scenario.First.Battalions[0];
+        MoveReserveToFront(built, battalion);
+        ExhaustBattalionUntilCompleted(engine, built.Battle, orchestrator, battalion);
+
+        // Vérifier le rejet atomique de TryOrderDivisionRetreat si une destination est occupée par l'ennemi.
+        var firstUnits = built.Battle.GetBattalionDeployments(battalion);
+        var enemySector = built.Battle.GetBattalionDeployments(scenario.Second.Battalions[0])[0].Sector;
+        var invalidTargets = firstUnits.Select((_, idx) => idx == 0 ? enemySector : firstUnits[idx].Sector).ToArray();
+        Assert.False(orchestrator.ReactionExecution!.TryOrderDivisionRetreat(
+            built, scenario.First, firstUnits, invalidTargets, engine.Clock.CurrentHour, _ => true, out int started));
+        Assert.Equal(0, started);
+        Assert.All(firstUnits, u => Assert.False(u.IsInTransit));
+
+        // H + 1 : First démarre sa marche tactique vers le bord de Border (200 m/h = 1 case par heure).
+        engine.Tick();
+        Assert.Equal(TacticalDivisionRetreatStatus.RetreatingToBorder,
+            orchestrator.GetDivisionRetreatStatus(scenario.First));
+
+        // Placer une compagnie ennemie de Second sur la prochaine case de route d'une compagnie de First en transit.
+        var movingOrder = orchestrator.ReactionExecution!.PendingMovements
+            .First(m => ReferenceEquals(m.Company.Company.ParentBattalion, battalion));
+        var blockedSector = movingOrder.Route[1];
+        var enemyUnit = built.Battle.GetBattalionDeployments(scenario.Second.Battalions[0])[0];
+        Relocate(built, enemyUnit, blockedSector);
+
+        // Avancer jusqu'à l'interruption et la bascule en EncircledFallback.
+        bool reachedEncircled = false;
+        for (int i = 0; i < 30; i++)
+        {
+            engine.Tick();
+            if (orchestrator.GetDivisionRetreatStatus(scenario.First) == TacticalDivisionRetreatStatus.EncircledFallback)
+            {
+                reachedEncircled = true;
+                break;
+            }
+        }
+
+        Assert.True(reachedEncircled);
+        Assert.Contains(orchestrator.LastDivisionCommandPhase!.Transitions,
+            t => ReferenceEquals(t.Division, scenario.First)
+                && t.Kind == TacticalDivisionCommandTransitionKind.RetreatInterrupted);
+        Assert.True(scenario.Battle.IsActive);
+        Assert.Same(scenario.Battle, scenario.First.CurrentEngagement);
+        Assert.False(scenario.First.IsRetreating);
+        Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
+            orchestrator.GetDivisionRetreatStatus(scenario.First));
     }
 }
 ```
 
 ---
 
-## 7. Entrée à ajouter à la fin de Journaux_Dev.md
+## 9. Entrée à ajouter à la fin de Journaux_Dev.md
 
 Ajouter ce bloc à la fin de `Journaux_Dev.md` (en laissant `# COMMIT #` vide ; il sera complété lors de la saisie suivante).
 
 ```markdown
 # COMMIT #
-**Étape 2a — Chaîne de remontée événementielle d’état ami vers le QG divisionnaire**
+**Étape 2b — Retraite divisionnaire autonome progressive et encerclement**
 
-Pour permettre au futur commandement divisionnaire (Étape 2b) de décider d’une retraite uniquement à partir de ce qu’il sait, cette itération installe la chaîne montante événementielle et datée des rapports d’état des forces amies (`Compagnie → Bataillon → Régiment → Division`), avec délais de transmission, saut direct exceptionnel en l’absence d’un échelon intermédiaire, et préservation intégrale de l’initiative locale des échelons subordonnés.
+Jusqu’ici, une division engagée dans une bataille tactique ne pouvait quitter la province que sur appel manuel (`TryRequestDeparture`), limité à deux participants et sans évacuation tactique progressive vers le bord de sortie. Cette itération introduit la décision autonome et non omnisciente du QG divisionnaire à partir des rapports reçus en Étape 2a, la retraite progressive en deux temps, le maintien sur place en cas d’encerclement et la généralisation des départs multi-divisions.
 
 **Règle et modifications**
 
-`TacticalCommandStatusRelay` est introduit dans le moteur tactique et s’appuie directement sur `TacticalCommunicationNetwork` et `TacticalMessageRouter` (sans créer un second graphe ni un second algorithme de routage). Il expose deux flux de rapports immuables et datés, sans aucune référence vers un objet militaire vivant : `TacticalCompanyStatusReport` (suivant `Compagnie → Bataillon → Régiment → Division`) et `TacticalBattalionStatusReport` (suivant `Bataillon → Régiment → Division`). Lorsque l’échelon intermédiaire manque (`Battalion.ParentRegiment is null`, ou nœud intermédiaire absent du réseau via `TacticalCommunicationNetwork.HasNode`), le relais effectue un saut direct d’exception vers l’échelon supérieur existant et incrémente `DirectFallbackHopCount`. En revanche, si l’échelon existe dans le réseau mais que sa liaison est coupée, aucun court-circuit n’est tenté (`RoutingFailureCount` ou `DroppedHopCount`). À chaque échelon récepteur, tout paquet plus ancien ou redondant (`ReportedHour <= existant`) est ignoré sans être relayé ; une compagnie ou un bataillon sans personnel disponible (`AvailablePersonnel <= 0`) ne peut plus émettre, ce qui préserve la « présence fantôme » du dernier rapport connu.
+`TacticalDivisionCommandSystem` est introduit dans le moteur tactique et évalue les divisions engagées dans une bataille de province (`EngagementType.ProvinceBattle`) exclusivement à partir de la connaissance reçue par leur QG dans `TacticalCommandStatusRelay` (`TryGetDivisionBattalionReport`). Il n’ordonne la retraite que lorsque tous les bataillons déployés de la division ont transmis un rapport `HasWithdrawn == true` (`WithdrawalStatus == Completed`). Pour préserver la montée en charge, un chemin rapide $O(1)$ court-circuite l’évaluation dès qu’aucune division n’est en retraite/encerclement et qu’aucun saut de rapport n’a été livré depuis l’heure précédente (`_lastEvaluatedDeliveredHops == _commandStatus.DeliveredHopCount`), tandis que l’index des bataillons et compagnies par division se met à jour incrémentalement sur `_battle.Deployments.Count`.
 
-Pour tenir la montée en charge sur des milliers de compagnies, `TacticalCommandStatusRelay.ProcessHour` est strictement événementiel ($O(\text{changements})$) : il exécute d’abord `Step(hour * 60)` pour livrer les paquets échus des heures précédentes (empêchant toute livraison instantanée dans l’heure courante), puis ne publie une compagnie qu’en cas de perte humaine appliquée (`Casualties.Total > 0`), de mouvement démarré (`IssuedHour == hour`) ou achevé (`LastMovementPhase.Completed`), ou de franchissement d’un palier de cohésion (`TacticalCohesionBand`), et ne publie un bataillon qu’en cas de changement d’état de front (hors prise de mission calme initiale `Unassigned → Holding` sans demande à H1), de nouvelle demande ou de transition dans `LastBattalionWithdrawalPhase.Transitions`. En parallèle, `TacticalCommunicationNetwork` remplace les parcours linéaires `_battle.Deployments.Any(...)` de `ForBattalion` et `ForRegiment` par un index incrémental `EnsureDeploymentIndexCurrent()` synchronisé sur `_battle.Deployments.Count` ($O(1)$ amorti) et ajoute `HasNode(object)`.
+Lorsque le QG décide la retraite, il interroge la source unique `EngagementSystem.SelectSafeExitProvince` (priorité à `Engagement.GetEntryProvince(division)`, puis première province voisine contrôlée par le pays et libre de toute division hostile par identifiant croissant). Si une sortie amie sûre existe, `TacticalDivisionCommandSystem` sélectionne des cases libres sur le bord réel de sortie (`layout.Grid.GetBorderCells(exitProvince.Id)`) et déclenche le mouvement progressif des compagnies survivantes (`RetreatingToBorder`) via `TacticalReactionExecutionState.TryOrderDivisionRetreat` — qui factorise avec `TryWithdrawBattalion` le cœur atomique `TryOrderCollectiveWithdrawal` (zéro duplication). La division reste physiquement engagée dans la province pendant sa marche jusqu’au bord, puis passe en `ReadyToExit` une fois toutes ses compagnies survivantes arrivées. En l’absence de sortie amie sûre — ou si la route vers le bord est coupée en chemin (`RetreatInterrupted`) — la division passe en `EncircledFallback`, reste engagée sur place et replie ses compagnies survivantes dans un grand secteur libre de sa zone arrière en réutilisant les utilitaires partagés de `TacticalBattalionWithdrawalCommandSystem` (`TrySelectFreeRearSectors`, `IndexRearGrandSectors` et `TryResolveCampSide`, étendu par pays aux divisions de renfort). Si une province voisine redevient amie et sûre par la suite, le QG bascule vers `RetreatingToBorder`.
 
-`TacticalHourlyCombatOrchestrator` expose `EnableCommandStatusReporting`, `EnableDefaultCommandStatusReporting`, `CommandStatus` et `LastCommandStatusPhase`, et appelle `ProcessHour` à la fin de `Run(long hour)` après l’évaluation du décrochage. `EngagementSystem.AttachPreparedTacticalBattle` active la remontée par défaut (`TacticalCommandCommunicationProfile.CreateDefault()` en `Courier` : 20 min compagnie → bataillon, 25 min bataillon → régiment, 30 min régiment → division, 55 min pour le saut direct bataillon → division), et `TryAdmitReinforcement` raccorde en $O(\text{compagnies du renfort})$ les liens hiérarchiques de toute division de renfort admise via `RegisterDivisionLinks`. Aucune règle de tir, de mouvement ni d’initiative locale n’est bloquée ou modifiée.
+`TacticalHourlyCombatOrchestrator` active le service via `EnableAutonomousDivisionRetreats`, l’exécute à la fin de `Run(hour, allDivisions)` après `CommandStatus.ProcessHour` et expose `GetDivisionRetreatStatus`, `GetDivisionExitDestination` et `LastDivisionCommandPhase`. `EngagementSystem.AttachPreparedTacticalBattle` l’active automatiquement lorsque `EnableAutomaticReinforcements` est actif. Dans `EngagementSystem.ProcessEngagements`, `ApplyValidatedTacticalDepartures` supprime la limite fixe `Participants.Count == 2` et lance le transit stratégique progressif (`BeginRetreat` + `TryStartRetreatMovement` avec `MovementSystem.CreateMovementPlan`) dès que l’ensemble des divisions prêtes au bord (ou un ordre explicite validé) laisse au plus un camp capable de combattre ; si un allié du même camp combat encore, la division prête reste en `ReadyToExit` au bord de sortie. `SimulationEngine.Tick()` transmet `_divisions` à `PrepareTacticalHours` et `_divisions` + `SupplyNetwork.Links` à `ProcessEngagements` via des surcharges internes rétrocompatibles.
 
 **Tests ajoutés et raison d’être**
 
 | Test | Raison d’être |
 |---|---|
-| `CompanyAndBattalionReportsFollowHierarchyWithExactMinutes` | Vérifier les minutes exactes de réception sur `Compagnie → Bataillon → Régiment → Division` et `Bataillon → Régiment → Division`, y compris face à un lien direct plus rapide et lors d’un saut de minutes. |
-| `MissingIntermediateEchelonsFallBackDirectlyAsException` | Vérifier le saut direct d’exception sans régiment affecté (`Bataillon → Division`) ainsi que sans nœud bataillon ou régiment dans le réseau (`DirectFallbackHopCount`). |
-| `BrokenLinkToExistingEchelonBlocksWithoutBypassAndAllowsRetryAfterRepair` | Vérifier qu’une liaison coupée vers un échelon existant bloque le message sans court-circuit, qu’une coupure en vol fait tomber le segment (`DroppedHopCount`) et qu’un réessai réussit après réparation. |
-| `OlderPacketIsIgnoredAndZeroPersonnelCompanyRemainsGhost` | Vérifier la non-régression d’un paquet ancien arrivé tardivement et la présence fantôme lorsqu’une compagnie ou un bataillon tombe à effectif nul. |
-| `CalmUnitsEmitNothingAndDivisionViewsStayIsolated` | Vérifier le coût nul sur les unités calmes (y compris à H1 et lors d’une variation de cohésion dans la même bande), l’isolation stricte entre divisions et l’absence de références militaires vivantes dans les rapports. |
-| `PreparedBattleRelaysWithdrawalAndReinforcementWithDelaysWhilePreservingInitiative` | Prouver de bout en bout sur une bataille préparée le décrochage autonome (initiative locale), les délais horaires exacts jusqu’aux QG (avec régiment et en saut direct), les déclencheurs de départ/arrivée de mouvement et le raccordement automatique d’un renfort admis en cours de bataille. |
-| `CasualtyWithoutCohesionBandChangeTriggersCompanyStatusReport` | Vérifier qu’une perte humaine déclenche la publication d’un rapport de compagnie même lorsque la cohésion reste dans la bande `Healthy`. |
+| `DivisionHqWaitsForDelayedReportsAndDoesNotRetreatWhileLinkBrokenOrBattalionHolds` | Vérifier la non-omniscience du QG (délai de transmission et coupure de liaison) et l’absence de retraite tant qu’un seul bataillon de la division tient encore. |
+| `AutonomousRetreatMovesProgressivelyToExitBorderThenTransitsToFriendlyProvince` | Prouver la retraite progressive en deux temps : marche tactique sur plusieurs heures jusqu’aux cases `GetBorderCells` tout en restant engagée, puis transit inter-provincial progressif jusqu’à la province voisine amie sûre et clôture de l’engagement. |
+| `EncircledDivisionStaysEngagedInSectorAndExitsIfCorridorReopens` | Vérifier le maintien en engagement et le repli d’une compagnie dans un secteur arrière face à une voisine occupée ou contrôlée par l’ennemi, puis l’évacuation progressive dès réouverture du corridor ami sûr. |
+| `MultiDivisionBattleAllowsExitOfOutnumberedSideAndHoldsSingleAllyAtBorderUntilAllReady` | Vérifier la généralisation au-delà de 2 participants : sortie autonome en 1 vs 2 après renfort ennemi, et attente en `ReadyToExit` au bord d’une division alliée en 2 vs 1 jusqu’à sortie conjointe. |
+| `BlockedBorderRouteFallsBackToEncircledWithoutPartialMovement` | Vérifier le chemin rapide calme, le rejet atomique d’une destination occupée par l’ennemi dans `TryOrderDivisionRetreat` et la bascule en `EncircledFallback` après interruption de route en chemin (`BlockedByEnemy`). |
 ```
 
 ---
 
-## 8. Pré-vérification des blocs en copie isolée (16 décembre 2026)
+## 10. Pré-vérification des blocs en copie isolée (16 décembre 2026)
 
-Sur une archive isolée de `40eff644a00000a0784d105236c51612847e492f` complétée par les cinq fichiers C# ci-dessus, sous Debian WSL avec le SDK `.NET 10.0.401` (`global.json`) et restauration hors ligne :
+Sur une archive isolée de `9bfc3b1973ba6cf1da1edf9850ed49b5fdace1b8` complétée par les sept fichiers C# ci-dessus, sous Debian WSL avec le SDK `.NET 10.0.401` (`global.json`) et restauration hors ligne :
 
 - **Build Release (`PrototypeWoF.slnx`) :** 0 avertissement, 0 erreur.
-- **Tests ciblés (`TacticalCommandStatusRelayTests`) :** 7 réussis, 0 échec, 0 ignoré.
-- **Suite complète (`PrototypeWoF.slnx`) :** 1 232 réussis, 0 échec, 0 ignoré.
-- **Mutations jetables :** 24 compilées, **24 détectées, 0 survivante** (couvrant les 4 fichiers de code : chaîne régimentaire, frontière `<=`, `DueMinute`, sauts directs d’exception, compteur `DirectFallbackHopCount`, coupure sans court-circuit, coupure en vol, réessai après réparation, non-régression compagnies/bataillons, présence fantôme compagnies/bataillons, garde `initialQuietHolding`, palier de cohésion, pertes humaines, mouvements démarrés/achevés, validation divisionnaire, non-livraison instantanée, activation dans `AttachPreparedTacticalBattle`, raccordement des renforts dans `TryAdmitReinforcement`, mise à jour incrémentale de `TacticalCommunicationNetwork` et appel dans `Orchestrator.Run`).
-- **Après restauration des sources :** build Release (0 avertissement, 0 erreur) et 1 232/1 232 tests réussis.
+- **Tests ciblés (`TacticalDivisionCommandTests`) :** 5 réussis, 0 échec, 0 ignoré.
+- **Suite complète (`PrototypeWoF.slnx`) :** 1 237 réussis, 0 échec, 0 ignoré.
+- **Mutations jetables :** 22 compilées, **22 détectées, 0 survivante** (couvrant les 6 fichiers de production : non-omniscience du QG, exigence de tous les bataillons, marche progressive vers le bord vs sortie instantanée, attente de transit, contrôle d’arrivée sur la zone de bord, non-relance immédiate sur le même bord coupé, réouverture du corridor depuis l’encerclement, repli en secteur encerclé, index incrémental des divisions, utilisation des `GetBorderCells`, résolution de camp des renforts par pays, rejet de case occupée par l’ennemi, décompte `startedMovements`, appel dans `Orchestrator.Run`, contrôle d’ennemi et de contrôleur dans `IsSafeExitProvince`, attente en 2 vs 1, levée de `Participants.Count == 2`, `MarkExited`, activation dans `AttachPreparedTacticalBattle`, passage de `_divisions` et `SupplyNetwork.Links` dans `SimulationEngine.Tick`).
+- **Après restauration des sources :** build Release (0 avertissement, 0 erreur) et 1 237/1 237 tests réussis.

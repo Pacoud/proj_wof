@@ -486,40 +486,117 @@ internal sealed class TacticalReactionExecutionState
         _battle.DefensiveState.Clear(company);
     }
 
-    // Les destinations sont fixées à H0 dans l'ordre des déploiements du bataillon.
-    // L'ordre collectif ne consomme ni une réception d'avance ni une décision par compagnie.
+    // L'ordre collectif de bataillon réutilise la validation et le départ atomiques partagés.
     internal bool TryWithdrawBattalion(EngagementBattleBuildResult built, Battalion battalion,
         IReadOnlyList<BattleSector> destinations, long hour)
     {
         EnsureActive();
         if (!ReferenceEquals(built.Battle, _battle) || built.InitialZones is not { } zones
-            || hour != _lastAdvancedHour || battalion.ParentDivision is not { } division)
+            || hour != _lastAdvancedHour || battalion.ParentDivision is not { } division
+            || !TacticalBattalionWithdrawalCommandSystem.TryResolveCampSide(zones, division, out bool entering))
+        {
+            return false;
+        }
+
+        var rear = entering ? zones.EnteringRearSectorIds : zones.FacingRearSectorIds;
+        var units = _battle.GetBattalionDeployments(battalion);
+        return TryOrderCollectiveWithdrawal(
+            units,
+            destinations,
+            hour,
+            sector => rear.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(sector)).Id),
+            allowAlreadyOnTargetRoleSwitch: false,
+            [battalion],
+            out _);
+    }
+
+    /// <summary>
+    /// Ordonne de façon atomique le repli progressif des compagnies d'une division
+    /// vers un ensemble de destinations validées (bord de sortie ou secteur arrière).
+    /// </summary>
+    internal bool TryOrderDivisionRetreat(
+        EngagementBattleBuildResult built,
+        Division division,
+        IReadOnlyList<CompanyDeployment> units,
+        IReadOnlyList<BattleSector> destinations,
+        long hour,
+        Func<BattleSector, bool> isAllowedDestination,
+        out int startedMovements)
+    {
+        startedMovements = 0;
+        ArgumentNullException.ThrowIfNull(built);
+        ArgumentNullException.ThrowIfNull(division);
+        ArgumentNullException.ThrowIfNull(units);
+        ArgumentNullException.ThrowIfNull(destinations);
+        ArgumentNullException.ThrowIfNull(isAllowedDestination);
+
+        EnsureActive();
+        if (!ReferenceEquals(built.Battle, _battle) || hour != _lastAdvancedHour)
             return false;
 
-        var rear = zones.EnteringDivisions.Any(d => ReferenceEquals(d, division))
-            ? zones.EnteringRearSectorIds
-            : zones.FacingDivisions.Any(d => ReferenceEquals(d, division))
-                ? zones.FacingRearSectorIds : Array.Empty<int>();
-        var units = _battle.GetBattalionDeployments(battalion);
-        if (units.Count == 0 || units.Count != destinations.Count) return false;
+        var battalions = new List<Battalion>();
+        var seenBattalions = new HashSet<Battalion>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < units.Count; i++)
+        {
+            var parent = units[i].Company.ParentBattalion;
+            if (parent is null || !ReferenceEquals(parent.ParentDivision, division))
+                return false;
+            if (seenBattalions.Add(parent))
+                battalions.Add(parent);
+        }
+
+        return TryOrderCollectiveWithdrawal(
+            units,
+            destinations,
+            hour,
+            isAllowedDestination,
+            allowAlreadyOnTargetRoleSwitch: true,
+            battalions,
+            out startedMovements);
+    }
+
+    private bool TryOrderCollectiveWithdrawal(
+        IReadOnlyList<CompanyDeployment> units,
+        IReadOnlyList<BattleSector> destinations,
+        long hour,
+        Func<BattleSector, bool> isAllowedDestination,
+        bool allowAlreadyOnTargetRoleSwitch,
+        IReadOnlyList<Battalion> battalionsToClear,
+        out int startedMovements)
+    {
+        startedMovements = 0;
+        if (units.Count == 0 || units.Count != destinations.Count)
+            return false;
 
         var used = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
         var planned = new List<ActiveMovement>();
+        List<CompanyDeployment>? roleSwitches = null;
+
         for (int i = 0; i < units.Count; i++)
         {
             var unit = units[i];
-            if (unit.Company.Composition!.Manpower.Current <= 0) continue;
+            if (unit.Company.Composition!.Manpower.Current <= 0)
+                continue;
+
             var target = destinations[i];
             if (!_battle.ContainsDeployment(unit) || unit.IsInTransit || _pending.ContainsKey(unit)
                 || !_battle.Battlefield.ContainsSector(target) || !used.Add(target)
-                || !rear.Contains(built.Layout.Partition.GetSectorOfCell(built.Layout.GetCellIndex(target)).Id)
+                || !isAllowedDestination(target)
                 || IsEnemyOccupied(target, unit))
+            {
                 return false;
+            }
 
-            // Une réserve déjà à sa place n'a pas besoin d'un trajet de longueur zéro.
+            // Une unité déjà sur sa cible n'a pas besoin d'un trajet de longueur zéro.
             if (ReferenceEquals(unit.Sector, target))
             {
-                if (unit.Role != CompanyDeploymentRole.Reserve) return false;
+                if (unit.Role != CompanyDeploymentRole.Reserve)
+                {
+                    if (!allowAlreadyOnTargetRoleSwitch)
+                        return false;
+                    roleSwitches ??= new List<CompanyDeployment>();
+                    roleSwitches.Add(unit);
+                }
                 continue;
             }
 
@@ -536,9 +613,25 @@ internal sealed class TacticalReactionExecutionState
             }
         }
 
-        if (used.Count == 0) return false;
-        foreach (var movement in planned) StartMovement(movement);
-        _battle.BattalionAssessments.ClearPrioritySector(battalion);
+        if (used.Count == 0)
+            return false;
+
+        foreach (var movement in planned)
+            StartMovement(movement);
+
+        if (roleSwitches is not null)
+        {
+            foreach (var unit in roleSwitches)
+            {
+                unit.ApplyMovementArrival(unit.Sector, CompanyDeploymentRole.Reserve, isInTransit: false);
+                _battle.DefensiveState.Clear(unit);
+            }
+        }
+
+        for (int i = 0; i < battalionsToClear.Count; i++)
+            _battle.BattalionAssessments.ClearPrioritySector(battalionsToClear[i]);
+
+        startedMovements = planned.Count;
         return true;
     }
 

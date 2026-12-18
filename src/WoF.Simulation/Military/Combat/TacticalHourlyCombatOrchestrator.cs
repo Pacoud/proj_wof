@@ -2,6 +2,7 @@ using WoF.Simulation.Core;
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military.Composition;
 using WoF.Simulation.Military.Organization;
+using WoF.Simulation.World;
 
 namespace WoF.Simulation.Military.Combat.Tactical;
 
@@ -199,6 +200,44 @@ internal sealed class TacticalHourlyCombatOrchestrator
         var relay = TacticalCommandStatusRelay.CreateDefault(_battle, profile);
         _commandStatusRelay = relay;
         return relay;
+    }
+
+        private TacticalDivisionCommandSystem? _divisionCommander;
+
+    internal TacticalDivisionCommandSystem? DivisionCommander => _divisionCommander;
+
+    internal TacticalDivisionCommandPhaseResult? LastDivisionCommandPhase =>
+        _divisionCommander?.LastPhase;
+
+    internal TacticalDivisionRetreatStatus GetDivisionRetreatStatus(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+        return _divisionCommander?.GetStatus(division)
+            ?? TacticalDivisionRetreatStatus.Engaged;
+    }
+
+    internal Province? GetDivisionExitDestination(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+        return _divisionCommander?.GetExitDestination(division);
+    }
+
+    internal void EnableAutonomousDivisionRetreats(EngagementBattleBuildResult built)
+    {
+        ArgumentNullException.ThrowIfNull(built);
+
+        if (_lastCompletedHour is not null)
+            throw new InvalidOperationException(
+                "Autonomous division retreats must be enabled before the first tactical hour.");
+
+        if (ReactionExecution is null || _commandStatusRelay is null)
+        {
+            throw new InvalidOperationException(
+                "Autonomous division retreats require tactical movement and command status reporting.");
+        }
+
+        _divisionCommander = new TacticalDivisionCommandSystem(
+            built, ReactionExecution, _commandStatusRelay, _diplomacy);
     }
 
     private readonly Func<
@@ -546,7 +585,9 @@ internal sealed class TacticalHourlyCombatOrchestrator
     /// N'avance pas lui-meme l'horloge generale.
     /// </summary>
 
-    internal TacticalHourlyCombatResult Run(long hour)
+        internal TacticalHourlyCombatResult Run(
+        long hour,
+        IReadOnlyList<Division>? allDivisions = null)
     {
         var timer = _timingRecorder;
 
@@ -938,6 +979,11 @@ internal sealed class TacticalHourlyCombatOrchestrator
                 LastBattalionWithdrawalPhase,
                 GetBattalionWithdrawalStatus,
                 _settings.BattalionAssessment);
+        }
+
+        if (_divisionCommander is not null)
+        {
+            _divisionCommander.EvaluateHour(hour, allDivisions);
         }
 
         return result;

@@ -365,16 +365,34 @@ internal sealed class TacticalBattalionWithdrawalCommandSystem
         if (units.Count == 0 || !TryGetRearSectors(battalion, out var rearSectors, out var rearSet))
             return false;
 
+        return TrySelectFreeRearSectors(
+            _battle, _built.Layout, _movements, units, rearSectors, rearSet,
+            ref occupiedSectors, out destinations);
+    }
+
+    internal static bool TrySelectFreeRearSectors(
+        TacticalBattle battle,
+        ProvinceBattlefieldLayout layout,
+        TacticalReactionExecutionState movements,
+        IReadOnlyList<CompanyDeployment> units,
+        (int Id, TacticalPoint Center)[] rearSectors,
+        HashSet<int> rearSet,
+        ref HashSet<BattleSector>? occupiedSectors,
+        out BattleSector[] destinations)
+    {
+        destinations = Array.Empty<BattleSector>();
+        if (units.Count == 0 || rearSectors.Length == 0)
+            return false;
+
         if (occupiedSectors is null)
         {
             occupiedSectors = new HashSet<BattleSector>(ReferenceEqualityComparer.Instance);
-            foreach (var deployment in _battle.Deployments)
+            foreach (var deployment in battle.Deployments)
                 occupiedSectors.Add(deployment.Sector);
-            foreach (var movement in _movements.PendingMovements)
+            foreach (var movement in movements.PendingMovements)
                 occupiedSectors.Add(movement.Destination);
         }
 
-        var layout = _built.Layout;
         var originUnit = units.FirstOrDefault(u => u.Role == CompanyDeploymentRole.Reserve) ?? units[0];
         var origin = layout.GetCellCenter(originUnit.Sector);
 
@@ -473,26 +491,49 @@ internal sealed class TacticalBattalionWithdrawalCommandSystem
         return true;
     }
 
+    internal static bool TryResolveCampSide(
+        EngagementDeploymentZones zones,
+        Division division,
+        out bool entering)
+    {
+        if (zones.EnteringDivisions.Any(d => ReferenceEquals(d, division)))
+        {
+            entering = true;
+            return true;
+        }
+
+        if (zones.FacingDivisions.Any(d => ReferenceEquals(d, division)))
+        {
+            entering = false;
+            return true;
+        }
+
+        if (division.Country is { } country)
+        {
+            bool sameEntering = zones.EnteringDivisions.Any(d => ReferenceEquals(d.Country, country));
+            bool sameFacing = zones.FacingDivisions.Any(d => ReferenceEquals(d.Country, country));
+            if (sameEntering != sameFacing)
+            {
+                entering = sameEntering;
+                return true;
+            }
+        }
+
+        entering = false;
+        return false;
+    }
+
     private bool TryGetRearSectors(
         Battalion battalion,
         out (int Id, TacticalPoint Center)[] rearSectors,
         out HashSet<int> rearSet)
     {
-        if (battalion.ParentDivision is { } division)
+        if (battalion.ParentDivision is { } division
+            && TryResolveCampSide(_zones, division, out bool entering))
         {
-            if (_zones.EnteringDivisions.Any(d => ReferenceEquals(d, division)))
-            {
-                rearSectors = _enteringRearSectors;
-                rearSet = _enteringRearSet;
-                return rearSectors.Length > 0;
-            }
-
-            if (_zones.FacingDivisions.Any(d => ReferenceEquals(d, division)))
-            {
-                rearSectors = _facingRearSectors;
-                rearSet = _facingRearSet;
-                return rearSectors.Length > 0;
-            }
+            rearSectors = entering ? _enteringRearSectors : _facingRearSectors;
+            rearSet = entering ? _enteringRearSet : _facingRearSet;
+            return rearSectors.Length > 0;
         }
 
         rearSectors = Array.Empty<(int, TacticalPoint)>();
@@ -503,14 +544,15 @@ internal sealed class TacticalBattalionWithdrawalCommandSystem
     private HashSet<int> GetRearSet(Battalion battalion)
     {
         if (battalion.ParentDivision is { } division
-            && _zones.EnteringDivisions.Any(d => ReferenceEquals(d, division)))
+            && TryResolveCampSide(_zones, division, out bool entering)
+            && entering)
         {
             return _enteringRearSet;
         }
         return _facingRearSet;
     }
 
-    private static (int Id, TacticalPoint Center)[] IndexRearGrandSectors(
+    internal static (int Id, TacticalPoint Center)[] IndexRearGrandSectors(
         ProvinceBattlefieldLayout layout,
         IReadOnlyList<int> rearIds)
     {
