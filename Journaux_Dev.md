@@ -9486,7 +9486,7 @@ Lorsque le QG décide la retraite, il interroge la source unique `EngagementSyst
 | `MultiDivisionBattleAllowsExitOfOutnumberedSideAndHoldsSingleAllyAtBorderUntilAllReady` | Vérifier la généralisation au-delà de 2 participants : sortie autonome en 1 vs 2 après renfort ennemi, et attente en `ReadyToExit` au bord d’une division alliée en 2 vs 1 jusqu’à sortie conjointe. |
 | `BlockedBorderRouteFallsBackToEncircledWithoutPartialMovement` | Vérifier le chemin rapide calme, le rejet atomique d’une destination occupée par l’ennemi dans `TryOrderDivisionRetreat` et la bascule en `EncircledFallback` après interruption de route en chemin (`BlockedByEnemy`). |
 
-# COMMIT #
+# COMMIT a9ab4678c9eeff85cf284066bacf974beb008c80 #
 
 L’étape 2c ferme les deux derniers écarts entre la simulation tactique et la couche stratégique : en mode hiérarchique, l’organisation d’une division reflète désormais directement la cohésion réelle de ses compagnies, et la jauge de contrôle du champ de bataille transfère le contrôle de la province en cours de combat.
 
