@@ -28,8 +28,8 @@ Le code et les résultats d'exécution prouvent ce qui existe et fonctionne. Une
 Méthode du 22 novembre 2026 (§13 de `docs/CONCEPTION_WOF.md`). Une itération couvre un seul concept et 3 à 6 fichiers, documentation comprise. Préférer la solution la plus simple ; pas d'optimisation ni de mise à jour ciblée sans mesure qui la justifie.
 
 1. L'agent propose le périmètre et attend l'accord. Il ne lance jamais l'itération suivante de lui-même.
-2. Après l'accord, il écrit les blocs commentés, leurs emplacements et l'entrée du journal dans [`docs/ITERATION_EN_COURS.md`](docs/ITERATION_EN_COURS.md). Il précise le commit de départ et relie le guide depuis la Reprise. Le créateur saisit le code, les tests et le journal.
-3. Après la saisie, l'agent compile en Release, lance les tests, puis vérifie par mutations jetables : chaque règle nouvelle doit faire échouer au moins un test. Il rapporte le nombre de mutations et celles qui survivent.
+2. Après l'accord, il vérifie si besoin les blocs en copie isolée (build Release, tests, mutations jetables : chaque règle nouvelle doit faire échouer au moins un test), puis écrit les blocs commentés, leurs emplacements et l'entrée du journal dans [`docs/ITERATION_EN_COURS.md`](docs/ITERATION_EN_COURS.md). Il précise le commit de départ et relie le guide depuis la Reprise. Le créateur saisit le code, les tests et le journal.
+3. Après la saisie, inutile de rejouer une seconde vérification intégrale si les blocs du guide ont déjà été vérifiés (build, tests et mutations) et que le créateur confirme le build et les tests : un contrôle par `diff` entre la saisie et les blocs vérifiés suffit. L'agent ne relance build, tests ciblés ou mutations qu'en cas d'écart fonctionnel avec le guide, d'absence de vérification préalable des blocs ou de doute signalé. Il rapporte toujours précisément ce qui a été exécuté et ce qui ne l'a pas été.
 
 Le guide compte parmi les fichiers du lot. Le créateur le commite avec l'itération. Le guide reste disponible jusqu'à l'accord sur le lot suivant, puis l'agent remplace son contenu. Les versions précédentes restent dans l'historique Git.
 

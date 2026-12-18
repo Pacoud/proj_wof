@@ -1857,9 +1857,10 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             company.Composition.Manpower.Current);
         Assert.Equal(company.Composition.Manpower.Current,
             company.ParentBattalion!.GetResourceTotals().Personnel.Available);
-        Assert.Equal(company.Composition.Manpower.Current,
+            Assert.Equal(company.Composition.Manpower.Current,
             s.GermanDivision.GetCurrentResourceTotals().Personnel.Available);
-        Assert.Equal(divisionOrganization, s.GermanDivision.Organization);
+        Assert.Equal(company.Cohesion, s.GermanDivision.Organization, 6);
+        Assert.True(s.GermanDivision.Organization < divisionOrganization);
         Assert.False(s.GermanDivision.IsBroken);
         Assert.Equal(1, orchestrator.LastResult!.Value.SalvosFired);
         Assert.Equal(30, orchestrator.LastResult.Value.RoundsExpended);
@@ -1983,11 +1984,14 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             s.GermanDivision.GetCurrentResourceTotals()
                 .Personnel.Available);
 
-        // La cohesion tactique ne modifie pas directement
-        // l'organisation operationnelle de la division.
+        // En mode hierarchique, l'organisation divisionnaire derive
+        // directement de la cohesion des compagnies sans perte legacy supplementaire.
         Assert.Equal(
-            initialDivisionOrganization,
-            s.GermanDivision.Organization);
+            german.CohesionAfter,
+            s.GermanDivision.Organization,
+            6);
+        Assert.True(
+            s.GermanDivision.Organization < initialDivisionOrganization);
     }
 
 
@@ -2224,9 +2228,10 @@ public sealed class TacticalHourlyCombatOrchestratorTests
             company.Composition.Manpower.Current);
         Assert.Equal(company.Composition.Manpower.Current,
             company.ParentBattalion!.GetResourceTotals().Personnel.Available);
-        Assert.Equal(company.Composition.Manpower.Current,
+          Assert.Equal(company.Composition.Manpower.Current,
             s.GermanDivision.GetCurrentResourceTotals().Personnel.Available);
-        Assert.Equal(divisionOrganization, s.GermanDivision.Organization);
+        Assert.Equal(company.Cohesion, s.GermanDivision.Organization, 6);
+        Assert.True(s.GermanDivision.Organization < divisionOrganization);
         Assert.False(s.GermanDivision.IsBroken);
         Assert.Equal(1, orchestrator.LastResult!.Value.SalvosFired);
         Assert.Equal(30, orchestrator.LastResult.Value.RoundsExpended);

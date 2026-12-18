@@ -774,8 +774,12 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal("Terminée · retraite d’Azur", demo.EncounterStatus);
         Assert.Equal(1L, demo.Hour);
         Assert.Equal(demo.Hour, demo.LastEncounter!.Hour);
-        Assert.False(azure.IsBroken);
-        Assert.Equal(organization, azure.Organization);
+         Assert.False(azure.IsBroken);
+        double expectedAzureOrganization = azure.Battalions
+            .SelectMany(b => b.Companies)
+            .Average(c => c.Cohesion);
+        Assert.Equal(expectedAzureOrganization, azure.Organization, 6);
+        Assert.True(azure.Organization < organization);
         Assert.Null(azure.CurrentProvince);
         Assert.True(azure.IsRetreating);
         Assert.Same(destination, azure.Transit!.Destination);

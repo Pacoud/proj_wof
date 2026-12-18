@@ -103,22 +103,20 @@ public sealed class CompanyCohesionRecoveryTests
 
         engine.AddDivision(division);
 
-        // L'organisation divisionnaire est deja maximale.
-        Assert.Equal(
-            division.MaxOrganization,
-            division.Organization);
+        // En mode hierarchique, l'organisation divisionnaire est derivee
+        // de la cohesion des compagnies, sans recuperation legacy parallele.
+        Assert.Equal(40.0, division.Organization, 6);
 
         engine.Tick();
 
         Assert.Equal(43.0, company.Cohesion, 6);
+        Assert.Equal(43.0, division.Organization, 6);
 
         engine.Tick();
 
         Assert.Equal(46.0, company.Cohesion, 6);
 
-        Assert.Equal(
-            division.MaxOrganization,
-            division.Organization);
+        Assert.Equal(46.0, division.Organization, 6);
     }
 
     [Theory]
@@ -442,7 +440,7 @@ public sealed class CompanyCohesionRecoveryTests
     }
 
     [Fact]
-    public void CohesionRecoveryDoesNotModifyDivisionOrganization()
+    public void CohesionRecoveryIsTheSingleSourceForHierarchicalDivisionOrganization()
     {
         var france = new Country(1, "France");
         var home = new Province(1, "Home", owner: france);
@@ -465,13 +463,13 @@ public sealed class CompanyCohesionRecoveryTests
         controlEngine.Tick();
         testEngine.Tick();
 
-        Assert.Equal(
-            controlDivision.Organization,
-            testDivision.Organization,
-            6);
-
+        // OrganizationRecoverySystem ne double pas la recuperation
+        // d'une division hierarchique.
         Assert.Equal(40.0, controlCompany.Cohesion, 6);
+        Assert.Equal(40.0, controlDivision.Organization, 6);
+
         Assert.Equal(43.0, testCompany.Cohesion, 6);
+        Assert.Equal(43.0, testDivision.Organization, 6);
     }
 
     [Fact]

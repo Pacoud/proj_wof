@@ -731,6 +731,8 @@ public sealed class EngagementSystem
                     d.CurrentEngagement, engagement))
                 .ToList();
 
+            ApplyTacticalBattlefieldControl(engagement);
+
             ApplyValidatedTacticalDepartures(
                 engagement,
                 participants,
@@ -1229,6 +1231,24 @@ public sealed class EngagementSystem
             && double.IsFinite(plan.FuelPerHour)
             && plan.FuelPerHour >= 0
             && IsSafeExitProvince(origin, destination, unit.Country, divisions, _diplomacy);
+    }
+
+
+    private void ApplyTacticalBattlefieldControl(Engagement engagement)
+    {
+        if (engagement.Type != EngagementType.ProvinceBattle
+            || engagement.Province is not { } province
+            || !_hourlyTacticalRegistrations.TryGetValue(engagement, out var registration)
+            || registration.SectorControl is not { } sectorControl)
+        {
+            return;
+        }
+
+        if (sectorControl.Control.BattlefieldGauge.Controller is { } controller
+            && !ReferenceEquals(province.Controller, controller))
+        {
+            province.ChangeController(controller);
+        }
     }
 
     private void ApplyValidatedTacticalDepartures(

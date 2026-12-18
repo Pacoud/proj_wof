@@ -29,7 +29,12 @@ public sealed class Division
 
     public double MaxOrganization { get; }
 
-    public double Organization { get; private set; }
+    private double _legacyOrganization;
+
+    public double Organization =>
+        ResourceMode == DivisionResourceMode.Hierarchical
+            ? ComputeHierarchicalOrganization()
+            : _legacyOrganization;
 
     public double Ammunition { get; private set; }
 
@@ -117,7 +122,7 @@ public sealed class Division
         Country = country;
 
         MaxOrganization = maxOrganization;
-        Organization = maxOrganization;
+        _legacyOrganization = maxOrganization;
 
         Composition = 
         composition ?? PrototypeDivisionCompositionFactory.Create(
@@ -394,18 +399,20 @@ public sealed class Division
         if (amount <= 0)
             return 0;
 
+        double current = Organization;
         double lost =
-            Math.Min(amount, Organization);
+            Math.Min(amount, _legacyOrganization);
 
-        Organization = Math.Round(
-            Organization - lost,
+        _legacyOrganization = Math.Round(
+            _legacyOrganization - lost,
             2
         );
 
-        if(Organization<= 0)
+        if (_legacyOrganization <= 0
+            || (ResourceMode == DivisionResourceMode.Hierarchical && amount >= current))
         {
-            Organization = 0;
-            IsBroken = true; 
+            _legacyOrganization = 0;
+            IsBroken = true;
         }
 
         return lost;
@@ -516,26 +523,67 @@ public sealed class Division
     }
 
 
-    public double RecoverOrganization(double amount)
+   public double RecoverOrganization(double amount)
     {
-        if (amount <= 0)
+        if (amount <= 0
+            || ResourceMode == DivisionResourceMode.Hierarchical)
+        {
             return 0;
+        }
 
-        if (Organization >= MaxOrganization)
+        if (_legacyOrganization >= MaxOrganization)
             return 0;
 
         double recovered =
             Math.Min(
                 amount,
-                MaxOrganization - Organization
+                MaxOrganization - _legacyOrganization
             );
 
-        Organization = Math.Round(
-            Organization + recovered,
+        _legacyOrganization = Math.Round(
+            _legacyOrganization + recovered,
             2
         );
 
         return recovered;
+    }
+
+    private double ComputeHierarchicalOrganization()
+    {
+        double weightedCohesion = 0.0;
+        long totalAuthorizedWeight = 0;
+        double unweightedCohesion = 0.0;
+        int companyCount = 0;
+
+        for (int b = 0; b < _battalions.Count; b++)
+        {
+            var companies = _battalions[b].Companies;
+            for (int c = 0; c < companies.Count; c++)
+            {
+                var company = companies[c];
+                companyCount++;
+                unweightedCohesion += company.Cohesion;
+
+                int authorized = company.Composition?.Manpower.Authorized ?? 0;
+                if (authorized > 0)
+                {
+                    weightedCohesion += authorized * company.Cohesion;
+                    totalAuthorizedWeight += authorized;
+                }
+            }
+        }
+
+        if (companyCount == 0)
+            return 0.0;
+
+        double averageCohesion = totalAuthorizedWeight > 0
+            ? weightedCohesion / totalAuthorizedWeight
+            : unweightedCohesion / companyCount;
+
+        return Math.Clamp(
+            averageCohesion * (MaxOrganization / 100.0),
+            0.0,
+            MaxOrganization);
     }
 
 
