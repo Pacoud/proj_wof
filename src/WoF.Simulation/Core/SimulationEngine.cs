@@ -448,6 +448,9 @@ public sealed class SimulationEngine
             foreach (var division
                     in engagement.Participants)
             {
+                if (engagement.WasExtractedBeforeEnd(division))
+                    continue;
+
                 if (division.IsBroken)
                 {
                     Retreats.BeginRetreatAfterEngagement(
@@ -458,11 +461,12 @@ public sealed class SimulationEngine
                     continue;
                 }
 
-                if (engagement.Type == EngagementType.MeetingEngagement)
+                if (engagement.Type == EngagementType.MeetingEngagement
+                    && !division.IsRetreating)
                 {
                     division.ResumeTransitAfterEngagement();
                 }
-            }   
+            }  
         }
     }
 

@@ -216,6 +216,33 @@ internal sealed class TacticalHourlyCombatOrchestrator
             ?? TacticalDivisionRetreatStatus.Engaged;
     }
 
+        internal void ExtractDivision(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+
+        for (int i = _registeredCommandFronts.Count - 1; i >= 0; i--)
+        {
+            var registered = _registeredCommandFronts[i];
+            if (ReferenceEquals(registered.Battalion.ParentDivision, division))
+            {
+                _lastPublishedByRegistration.Remove(registered.Registration);
+                _registeredCommandFronts.RemoveAt(i);
+            }
+        }
+
+        var currentDeployments = _battle.GetDivisionDeployments(division);
+        if (currentDeployments.Count > 0)
+            ReactionExecution?.RemoveCompanies(currentDeployments);
+
+        var removed = _battle.RemoveDivisionDeployments(division);
+        if (removed.Count == 0)
+            return;
+
+        _perception.RemoveCompanies(removed);
+        _signatures.RemoveCompanies(removed);
+        _geometry.RemoveCompanies(removed);
+    }
+
     internal Province? GetDivisionExitDestination(Division division)
     {
         ArgumentNullException.ThrowIfNull(division);

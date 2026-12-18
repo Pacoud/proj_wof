@@ -51,6 +51,9 @@ public sealed class TacticalSignatureFrame
 
     internal TacticalBattle Battle => _battle;
 
+    internal int Count => _signatures.Count;
+
+
     private readonly Dictionary<
         CompanyDeployment,
         TacticalUnitSignature>
@@ -111,5 +114,13 @@ public sealed class TacticalSignatureFrame
         return _signatures.TryGetValue(
             deployment,
             out signature);
+    }
+
+       internal void RemoveCompanies(IReadOnlyList<CompanyDeployment> deployments)
+    {
+        ArgumentNullException.ThrowIfNull(deployments);
+
+        for (int i = 0; i < deployments.Count; i++)
+            _signatures.Remove(deployments[i]);
     }
 }

@@ -171,15 +171,16 @@ public sealed class EngagementSystem
         ? arrivals.ToHashSet()
         : new HashSet<Division>();
 
-        var stationedDivisions =
+       var stationedDivisions =
             divisions
                 .Where(
                     division =>
                         division.CurrentProvince != null 
                         && !division.IsBroken
+                        && !division.IsRetreating
                 )
                 .ToList();
-
+                
         foreach (var group in stationedDivisions
                     .GroupBy(
                         division =>
@@ -325,7 +326,8 @@ public sealed class EngagementSystem
     {
         foreach (var candidate in divisions)
         {
-            if (candidate.IsEngaged || candidate.IsBroken)
+            if (candidate.IsEngaged || candidate.IsBroken || candidate.IsRetreating
+                || engagement.WasExtractedBeforeEnd(candidate))
                 continue;
 
             if (TryGetValidReinforcementWait(candidate, out var wait))
@@ -532,6 +534,8 @@ public sealed class EngagementSystem
 
             foreach (Engagement engagement in meetings)
             {
+                if (engagement.WasExtractedBeforeEnd(candidate))
+                    continue;
                 bool facesEnemy = _activeTacticalBattles.ContainsKey(engagement)
                     ? HasHostileParticipant(engagement, candidate)
                     : engagement.Participants.Any(participant =>
@@ -572,7 +576,8 @@ public sealed class EngagementSystem
             .Where(division =>
                 division.Transit != null
                 && !division.IsEngaged
-                && !division.IsBroken)
+                && !division.IsBroken
+                && !division.IsRetreating)
             .ToList();
 
         // Priorité aux combats qui existaient déjà.
@@ -1104,6 +1109,34 @@ public sealed class EngagementSystem
     private readonly Dictionary<Engagement, Withdrawal> _withdrawals =
         new(ReferenceEqualityComparer.Instance);
 
+    internal static bool IsSafeProvinceForCountry(
+        Province province,
+        Country country,
+        IReadOnlyList<Division> divisions,
+        DiplomacySystem diplomacy)
+    {
+        ArgumentNullException.ThrowIfNull(province);
+        ArgumentNullException.ThrowIfNull(country);
+        ArgumentNullException.ThrowIfNull(divisions);
+        ArgumentNullException.ThrowIfNull(diplomacy);
+
+        if (!ReferenceEquals(province.Controller, country))
+            return false;
+
+        // Validation physique dans le moteur, sans exposer de position adverse à l'interface.
+        for (int i = 0; i < divisions.Count; i++)
+        {
+            var d = divisions[i];
+            if (ReferenceEquals(d.CurrentProvince, province)
+                && (d.Country is null || diplomacy.AreAtWar(country, d.Country)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     internal static bool IsSafeExitProvince(
         Province origin,
         Province destination,
@@ -1117,24 +1150,8 @@ public sealed class EngagementSystem
         ArgumentNullException.ThrowIfNull(divisions);
         ArgumentNullException.ThrowIfNull(diplomacy);
 
-        if (!origin.IsNeighbourOf(destination)
-            || !ReferenceEquals(destination.Controller, country))
-        {
-            return false;
-        }
-
-        // Validation physique dans le moteur, sans exposer de position adverse à l'interface.
-        for (int i = 0; i < divisions.Count; i++)
-        {
-            var d = divisions[i];
-            if (ReferenceEquals(d.CurrentProvince, destination)
-                && (d.Country is null || diplomacy.AreAtWar(country, d.Country)))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return origin.IsNeighbourOf(destination)
+            && IsSafeProvinceForCountry(destination, country, divisions, diplomacy);
     }
 
     internal static Province? SelectSafeExitProvince(
@@ -1208,11 +1225,8 @@ public sealed class EngagementSystem
             }
         }
 
-        // Un départ explicite d'une seule division n'est valide que s'il clôt la bataille
-        // (au plus un camp capable restant, sans limite artificielle à 2 participants).
-        var remaining = engagement.Participants
-            .Where(d => ReferenceEquals(d.CurrentEngagement, engagement) && !ReferenceEquals(d, unit));
-        return CountCapableCountries(remaining) <= 1;
+        return true;
+
     }
 
     private bool CanDivisionPhysicallyDepart(
@@ -1258,15 +1272,15 @@ public sealed class EngagementSystem
         IReadOnlyList<Division>? divisions,
         IReadOnlyList<InfrastructureLink>? infrastructureLinks)
     {
-        List<(Division Division, Province Destination, MovementPlan Plan)>? departing = null;
+        List<(Division Division, Province Destination, MovementPlan? Plan)>? departing = null;
         HashSet<Division>? departingSet = null;
 
-        void AddDeparting(Division division, Province destination, MovementPlan plan)
+        void AddDeparting(Division division, Province destination, MovementPlan? plan)
         {
             departingSet ??= new HashSet<Division>(ReferenceEqualityComparer.Instance);
             if (!departingSet.Add(division))
                 return;
-            departing ??= new List<(Division, Province, MovementPlan)>();
+            departing ??= new List<(Division, Province, MovementPlan?)>();
             departing.Add((division, destination, plan));
         }
 
@@ -1283,46 +1297,82 @@ public sealed class EngagementSystem
             divisionCommander = registration.Orchestrator.DivisionCommander;
         }
 
-        if (divisionCommander is not null
-            && divisions is not null
-            && engagement.Type == EngagementType.ProvinceBattle
-            && engagement.Province is { } origin)
+        if (divisionCommander is not null && divisions is not null)
         {
-            var links = infrastructureLinks ?? Array.Empty<InfrastructureLink>();
-            for (int i = 0; i < participants.Count; i++)
+            if (engagement.Type == EngagementType.ProvinceBattle
+                && engagement.Province is { } origin)
             {
-                var candidate = participants[i];
-                if (divisionCommander.GetStatus(candidate) != TacticalDivisionRetreatStatus.ReadyToExit)
-                    continue;
+                var links = infrastructureLinks ?? Array.Empty<InfrastructureLink>();
+                for (int i = 0; i < participants.Count; i++)
+                {
+                    var candidate = participants[i];
+                    if (divisionCommander.GetStatus(candidate) != TacticalDivisionRetreatStatus.ReadyToExit)
+                        continue;
 
-                var destination = divisionCommander.GetExitDestination(candidate);
-                if (destination is null || !origin.IsNeighbourOf(destination))
-                    continue;
+                    var destination = divisionCommander.GetExitDestination(candidate);
+                    if (destination is null || !origin.IsNeighbourOf(destination))
+                        continue;
 
-                var plan = MovementSystem.CreateMovementPlan(origin, destination, links, candidate.Type);
-                if (CanDivisionPhysicallyDepart(engagement, origin, candidate, destination, plan, divisions))
-                    AddDeparting(candidate, destination, plan);
+                    var plan = MovementSystem.CreateMovementPlan(origin, destination, links, candidate.Type);
+                    if (CanDivisionPhysicallyDepart(engagement, origin, candidate, destination, plan, divisions))
+                        AddDeparting(candidate, destination, plan);
+                }
+            }
+            else if (engagement.Type == EngagementType.MeetingEngagement)
+            {
+                for (int i = 0; i < participants.Count; i++)
+                {
+                    var candidate = participants[i];
+                    if (divisionCommander.GetStatus(candidate) != TacticalDivisionRetreatStatus.ReadyToExit)
+                        continue;
+
+                    var destination = divisionCommander.GetExitDestination(candidate);
+                    if (destination is not null
+                        && candidate.Country is not null
+                        && !candidate.IsBroken
+                        && !candidate.IsRetreating
+                        && ReferenceEquals(candidate.CurrentEngagement, engagement)
+                        && candidate.Transit is { Origin: { } transitOrigin }
+                        && ReferenceEquals(destination, transitOrigin)
+                        && IsSafeProvinceForCountry(destination, candidate.Country, divisions, _diplomacy))
+                    {
+                        AddDeparting(candidate, destination, plan: null);
+                    }
+                }
             }
         }
 
         if (departing is null || departing.Count == 0)
             return;
 
-        // Ne lancer le départ hors de la bataille tactique que si l'ensemble des
-        // divisions prêtes au bord laisse au plus un camp capable de combattre.
         var remaining = participants.Where(d => !departingSet!.Contains(d));
-        if (CountCapableCountries(remaining) > 1)
-            return;
+        bool battleContinues = CountCapableCountries(remaining) > 1;
 
         for (int i = 0; i < departing.Count; i++)
         {
             var (unit, destination, plan) = departing[i];
-            unit.BeginRetreat([destination]);
-            if (!unit.TryStartRetreatMovement(destination, plan))
-                throw new InvalidOperationException("Validated retreat could not start.");
-            unit.ConfirmNextSegmentStarted();
+            if (engagement.Type == EngagementType.MeetingEngagement)
+            {
+                if (!unit.BeginTacticalReturnToOriginRetreat())
+                    throw new InvalidOperationException("Validated meeting retreat could not start.");
+            }
+            else
+            {
+                unit.BeginRetreat([destination]);
+                if (!unit.TryStartRetreatMovement(destination, plan!))
+                    throw new InvalidOperationException("Validated retreat could not start.");
+                unit.ConfirmNextSegmentStarted();
+            }
+
             participants.RemoveAll(d => ReferenceEquals(d, unit));
             divisionCommander?.MarkExited(unit, currentHour);
+
+            if (battleContinues)
+            {
+                unit.LeaveEngagement(engagement);
+                engagement.MarkExtracted(unit);
+                registration?.Orchestrator.ExtractDivision(unit);
+            }
         }
     }
 
@@ -1387,6 +1437,9 @@ public sealed class EngagementSystem
         foreach (var division
                 in engagement.Participants)
         {
+            if (!ReferenceEquals(division.CurrentEngagement, engagement))
+                continue;
+            
             division.LeaveEngagement(
                 engagement
             );

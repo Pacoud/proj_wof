@@ -305,7 +305,7 @@ public sealed class TacticalDivisionCommandTests
     }
 
     [Fact]
-    public void MultiDivisionBattleAllowsExitOfOutnumberedSideAndHoldsSingleAllyAtBorderUntilAllReady()
+    public void MultiDivisionBattleExtractsSingleAllyWhileBattleContinuesAndClosesOnLastExit()
     {
         // Partie A : 1 vs 2 (3 participants après renfort ennemi) -> la division seule peut sortir et clore la bataille.
         var engine1 = new SimulationEngine();
@@ -333,10 +333,15 @@ public sealed class TacticalDivisionCommandTests
         Assert.Same(s1.Border, s1.First.Transit!.Destination);
         Assert.Same(s1.Blue, s1.Battle.WinnerCountry);
 
-        // Partie B : 2 vs 1 (renfort ami Red) -> First attend au bord en ReadyToExit tant qu'Ally combat encore,
-        // puis les deux divisions Red évacuent ensemble dès qu'Ally atteint aussi le bord.
+        // Partie B : 2 vs 1 (renfort ami Red) -> First s'extrait individuellement dès son arrivée au bord
+        // tandis qu'Ally et Second poursuivent la bataille sans piste fantôme ni perte d'historique.
         var engine2 = new SimulationEngine();
         var s2 = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine2, withRegiment: true);
+        var redRear = new Province(3, "Arriere-Rouge", TerrainType.Plains, s2.Red);
+        var redDeep = new Province(4, "Profond-Rouge", TerrainType.Plains, s2.Red);
+        s2.Border.ConnectTo(redRear);
+        redRear.ConnectTo(redDeep);
+
         var built2 = s2.System.AttachPreparedTacticalBattle(
             Prepare(s2), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
         var orch2 = OrchestratorOf(s2.System, s2.Battle);
@@ -359,30 +364,415 @@ public sealed class TacticalDivisionCommandTests
         built2.Battle.BattalionAssessments.SetPriorityGrandSectors(allyBattalion, built2.Layout, [allyFrontGrand]);
 
         var firstB2 = s2.First.Battalions[0];
+        var firstUnits = built2.Battle.GetBattalionDeployments(firstB2).ToArray();
+        var blueUnit = built2.Battle.GetBattalionDeployments(s2.Second.Battalions[0])[0];
+        var firstPoint = built2.Map.GetPosition(firstUnits[0])!.Point;
+        var bluePoint = built2.Map.GetPosition(blueUnit)!.Point;
+
+        // Créer une piste de perception bilatérale (Blue <-> First) avant l'extraction.
+        orch2.Perception.Apply(
+            engine2.Clock.CurrentHour,
+            new[]
+            {
+                new TacticalObservationEvent(blueUnit, firstUnits[0], firstPoint, firstUnits[0].Sector.Id),
+                new TacticalObservationEvent(firstUnits[0], blueUnit, bluePoint, blueUnit.Sector.Id)
+            });
+        Assert.NotEmpty(orch2.Perception.GetReports(blueUnit));
+
+        // Injecter un paquet en vol à délai long (240 min) issu de First juste avant son extraction
+        // afin de vérifier que CommandStatus.Step l'écarte proprement après retrait du réseau.
+        var compNode = orch2.CommandStatus!.Network.ForCompany(firstUnits[0]);
+        var batNode = orch2.CommandStatus.Network.ForBattalion(firstB2);
+        var existingLinks = orch2.CommandStatus.Network.Outgoing(compNode).ToArray();
+        foreach (var lnk in existingLinks)
+            orch2.CommandStatus.Network.SetOperational(lnk, false);
+        orch2.CommandStatus.Network.AddDirectedLink(compNode, batNode, TacticalCommunicationMedium.FieldTelephone, 240);
+
         MoveReserveToFront(built2, firstB2);
         ExhaustBattalionUntilCompleted(engine2, built2.Battle, orch2, firstB2);
 
-        // Laisser First recevoir Completed et marcher jusqu'au bord : elle passe ReadyToExit mais reste engagée.
-        for (int i = 0; i < 4; i++)
+        // Laisser First recevoir Completed, marcher au bord et s'extraire individuellement pendant le combat.
+        // Démarrer un renfort de même taille (4 compagnies) juste avant le tick d'extraction afin qu'il arrive
+        // sur le même tick (Deployments.Count inchangé) : RemovalRevision doit déclencher la réindexation.
+        var replacement = EngagementBattleTestScenario.Formation(s2.Border, s2.Red, menPerCompany: 50, companiesPerBattalion: 4, withRegiment: true);
+        engine2.AddDivision(replacement);
+        bool replacementStarted = false;
+        for (int i = 0; i < 6 && s2.First.CurrentEngagement is not null; i++)
+        {
+            if (!replacementStarted
+                && orch2.GetDivisionRetreatStatus(s2.First) == TacticalDivisionRetreatStatus.RetreatingToBorder)
+            {
+                Assert.True(replacement.TryStartMovement(s2.Province, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+                replacementStarted = true;
+            }
             engine2.Tick();
+        }
+        Assert.True(replacementStarted);
+        Assert.Same(s2.Battle, replacement.CurrentEngagement);
 
-        Assert.Equal(TacticalDivisionRetreatStatus.ReadyToExit, orch2.GetDivisionRetreatStatus(s2.First));
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orch2.GetDivisionRetreatStatus(s2.First));
         Assert.True(s2.Battle.IsActive);
-        Assert.Same(s2.Battle, s2.First.CurrentEngagement);
+        Assert.Null(s2.First.CurrentEngagement);
+        Assert.True(s2.Battle.WasExtractedBeforeEnd(s2.First));
+        Assert.True(s2.First.IsRetreating);
+        Assert.False(s2.First.IsBroken);
+        Assert.Same(s2.Border, s2.First.Transit!.Destination);
+
+        // Vérifier aussi que l'extraction nettoie les mouvements en cours (_pending) si une compagnie transitait encore.
+        var movingEngine = new SimulationEngine();
+        var movingTestScenario = new EngagementBattleTestScenario(menPerCompany: 50, engine: movingEngine, withRegiment: true);
+        var movingBuilt = movingTestScenario.System.AttachPreparedTacticalBattle(
+            Prepare(movingTestScenario), new TacticalReactionMovementProfile(metersPerHour: 100));
+        var movingOrch = OrchestratorOf(movingTestScenario.System, movingTestScenario.Battle);
+        var movingAlly = EngagementBattleTestScenario.Formation(movingTestScenario.Border, movingTestScenario.Red, menPerCompany: 50, companiesPerBattalion: 1);
+        movingEngine.AddDivision(movingAlly);
+        Assert.True(movingAlly.TryStartMovement(movingTestScenario.Province, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+        movingEngine.Tick();
+        var movingReserve = movingBuilt.Battle.GetBattalionDeployments(movingTestScenario.First.Battalions[0])
+            .First(d => d.Role == CompanyDeploymentRole.Reserve);
+        var neighbourSector = movingBuilt.Battle.Battlefield.GetNeighbors(movingReserve.Sector)[0];
+        Assert.True(movingOrch.ReactionExecution!.TryOrderAdvance(
+            movingTestScenario.First.Battalions[0], movingReserve, neighbourSector, movingEngine.Clock.CurrentHour));
+        Assert.True(movingOrch.ReactionExecution.IsMoving(movingReserve));
+        Assert.True(movingTestScenario.System.TryRequestDeparture(
+            movingTestScenario.Battle, movingTestScenario.First, movingTestScenario.Border,
+            new MovementPlan(DurationHours: 2, FuelPerHour: 0), movingEngine.Divisions));
+        movingEngine.Tick();
+        Assert.True(movingTestScenario.Battle.IsActive);
+        Assert.False(movingOrch.ReactionExecution.IsMoving(movingReserve));
+        Assert.Empty(movingOrch.ReactionExecution.PendingMovements);
+
+        // Les déploiements, géométrie, perception, signatures et réseau de First sont proprement retirés.
+        Assert.Empty(built2.Battle.GetDivisionDeployments(s2.First));
+        Assert.All(firstUnits, u => Assert.False(built2.Battle.ContainsDeployment(u)));
+        Assert.All(firstUnits, u => Assert.Null(built2.Map.GetPosition(u)));
+        Assert.Empty(orch2.Perception.GetReports(blueUnit));
+        Assert.Equal(built2.Battle.Deployments.Count, built2.Signatures.Count);
+        Assert.Throws<InvalidOperationException>(() => orch2.CommandStatus.Network.ForBattalion(firstB2));
+        Assert.True(built2.Battle.RemovalRevision > 0);
+
+        // Ally et Second poursuivent le combat plusieurs heures pendant que First rentre à Border
+        // (suffisamment d'heures pour échoir le paquet de 240 min en vol issu de First).
+        for (int i = 0; i < 6 || s2.First.IsRetreating; i++)
+        {
+            if (i >= 16)
+                break;
+            engine2.Tick();
+            Assert.True(s2.Battle.IsActive);
+            Assert.Null(s2.First.CurrentEngagement);
+        }
+
+        Assert.True(orch2.CommandStatus.DroppedHopCount > 0);
+        Assert.Same(s2.Border, s2.First.CurrentProvince);
         Assert.False(s2.First.IsRetreating);
 
-        // Maintenant Ally décroche aussi et atteint le bord -> les deux évacuent ensemble.
+        // Donner un nouvel ordre de marche en 2 étapes à First (Border -> redRear -> redDeep) avant la clôture finale.
+        Assert.True(engine2.TryOrderMoveTo(s2.First, redDeep));
+        Assert.True(s2.First.IsInTransit);
+        Assert.Same(redRear, s2.First.Transit!.Destination);
+        Assert.Same(redDeep, s2.First.NextQueuedDestination);
+        Assert.True(s2.First.StopMovement());
+
+        // Maintenant Ally et le renfort Replacement décrochent et clôturent la bataille :
+        // First garde intact son nouvel ordre et tous les participants (4) figurent dans le rapport.
+        var replBattalion = replacement.Battalions[0];
+        var replUnits = built2.Battle.GetBattalionDeployments(replBattalion);
+        Assert.Equal(4, replUnits.Count);
+        var replFrontGrand = built2.InitialZones!.EnteringFrontSectorIds[0];
+        var replFrontCells = built2.Layout.Partition.GetSector(replFrontGrand).Cells
+            .Where(cell => built2.Layout.TryGetSector(cell, out var sec) && !built2.Battle.Deployments.Any(d => ReferenceEquals(d.Sector, sec)))
+            .Take(4)
+            .ToArray();
+        for (int idx = 0; idx < replUnits.Count; idx++)
+        {
+            var sec = built2.Layout.GetSector(replFrontCells[idx]);
+            Relocate(built2, replUnits[idx], sec);
+            replUnits[idx].ApplyMovementArrival(sec, CompanyDeploymentRole.FrontLine);
+        }
+        built2.Battle.BattalionAssessments.SetPriorityGrandSectors(replBattalion, built2.Layout, [replFrontGrand]);
+
+        ExhaustBattalionUntilCompleted(engine2, built2.Battle, orch2, replBattalion);
+        for (int i = 0; i < 6 && replacement.CurrentEngagement is not null; i++)
+            engine2.Tick();
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orch2.GetDivisionRetreatStatus(replacement));
+        Assert.True(s2.Battle.IsActive);
+
         ExhaustBattalionUntilCompleted(engine2, built2.Battle, orch2, allyBattalion);
         for (int i = 0; i < 6 && s2.Battle.IsActive; i++)
             engine2.Tick();
 
         Assert.False(s2.Battle.IsActive);
-        Assert.Equal(TacticalDivisionRetreatStatus.Exited, orch2.GetDivisionRetreatStatus(s2.First));
         Assert.Equal(TacticalDivisionRetreatStatus.Exited, orch2.GetDivisionRetreatStatus(ally));
-        Assert.True(s2.First.IsRetreating);
         Assert.True(ally.IsRetreating);
-        Assert.Same(s2.Border, s2.First.Transit!.Destination);
         Assert.Same(s2.Border, ally.Transit!.Destination);
+        Assert.Same(s2.Blue, s2.Battle.WinnerCountry);
+
+        // La clôture finale ne réinitialise ni la route ni le statut de First (déjà extraite).
+        Assert.False(s2.First.IsRetreating);
+        Assert.Same(redDeep, s2.First.NextQueuedDestination);
+        var finalReport = Assert.Single(s2.System.History.Reports);
+        Assert.Equal(4, finalReport.Participants.Count);
+    }
+
+    private sealed record SlowMeetingScenario(
+        SimulationEngine Engine,
+        Country Red,
+        Country Blue,
+        Province Province,
+        Province Border,
+        Division First,
+        Division Second,
+        Engagement Battle,
+        EngagementBattleBuildResult Built,
+        TacticalHourlyCombatOrchestrator Orchestrator);
+
+    private static SlowMeetingScenario CreateSlowMeetingScenario(
+        double metersPerHour = 1_000_000,
+        int marchDurationHours = 6)
+    {
+        var engine = new SimulationEngine();
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var province = new Province(1, "Champ", TerrainType.Plains, blue);
+        var border = new Province(2, "Voisine", TerrainType.Plains, red);
+        province.ConnectTo(border);
+
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(province, new[] { new ProvinceNeighborBorder(border.Id, 90, 1) });
+        catalog.SetBorders(border, new[] { new ProvinceNeighborBorder(province.Id, 270, 1) });
+        var cache = new ProvinceBattlefieldGridCache(catalog);
+
+        var first = EngagementBattleTestScenario.Formation(border, red, true, menPerCompany: 100, companiesPerBattalion: 4, withRegiment: true);
+        var second = EngagementBattleTestScenario.Formation(province, blue, true, menPerCompany: 100, companiesPerBattalion: 4, withRegiment: true);
+
+        engine.Diplomacy.DeclareWar(red, blue);
+        engine.AddDivision(first);
+        engine.AddDivision(second);
+        engine.Clock.AdvanceOneHour();
+
+        var march = new MovementPlan(DurationHours: marchDurationHours, FuelPerHour: 0);
+        Assert.True(first.TryStartMovement(province, march));
+        Assert.True(second.TryStartMovement(border, march));
+        for (int h = 0; h < marchDurationHours / 2; h++)
+        {
+            first.AdvanceOneHour();
+            second.AdvanceOneHour();
+        }
+
+        engine.Engagements.DetectTransitEngagements(new[] { first, second }, currentHour: 1);
+        var battle = Assert.Single(engine.Engagements.ActiveEngagements);
+        var field = cache.GetOrGenerate(battle);
+        Assert.True(EngagementBattleBuilder.TryBuild(field, battle, out var preparation, out _, engine.Diplomacy));
+        var built = engine.Engagements.AttachPreparedTacticalBattle(
+            preparation!, new TacticalReactionMovementProfile(metersPerHour: metersPerHour));
+        var orchestrator = OrchestratorOf(engine.Engagements, battle);
+
+        return new SlowMeetingScenario(engine, red, blue, province, border, first, second, battle, built, orchestrator);
+    }
+
+    [Fact]
+    public void MeetingEngagementAutonomousRetreatReturnsToOriginForEnteringAndFacingSides()
+    {
+        // Cas A : Camp entrant (celui dont Transit.Origin == MeetingBorderNeighbor) replie progressivement
+        // sur plusieurs heures vers les cases réelles GetBorderCells(origin.Id), puis inverse son transit sans IsBroken.
+        var s1 = CreateSlowMeetingScenario(metersPerHour: 100, marchDurationHours: 6);
+        var enteringDivision = Assert.Single(s1.Built.InitialZones!.EnteringDivisions);
+        var enteringOpponent = ReferenceEquals(enteringDivision, s1.First) ? s1.Second : s1.First;
+        var enteringOrigin = enteringDivision.Transit!.Origin;
+        Assert.Same(s1.Battle.MeetingBorderNeighbor, enteringOrigin);
+
+        var enteringBattalion = enteringDivision.Battalions[0];
+        MoveReserveToFront(s1.Built, enteringBattalion);
+        ExhaustBattalionUntilCompleted(s1.Engine, s1.Built.Battle, s1.Orchestrator, enteringBattalion);
+
+        int marchingHours = 0;
+        for (int i = 0; i < 60 && s1.Battle.IsActive; i++)
+        {
+            s1.Engine.Tick();
+            if (s1.Orchestrator.GetDivisionRetreatStatus(enteringDivision) == TacticalDivisionRetreatStatus.RetreatingToBorder)
+            {
+                marchingHours++;
+                Assert.Same(s1.Battle, enteringDivision.CurrentEngagement);
+            }
+        }
+
+        Assert.True(marchingHours >= 2, $"Expected multi-hour meeting retreat march, observed {marchingHours}h.");
+        Assert.False(s1.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, s1.Orchestrator.GetDivisionRetreatStatus(enteringDivision));
+        Assert.False(enteringDivision.IsBroken);
+        Assert.True(enteringDivision.IsRetreating);
+        Assert.NotNull(enteringDivision.Transit);
+        Assert.Same(enteringOrigin, enteringDivision.Transit!.Destination);
+        Assert.Same(enteringOpponent.Country, s1.Battle.WinnerCountry);
+        Assert.Null(enteringOpponent.CurrentEngagement);
+        Assert.True(enteringOpponent.IsMoving);
+
+        int returnTicks = 0;
+        for (int i = 0; i < 10 && enteringDivision.IsRetreating; i++)
+        {
+            s1.Engine.Tick();
+            returnTicks++;
+        }
+
+        Assert.True(returnTicks >= 1);
+        Assert.Same(enteringOrigin, enteringDivision.CurrentProvince);
+        Assert.False(enteringDivision.IsRetreating);
+        Assert.False(enteringDivision.IsBroken);
+
+        // Cas B : Camp faisant face (celui dont Transit.Origin == BattlefieldProvince)
+        // replie dans ses grands secteurs arrière puis inverse son transit vers BattlefieldProvince.
+        var s2 = CreateSlowMeetingScenario(metersPerHour: 1_000_000, marchDurationHours: 6);
+        var facingDivision = Assert.Single(s2.Built.InitialZones!.FacingDivisions);
+        var facingOpponent = ReferenceEquals(facingDivision, s2.First) ? s2.Second : s2.First;
+        var facingOrigin = facingDivision.Transit!.Origin;
+        Assert.Same(s2.Battle.BattlefieldProvince, facingOrigin);
+
+        var facingBattalion = facingDivision.Battalions[0];
+        MoveReserveToFront(s2.Built, facingBattalion);
+        ExhaustBattalionUntilCompleted(s2.Engine, s2.Built.Battle, s2.Orchestrator, facingBattalion);
+
+        for (int i = 0; i < 12 && s2.Battle.IsActive; i++)
+            s2.Engine.Tick();
+
+        Assert.False(s2.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited, s2.Orchestrator.GetDivisionRetreatStatus(facingDivision));
+        Assert.False(facingDivision.IsBroken);
+        Assert.True(facingDivision.IsRetreating);
+        Assert.NotNull(facingDivision.Transit);
+        Assert.Same(facingOrigin, facingDivision.Transit!.Destination);
+        Assert.Same(facingOpponent.Country, s2.Battle.WinnerCountry);
+
+        for (int i = 0; i < 10 && facingDivision.IsRetreating; i++)
+            s2.Engine.Tick();
+
+        Assert.Same(facingOrigin, facingDivision.CurrentProvince);
+        Assert.False(facingDivision.IsRetreating);
+    }
+
+    [Fact]
+    public void MeetingEngagementEncircledOriginFallsBackAndExitsWhenOriginReopens()
+    {
+        var s = CreateSlowMeetingScenario(metersPerHour: 1_000_000, marchDurationHours: 6);
+
+        // Rendre la province d'origine de Red (Border) ennemie : pas de sortie sûre possible.
+        s.Border.ChangeController(s.Blue);
+
+        var battalion = s.First.Battalions[0];
+        MoveReserveToFront(s.Built, battalion);
+        ExhaustBattalionUntilCompleted(s.Engine, s.Built.Battle, s.Orchestrator, battalion);
+
+        for (int i = 0; i < 4; i++)
+            s.Engine.Tick();
+
+        Assert.True(s.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
+            s.Orchestrator.GetDivisionRetreatStatus(s.First));
+        Assert.Same(s.Battle, s.First.CurrentEngagement);
+        Assert.False(s.First.IsRetreating);
+
+        // Réouverture politique de Border mais occupée par une division hostile -> toujours encerclée.
+        s.Border.ChangeController(s.Red);
+        var blocker = EngagementBattleTestScenario.Formation(s.Border, s.Blue, menPerCompany: 10, companiesPerBattalion: 1);
+        s.Engine.AddDivision(blocker);
+
+        s.Engine.Tick();
+        Assert.True(s.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
+            s.Orchestrator.GetDivisionRetreatStatus(s.First));
+
+        // Libération physique de Border (le bloqueur sort de Border) -> Red évacue et rentre à Border.
+        var blueRear = new Province(3, "Arriere-Bleu", TerrainType.Plains, s.Blue);
+        s.Border.ConnectTo(blueRear);
+        Assert.True(blocker.TryStartMovement(blueRear, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+
+        for (int i = 0; i < 12 && s.Battle.IsActive; i++)
+            s.Engine.Tick();
+
+        Assert.False(s.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited,
+            s.Orchestrator.GetDivisionRetreatStatus(s.First));
+        Assert.True(s.First.IsRetreating);
+        Assert.Same(s.Border, s.First.Transit!.Destination);
+    }
+
+    [Fact]
+    public void MeetingEngagementMultiDivisionExtractsSingleAllyWithoutImmediateReengagement()
+    {
+        var s = CreateSlowMeetingScenario(metersPerHour: 1_000_000, marchDurationHours: 6);
+
+        // Renfort ami Red sur la même liaison Border -> Province (rejoint le MeetingEngagement à H2).
+        var ally = EngagementBattleTestScenario.Formation(s.Border, s.Red, menPerCompany: 50, companiesPerBattalion: 1, withRegiment: true);
+        s.Engine.AddDivision(ally);
+        Assert.True(ally.TryStartMovement(s.Province, new MovementPlan(DurationHours: 2, FuelPerHour: 0)));
+
+        s.Engine.Tick();
+        Assert.Equal(3, s.Battle.Participants.Count);
+        Assert.Same(s.Battle, ally.CurrentEngagement);
+
+        // First décroche et s'extrait individuellement de la rencontre pendant qu'Ally et Second combattent.
+        var firstBattalion = s.First.Battalions[0];
+        MoveReserveToFront(s.Built, firstBattalion);
+        ExhaustBattalionUntilCompleted(s.Engine, s.Built.Battle, s.Orchestrator, firstBattalion);
+
+        for (int i = 0; i < 6 && s.First.CurrentEngagement is not null; i++)
+            s.Engine.Tick();
+
+        Assert.True(s.Battle.IsActive);
+        Assert.Equal(TacticalDivisionRetreatStatus.Exited,
+            s.Orchestrator.GetDivisionRetreatStatus(s.First));
+        Assert.Null(s.First.CurrentEngagement);
+        Assert.True(s.Battle.WasExtractedBeforeEnd(s.First));
+        Assert.True(s.First.IsRetreating);
+        Assert.Same(s.Border, s.First.Transit!.Destination);
+        Assert.Empty(s.Built.Battle.GetDivisionDeployments(s.First));
+
+        // Pendant tout son retour sur la liaison (plusieurs ticks), First ne doit être ni réadmise dans
+        // cette rencontre ni réengagée par une division ennemie croisée en sens inverse avant 0,5.
+        var passerby = EngagementBattleTestScenario.Formation(s.Border, s.Blue, menPerCompany: 10, companiesPerBattalion: 1);
+        s.Engine.AddDivision(passerby);
+        Assert.True(passerby.TryStartMovement(s.Province, new MovementPlan(DurationHours: 5, FuelPerHour: 0)));
+
+        int returnTicks = 0;
+        for (int i = 0; i < 10 && s.First.IsRetreating; i++)
+        {
+            s.Engine.Tick();
+            returnTicks++;
+            Assert.True(s.Battle.IsActive);
+            Assert.Null(s.First.CurrentEngagement);
+            Assert.Empty(s.Built.Battle.GetDivisionDeployments(s.First));
+        }
+
+        Assert.True(returnTicks >= 1);
+        Assert.Same(s.Border, s.First.CurrentProvince);
+        Assert.False(s.First.IsRetreating);
+
+        // Même si First repart sur la liaison et franchit le point de contact (progress = 0.5) alors que
+        // la rencontre est encore active, WasExtractedBeforeEnd évite toute ré-entrée incohérente.
+        Assert.True(s.First.TryStartMovement(s.Province, new MovementPlan(DurationHours: 2, FuelPerHour: 0)));
+        s.Engine.Tick();
+        Assert.True(s.Battle.IsActive);
+        Assert.Null(s.First.CurrentEngagement);
+
+        // Mettre First en pause sur sa nouvelle marche, puis clore la rencontre (Ally décroche) :
+        // ProcessEndedEngagements ne doit pas reprendre (unpause) une division déjà extraite.
+        Assert.True(s.First.StopMovement());
+        Assert.False(s.First.IsMoving);
+
+        var allyBattalion = ally.Battalions[0];
+        var allyUnit = Assert.Single(s.Built.Battle.GetBattalionDeployments(allyBattalion));
+        var allyFrontGrand = s.Built.InitialZones!.EnteringFrontSectorIds[0];
+        var allyFrontCell = s.Built.Layout.Partition.GetSector(allyFrontGrand).Cells
+            .First(cell => s.Built.Layout.TryGetSector(cell, out var sec) && !s.Built.Battle.Deployments.Any(d => ReferenceEquals(d.Sector, sec)));
+        Relocate(s.Built, allyUnit, s.Built.Layout.GetSector(allyFrontCell));
+        allyUnit.ApplyMovementArrival(s.Built.Layout.GetSector(allyFrontCell), CompanyDeploymentRole.FrontLine);
+        s.Built.Battle.BattalionAssessments.SetPriorityGrandSectors(allyBattalion, s.Built.Layout, [allyFrontGrand]);
+
+        ExhaustBattalionUntilCompleted(s.Engine, s.Built.Battle, s.Orchestrator, allyBattalion);
+        for (int i = 0; i < 8 && s.Battle.IsActive; i++)
+            s.Engine.Tick();
+
+        Assert.False(s.Battle.IsActive);
+        Assert.False(s.First.IsMoving);
     }
 
     [Fact]

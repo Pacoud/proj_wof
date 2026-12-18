@@ -19,6 +19,9 @@ public sealed class Engagement
     // Provenance de chaque participant, gelée à son entrée dans l'engagement.
     private readonly Dictionary<Division, Province?> _entryProvinces = new();
 
+    private readonly HashSet<Division> _extractedParticipants =
+        new(ReferenceEqualityComparer.Instance);
+
     public int Id { get; }
 
     public long StartHour { get; }
@@ -139,6 +142,19 @@ public sealed class Engagement
     public Province? GetEntryProvince(Division division) =>
         _entryProvinces.TryGetValue(division, out var province) ? province : null;
 
+
+    internal void MarkExtracted(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+        _extractedParticipants.Add(division);
+    }
+
+    internal bool WasExtractedBeforeEnd(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+        return _extractedParticipants.Contains(division);
+    }
+    
     internal ParticipantBattleSnapshot GetInitialSnapshot(
         Division division)
     {

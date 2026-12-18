@@ -333,6 +333,44 @@ public sealed class TacticalPerceptionState
 
         _lastUpdateHour = hour;
     }
+    
+    internal void RemoveCompanies(IReadOnlyList<CompanyDeployment> deployments)
+    {
+        ArgumentNullException.ThrowIfNull(deployments);
+        if (deployments.Count == 0)
+            return;
+
+        var removedSet = new HashSet<CompanyDeployment>(
+            deployments, ReferenceEqualityComparer.Instance);
+
+        for (int i = 0; i < deployments.Count; i++)
+        {
+            if (_tracks.Remove(deployments[i], out var ownTracks))
+            {
+                foreach (var track in ownTracks.Values)
+                    _tracksById.Remove(track.Id);
+            }
+        }
+
+        foreach (var observerTracks in _tracks.Values)
+        {
+            List<CompanyDeployment>? staleTargets = null;
+            foreach (var (target, track) in observerTracks)
+            {
+                if (!removedSet.Contains(target))
+                    continue;
+                staleTargets ??= new List<CompanyDeployment>();
+                staleTargets.Add(target);
+                _tracksById.Remove(track.Id);
+            }
+
+            if (staleTargets is not null)
+            {
+                for (int i = 0; i < staleTargets.Count; i++)
+                    observerTracks.Remove(staleTargets[i]);
+            }
+        }
+    }
 
     private void ValidateObservation(
         TacticalObservationEvent observation)

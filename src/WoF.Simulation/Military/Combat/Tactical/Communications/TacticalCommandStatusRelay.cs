@@ -461,7 +461,9 @@ internal sealed class TacticalCommandStatusRelay
         {
             _pending.Dequeue();
 
-            if (!_network.IsAvailable(next.Link))
+           if (!ReferenceEquals(next.Packet.OriginDivision.CurrentEngagement, _battle.Engagement)
+                || (next.Packet.SourceCompany is { } sourceCompany && !_battle.ContainsDeployment(sourceCompany))
+                || !_network.IsAvailable(next.Link))
             {
                 DroppedHopCount++;
                 continue;

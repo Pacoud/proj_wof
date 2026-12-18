@@ -173,7 +173,20 @@ internal sealed class TacticalReactionExecutionState
         return _pending.ContainsKey(company);
     }
 
-        /// <summary>
+    internal void RemoveCompanies(IReadOnlyList<CompanyDeployment> deployments)
+    {
+        ArgumentNullException.ThrowIfNull(deployments);
+
+        for (int i = 0; i < deployments.Count; i++)
+        {
+            var deployment = deployments[i];
+            _pending.Remove(deployment);
+            if (deployment.IsInTransit)
+                deployment.SetInTransit(false);
+        }
+    }
+
+    /// <summary>
     /// Enregistre l'avance désignée par le bataillon. La première progression
     /// a lieu au prochain cycle horaire.
     /// </summary>

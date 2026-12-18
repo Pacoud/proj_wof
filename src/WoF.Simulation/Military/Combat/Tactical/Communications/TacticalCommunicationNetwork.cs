@@ -81,6 +81,8 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
     private int _nextNodeId = 1;
     private int _nextLinkId = 1;
     private int _indexedDeploymentCount;
+    private long _indexedRemovalRevision;
+
 
     private readonly HashSet<Battalion> _deployedBattalions =
         new(ReferenceEqualityComparer.Instance);
@@ -157,10 +159,19 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
     private void EnsureDeploymentIndexCurrent()
     {
         var deployments = _battle.Deployments;
-        if (_indexedDeploymentCount == deployments.Count)
+        if (_indexedRemovalRevision != _battle.RemovalRevision)
+        {
+            _deployedBattalions.Clear();
+            _deployedRegiments.Clear();
+            _indexedDeploymentCount = 0;
+            _indexedRemovalRevision = _battle.RemovalRevision;
+        }
+        else if (_indexedDeploymentCount == deployments.Count)
+        {
             return;
+        }
 
-        // TacticalBattle ajoute les déploiements sans les retirer : mise à jour incrémentale O(1) amorti.
+        // Mise à jour incrémentale O(1) amorti hors retrait ; reconstruction complète après extraction.
         for (int i = _indexedDeploymentCount; i < deployments.Count; i++)
         {
             if (deployments[i].Company.ParentBattalion is { } battalion)
@@ -170,6 +181,7 @@ public sealed partial class TacticalCommunicationNetwork : IDisposable
                     _deployedRegiments.Add(regiment);
             }
         }
+
 
         _indexedDeploymentCount = deployments.Count;
     }

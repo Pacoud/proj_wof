@@ -24,3 +24,6 @@ benchmark-results/
 tests/WoF.Simulation.Tests/benchmark-archives/
 # Transcriptions sources des agents (volumineuses, figées)
 docs/passation/
+
+# Assets # 
+/assets/

@@ -510,7 +510,21 @@ public sealed class Division
         return true;
     }
 
+    internal bool BeginTacticalReturnToOriginRetreat()
+    {
+        if (IsBroken || IsRetreating || Transit == null)
+            return false;
 
+        ClearPlannedRoute();
+
+        Transit.Reverse();
+
+        RetreatPhase =
+            RetreatPhase.MovingToSafety;
+
+        return true;
+    }
+    
     internal void ResumeTransitAfterEngagement()
     {
         if (IsBroken)

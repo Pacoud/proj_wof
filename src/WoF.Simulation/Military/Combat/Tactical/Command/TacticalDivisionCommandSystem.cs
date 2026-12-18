@@ -77,6 +77,9 @@ internal sealed class TacticalDivisionCommandSystem
     private readonly Dictionary<int, HashSet<BattleSector>> _borderSectorsCache = new();
 
     private int _indexedDeploymentCount;
+    
+    private long _indexedRemovalRevision;
+
     private long _lastEvaluatedDeliveredHops = -1;
 
     internal TacticalDivisionCommandPhaseResult? LastPhase { get; private set; }
@@ -146,9 +149,11 @@ internal sealed class TacticalDivisionCommandSystem
         IReadOnlyList<Division>? allDivisions)
     {
         var engagement = _battle.Engagement;
+        bool supportedEngagement = engagement.Type == EngagementType.ProvinceBattle
+            || engagement.Type == EngagementType.MeetingEngagement;
         if (!engagement.IsActive
-            || engagement.Type != EngagementType.ProvinceBattle
-            || engagement.Province is not { } origin
+            || !supportedEngagement
+            || (engagement.Type == EngagementType.ProvinceBattle && engagement.Province is null)
             || allDivisions is null)
         {
             var empty = new TacticalDivisionCommandPhaseResult(
@@ -181,11 +186,7 @@ internal sealed class TacticalDivisionCommandSystem
 
         foreach (var division in engagement.Participants)
         {
-            if (division.IsBroken
-                || division.IsRetreating
-                || division.Country is null
-                || !ReferenceEquals(division.CurrentEngagement, engagement)
-                || !ReferenceEquals(division.CurrentProvince, origin))
+            if (!IsDivisionEligible(engagement, division))
             {
                 continue;
             }
@@ -208,8 +209,7 @@ internal sealed class TacticalDivisionCommandSystem
                     continue;
 
                 bool destinationStillSafe = state.ExitDestination is { } dest
-                    && EngagementSystem.IsSafeExitProvince(
-                        origin, dest, division.Country, allDivisions, _diplomacy);
+                    && IsExitDestinationStillSafe(engagement, division, dest, allDivisions);
 
                 if (destinationStillSafe && AreAllLivingUnitsInExitZone(division, units, state.ExitDestination!))
                 {
@@ -224,8 +224,7 @@ internal sealed class TacticalDivisionCommandSystem
                 Record(division, TacticalDivisionCommandTransitionKind.RetreatInterrupted, failedDestination);
                 state.ExitDestination = null;
 
-                var alternative = EngagementSystem.SelectSafeExitProvince(
-                    engagement, division, allDivisions, _diplomacy);
+                var alternative = SelectExitProvince(engagement, division, allDivisions);
                 if (alternative is not null
                     && !ReferenceEquals(alternative, failedDestination)
                     && TryBeginBorderRetreat(division, units, alternative, hour, ref occupiedSectors, state, Record))
@@ -240,15 +239,13 @@ internal sealed class TacticalDivisionCommandSystem
             if (hasState && state!.Status == TacticalDivisionRetreatStatus.ReadyToExit)
             {
                 bool destinationStillSafe = state.ExitDestination is { } dest
-                    && EngagementSystem.IsSafeExitProvince(
-                        origin, dest, division.Country, allDivisions, _diplomacy);
+                    && IsExitDestinationStillSafe(engagement, division, dest, allDivisions);
 
                 if (destinationStillSafe && AreAllLivingUnitsInExitZone(division, units, state.ExitDestination!))
                     continue;
 
                 state.ExitDestination = null;
-                var alternative = EngagementSystem.SelectSafeExitProvince(
-                    engagement, division, allDivisions, _diplomacy);
+                var alternative = SelectExitProvince(engagement, division, allDivisions);
                 if (alternative is not null
                     && TryBeginBorderRetreat(division, units, alternative, hour, ref occupiedSectors, state, Record))
                 {
@@ -264,8 +261,7 @@ internal sealed class TacticalDivisionCommandSystem
                 if (HasTransit(units))
                     continue;
 
-                var reopened = EngagementSystem.SelectSafeExitProvince(
-                    engagement, division, allDivisions, _diplomacy);
+                var reopened = SelectExitProvince(engagement, division, allDivisions);
                 if (reopened is not null
                     && TryBeginBorderRetreat(division, units, reopened, hour, ref occupiedSectors, state, Record))
                 {
@@ -290,8 +286,7 @@ internal sealed class TacticalDivisionCommandSystem
 
             state.WaitingTransitBeforeRetreat = false;
 
-            var exitProvince = EngagementSystem.SelectSafeExitProvince(
-                engagement, division, allDivisions, _diplomacy);
+            var exitProvince = SelectExitProvince(engagement, division, allDivisions);
 
             if (exitProvince is not null
                 && TryBeginBorderRetreat(division, units, exitProvince, hour, ref occupiedSectors, state, Record))
@@ -626,11 +621,73 @@ internal sealed class TacticalDivisionCommandSystem
         return false;
     }
 
+
+
+    private static bool IsDivisionEligible(Engagement engagement, Division division)
+    {
+        if (division.IsBroken
+            || division.IsRetreating
+            || division.Country is null
+            || !ReferenceEquals(division.CurrentEngagement, engagement))
+        {
+            return false;
+        }
+
+        return engagement.Type == EngagementType.ProvinceBattle
+            ? ReferenceEquals(division.CurrentProvince, engagement.Province)
+            : division.Transit is not null;
+    }
+
+    private Province? SelectExitProvince(
+        Engagement engagement,
+        Division division,
+        IReadOnlyList<Division> allDivisions)
+    {
+        if (engagement.Type == EngagementType.ProvinceBattle)
+        {
+            return EngagementSystem.SelectSafeExitProvince(
+                engagement, division, allDivisions, _diplomacy);
+        }
+
+        return division.Transit is { Origin: { } origin }
+            && EngagementSystem.IsSafeProvinceForCountry(origin, division.Country!, allDivisions, _diplomacy)
+            ? origin
+            : null;
+    }
+
+    private bool IsExitDestinationStillSafe(
+        Engagement engagement,
+        Division division,
+        Province destination,
+        IReadOnlyList<Division> allDivisions)
+    {
+        if (engagement.Type == EngagementType.ProvinceBattle)
+        {
+            return engagement.Province is { } origin
+                && EngagementSystem.IsSafeExitProvince(
+                    origin, destination, division.Country!, allDivisions, _diplomacy);
+        }
+
+        return division.Transit is { Origin: { } originProvince }
+            && ReferenceEquals(destination, originProvince)
+            && EngagementSystem.IsSafeProvinceForCountry(destination, division.Country!, allDivisions, _diplomacy);
+    }
+
     private void EnsureDivisionIndexCurrent()
     {
         var deployments = _battle.Deployments;
-        if (_indexedDeploymentCount == deployments.Count)
+        if (_indexedRemovalRevision != _battle.RemovalRevision)
+        {
+            _battalionsByDivision.Clear();
+            _unitsByDivision.Clear();
+            _seenBattalionsByDivision.Clear();
+            _indexedDeploymentCount = 0;
+            _indexedRemovalRevision = _battle.RemovalRevision;
+        }
+        else if (_indexedDeploymentCount == deployments.Count)
+        {
             return;
+        }
 
         for (int i = _indexedDeploymentCount; i < deployments.Count; i++)
         {

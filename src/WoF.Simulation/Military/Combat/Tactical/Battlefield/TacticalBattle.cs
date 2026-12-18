@@ -56,6 +56,8 @@ public sealed class TacticalBattle
     {
         get;
     }
+    
+    internal long RemovalRevision { get; private set; }
 
     internal long DeploymentRevision { get; private set; }
 
@@ -216,6 +218,49 @@ public sealed class TacticalBattle
             .ToArray();
     }
 
+    internal IReadOnlyList<CompanyDeployment> GetDivisionDeployments(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+
+        var result = new List<CompanyDeployment>();
+        for (int i = 0; i < _deployments.Count; i++)
+        {
+            var deployment = _deployments[i];
+            if (ReferenceEquals(deployment.Company.ParentBattalion?.ParentDivision, division))
+                result.Add(deployment);
+        }
+
+        return result;
+    }
+
+    internal IReadOnlyList<CompanyDeployment> RemoveDivisionDeployments(Division division)
+    {
+        ArgumentNullException.ThrowIfNull(division);
+
+        var removed = new List<CompanyDeployment>();
+        for (int i = _deployments.Count - 1; i >= 0; i--)
+        {
+            var deployment = _deployments[i];
+            if (!ReferenceEquals(deployment.Company.ParentBattalion?.ParentDivision, division))
+                continue;
+
+            removed.Add(deployment);
+            DefensiveState.Clear(deployment);
+            _byCompany.Remove(deployment.Company);
+            _deployments.RemoveAt(i);
+        }
+
+        _appliedPlans.Remove(division);
+
+        if (removed.Count > 0)
+        {
+            removed.Reverse();
+            DeploymentRevision++;
+            RemovalRevision++;
+        }
+
+        return removed;
+    }
 
     internal void NotifyDeploymentChanged(
     CompanyDeployment deployment)

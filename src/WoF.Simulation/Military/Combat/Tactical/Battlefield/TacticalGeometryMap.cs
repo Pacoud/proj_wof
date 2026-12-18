@@ -231,7 +231,25 @@ public sealed class TacticalGeometryMap
 
         Replace(previous, point);
     }
+    
+   internal void RemoveCompanies(IReadOnlyList<CompanyDeployment> deployments)
+    {
+        ArgumentNullException.ThrowIfNull(deployments);
 
+        bool changed = false;
+        for (int i = 0; i < deployments.Count; i++)
+        {
+            if (_byDeployment.Remove(deployments[i], out var position))
+            {
+                _positions.Remove(position);
+                changed = true;
+            }
+        }
+
+        if (changed)
+            Revision++;
+    }
+    
     public TacticalGeometryMap(TacticalBattle battle)
     {
         ArgumentNullException.ThrowIfNull(battle);
