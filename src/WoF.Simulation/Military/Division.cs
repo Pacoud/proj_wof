@@ -524,7 +524,7 @@ public sealed class Division
 
         return true;
     }
-    
+
     internal void ResumeTransitAfterEngagement()
     {
         if (IsBroken)
@@ -600,7 +600,6 @@ public sealed class Division
             MaxOrganization);
     }
 
-
     internal bool FinalizeArrival()
     {
         if (Transit == null)
@@ -621,6 +620,30 @@ public sealed class Division
         Transit = null;
 
         return true;
+    }
+    
+    internal void EnterProvinceFromTransit(Province province)
+    {
+        ArgumentNullException.ThrowIfNull(province);
+
+        if (Transit == null)
+        {
+            throw new InvalidOperationException(
+                "Cannot enter a province from transit when no transit is active.");
+        }
+
+        if (!ReferenceEquals(Transit.Origin, province)
+            && !ReferenceEquals(Transit.Destination, province))
+        {
+            throw new InvalidOperationException(
+                "Target province does not belong to the active transit connection.");
+        }
+
+        EnteredFrom = ReferenceEquals(Transit.Origin, province)
+            ? null
+            : Transit.Origin;
+        CurrentProvince = province;
+        Transit = null;
     }
 
 

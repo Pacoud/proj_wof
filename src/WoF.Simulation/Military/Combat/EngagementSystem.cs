@@ -101,7 +101,9 @@ public sealed class EngagementSystem
 
     private readonly IReadOnlyList<Engagement> _activeEngagementsView;
 
-    private readonly Dictionary<Province, Engagement> _activeProvinceEngagements =
+    // Index unique par province de champ de bataille : au plus un engagement actif par province.
+    // Plusieurs provinces pourront pointer vers le même engagement lors d'un débordement inter-provinces.
+    private readonly Dictionary<Province, Engagement> _activeBattlefieldEngagements =
             new(ReferenceEqualityComparer.Instance);
 
     // Une rencontre peut avoir lieu sur une liaison
@@ -192,13 +194,28 @@ public sealed class EngagementSystem
             var divisionsHere =
                 group.ToList();
 
-            _activeProvinceEngagements.TryGetValue(
+            _activeBattlefieldEngagements.TryGetValue(
                 province,
                 out Engagement? existing 
                 );
 
             if (existing != null)
             {
+                if (existing.Type == EngagementType.MeetingEngagement)
+                {
+                    bool hasHostileStationed = divisionsHere.Any(candidate =>
+                        !candidate.IsEngaged
+                        && !candidate.IsBroken
+                        && !candidate.IsRetreating
+                        && !existing.WasExtractedBeforeEnd(candidate)
+                        && HasHostileParticipant(existing, candidate));
+
+                    if (!hasHostileStationed)
+                        continue;
+
+                    PromoteMeetingToProvinceBattle(existing);
+                }
+
                 AddReinforcementsToProvinceEngagement(
                     existing,
                     divisionsHere,
@@ -610,6 +627,8 @@ public sealed class EngagementSystem
 
                 if (first.IsEngaged
                     || second.IsEngaged
+                    || first.Transit is null
+                    || second.Transit is null
                     || IsWaitingForReinforcement(first)
                     || IsWaitingForReinforcement(second))
                 {
@@ -637,6 +656,25 @@ public sealed class EngagementSystem
                         out Province connectionB,
                         out  double contactProgress))
                 {
+                    continue;
+                }
+
+                Province battlefieldProvince =
+                    BattleTerrainResolver.ResolveMeetingProvince(
+                        connectionA,
+                        connectionB,
+                        contactProgress);
+
+                if (_activeBattlefieldEngagements.TryGetValue(
+                        battlefieldProvince,
+                        out Engagement? existing))
+                {
+                    TryMergeTransitPairIntoBattlefieldEngagement(
+                        existing,
+                        battlefieldProvince,
+                        first,
+                        second,
+                        currentHour);
                     continue;
                 }
 
@@ -673,6 +711,108 @@ public sealed class EngagementSystem
 
                 RegisterEngagement(engagement);
             }
+        }
+    }
+
+    internal bool TryGetActiveBattlefieldEngagement(
+        Province province,
+        [NotNullWhen(true)] out Engagement? engagement)
+    {
+        ArgumentNullException.ThrowIfNull(province);
+        return _activeBattlefieldEngagements.TryGetValue(province, out engagement);
+    }
+
+    internal bool HasActiveMeetingOnRoute(Province from, Province to)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        ArgumentNullException.ThrowIfNull(to);
+        return _activeMeetingEngagements.ContainsKey((from, to));
+    }
+
+    private void TryMergeTransitPairIntoBattlefieldEngagement(
+        Engagement existing,
+        Province battlefieldProvince,
+        Division first,
+        Division second,
+        long currentHour)
+    {
+        bool firstEligible = !existing.WasExtractedBeforeEnd(first);
+        bool secondEligible = !existing.WasExtractedBeforeEnd(second);
+        bool firstHostile = firstEligible && HasHostileParticipant(existing, first);
+        bool secondHostile = secondEligible && HasHostileParticipant(existing, second);
+
+        if (!firstHostile && !secondHostile)
+            return;
+
+        if (existing.Type == EngagementType.MeetingEngagement)
+            PromoteMeetingToProvinceBattle(existing);
+
+        if (firstHostile)
+            AdmitTransitDivisionIntoProvinceBattle(existing, battlefieldProvince, first, currentHour);
+
+        if (secondHostile || (secondEligible && HasHostileParticipant(existing, second)))
+            AdmitTransitDivisionIntoProvinceBattle(existing, battlefieldProvince, second, currentHour);
+
+        if (!firstHostile && firstEligible && HasHostileParticipant(existing, first))
+            AdmitTransitDivisionIntoProvinceBattle(existing, battlefieldProvince, first, currentHour);
+    }
+
+    private void AdmitTransitDivisionIntoProvinceBattle(
+        Engagement engagement,
+        Province battlefieldProvince,
+        Division division,
+        long currentHour)
+    {
+        if (division.IsEngaged || division.IsBroken || division.IsRetreating || division.Transit is null)
+            return;
+
+        division.EnterProvinceFromTransit(battlefieldProvince);
+        TryAdmitReinforcement(
+            engagement,
+            division,
+            arrived: division.EnteredFrom is not null,
+            currentHour);
+    }
+
+    private void PromoteMeetingToProvinceBattle(Engagement engagement)
+    {
+        if (!engagement.IsActive || engagement.Type != EngagementType.MeetingEngagement)
+            return;
+
+        Province a = engagement.ConnectionA!;
+        Province b = engagement.ConnectionB!;
+
+        RemoveMeetingFromRoute(a, b, engagement);
+        if (!ReferenceEquals(a, b))
+            RemoveMeetingFromRoute(b, a, engagement);
+
+        engagement.PromoteToProvinceBattle();
+
+        Province province = engagement.BattlefieldProvince;
+        foreach (var participant in engagement.Participants)
+        {
+            if (ReferenceEquals(participant.CurrentEngagement, engagement)
+                && participant.Transit is not null)
+            {
+                participant.EnterProvinceFromTransit(province);
+            }
+        }
+
+        // Libérer les attentes en transit attachées à l'ancienne rencontre pour éviter tout gel.
+        List<Division>? staleTransitWaits = null;
+        foreach (var (waitingDivision, wait) in _reinforcementWaits)
+        {
+            if (ReferenceEquals(wait.Engagement, engagement) && wait.Contact is not null)
+            {
+                staleTransitWaits ??= new List<Division>();
+                staleTransitWaits.Add(waitingDivision);
+            }
+        }
+
+        if (staleTransitWaits is not null)
+        {
+            for (int i = 0; i < staleTransitWaits.Count; i++)
+                _reinforcementWaits.Remove(staleTransitWaits[i]);
         }
     }
 
@@ -1911,16 +2051,11 @@ public sealed class EngagementSystem
 
         if (engagement.Type == EngagementType.ProvinceBattle)
         {
-            Province province = engagement.Province
-                ?? throw new InvalidOperationException(
+            if (engagement.Province is null)
+                throw new InvalidOperationException(
                     "Province battle has no province.");
 
-            if (!_activeProvinceEngagements.TryAdd(
-                province, engagement))
-            {
-                throw new InvalidOperationException(
-                    "An active battle already exists here.");
-            }
+            RegisterBattlefieldProvince(engagement.BattlefieldProvince, engagement);
         }
         else if (engagement.Type == EngagementType.MeetingEngagement)
         {
@@ -1931,6 +2066,8 @@ public sealed class EngagementSystem
             Province b = engagement.ConnectionB
                 ?? throw new InvalidOperationException(
                     "Meeting engagement has no destination.");
+
+            RegisterBattlefieldProvince(engagement.BattlefieldProvince, engagement);
 
             AddMeetingToRoute(a, b, engagement);
 
@@ -1987,21 +2124,9 @@ public sealed class EngagementSystem
         _lastTacticalProcessedHour.Remove(engagement);
         _hourlyTacticalRegistrations.Remove(engagement);
 
-        if (engagement.Type == EngagementType.ProvinceBattle)
-        {
-            Province province = engagement.Province!;
+        UnregisterBattlefieldProvinces(engagement);
 
-            if (!_activeProvinceEngagements.TryGetValue(
-                province, out var indexed)
-                || !ReferenceEquals(indexed, engagement))
-            {
-                throw new InvalidOperationException(
-                    "Province engagement index is inconsistent.");
-            }
-
-            _activeProvinceEngagements.Remove(province);
-        }
-        else if (engagement.Type == EngagementType.MeetingEngagement)
+        if (engagement.Type == EngagementType.MeetingEngagement)
         {
             Province a = engagement.ConnectionA!;
             Province b = engagement.ConnectionB!;
@@ -2011,6 +2136,32 @@ public sealed class EngagementSystem
             if (!ReferenceEquals(a, b))
                 RemoveMeetingFromRoute(b, a, engagement);
         }
+    }
+
+    private void RegisterBattlefieldProvince(
+        Province province,
+        Engagement engagement)
+    {
+        if (!_activeBattlefieldEngagements.TryAdd(province, engagement))
+        {
+            throw new InvalidOperationException(
+                "An active battle already exists here.");
+        }
+    }
+
+    private void UnregisterBattlefieldProvinces(Engagement engagement)
+    {
+        Province province = engagement.BattlefieldProvince;
+
+        if (!_activeBattlefieldEngagements.TryGetValue(
+            province, out var indexed)
+            || !ReferenceEquals(indexed, engagement))
+        {
+            throw new InvalidOperationException(
+                "Battlefield province engagement index is inconsistent.");
+        }
+
+        _activeBattlefieldEngagements.Remove(province);
     }
 
     private void RemoveMeetingFromRoute(
@@ -2127,6 +2278,14 @@ public sealed class EngagementSystem
         {
             throw new InvalidOperationException(
                 "A tactical battle is already attached.");
+        }
+
+        if (!_activeBattlefieldEngagements.TryGetValue(
+                engagement.BattlefieldProvince, out var indexedOwner)
+            || !ReferenceEquals(indexedOwner, engagement))
+        {
+            throw new InvalidOperationException(
+                "Another active battle occupies this battlefield province.");
         }
 
         _activeTacticalBattles.Add(engagement, battle);

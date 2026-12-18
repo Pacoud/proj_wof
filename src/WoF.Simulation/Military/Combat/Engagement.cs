@@ -28,23 +28,23 @@ public sealed class Engagement
 
     public long? EndHour { get; private set; }
 
-    public EngagementType Type { get; }
+    public EngagementType Type { get; private set; }
 
-    public Province? Province { get; }
+    public Province? Province { get; private set; }
 
-    public Province? ConnectionA { get; }
+    public Province? ConnectionA { get; private set; }
 
-    public Province? ConnectionB { get; }
+    public Province? ConnectionB { get; private set; }
 
     /// <summary>Province du champ, fixée lors de la création de cet engagement.</summary>
     public Province BattlefieldProvince { get; }
 
     /// <summary>Sur une liaison, province voisine désignant le bord du champ.</summary>
-    public Province? MeetingBorderNeighbor { get; }
+    public Province? MeetingBorderNeighbor { get; private set; }
 
     public TerrainType BattleTerrain => BattlefieldProvince.Terrain;
 
-    public double? ConnectionProgress { get; }
+    public double? ConnectionProgress { get; private set; }
 
     public Country? WinnerCountry { get; private set; }
 
@@ -155,6 +155,22 @@ public sealed class Engagement
         return _extractedParticipants.Contains(division);
     }
     
+    internal void PromoteToProvinceBattle()
+    {
+        if (!IsActive)
+            throw new InvalidOperationException("Cannot promote an ended engagement.");
+
+        if (Type != EngagementType.MeetingEngagement)
+            throw new InvalidOperationException("Only a meeting engagement can be promoted to a province battle.");
+
+        Type = EngagementType.ProvinceBattle;
+        Province = BattlefieldProvince;
+        ConnectionA = null;
+        ConnectionB = null;
+        ConnectionProgress = null;
+        MeetingBorderNeighbor = null;
+    }
+
     internal ParticipantBattleSnapshot GetInitialSnapshot(
         Division division)
     {

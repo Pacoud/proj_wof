@@ -654,10 +654,20 @@ public sealed class TacticalDivisionCommandTests
     {
         var s = CreateSlowMeetingScenario(metersPerHour: 1_000_000, marchDurationHours: 6);
 
-        // Rendre la province d'origine de Red (Border) ennemie : pas de sortie sûre possible.
-        s.Border.ChangeController(s.Blue);
+        // Tester le blocage sur la division entrante dont la province d'origine est MeetingBorderNeighbor
+        // (province arrière distincte de BattlefieldProvince ; une division ennemie dans BattlefieldProvince
+        // rejoindrait et promouvrait la bataille provinciale).
+        var enteringDivision = Assert.Single(s.Built.InitialZones!.EnteringDivisions);
+        var enteringOrigin = enteringDivision.Transit!.Origin;
+        Assert.Same(s.Battle.MeetingBorderNeighbor, enteringOrigin);
+        Assert.NotSame(s.Battle.BattlefieldProvince, enteringOrigin);
+        var enteringCountry = enteringDivision.Country!;
+        var enemyCountry = ReferenceEquals(enteringCountry, s.Red) ? s.Blue : s.Red;
 
-        var battalion = s.First.Battalions[0];
+        // Rendre la province d'origine de la division entrante ennemie : pas de sortie sûre possible.
+        enteringOrigin.ChangeController(enemyCountry);
+
+        var battalion = enteringDivision.Battalions[0];
         MoveReserveToFront(s.Built, battalion);
         ExhaustBattalionUntilCompleted(s.Engine, s.Built.Battle, s.Orchestrator, battalion);
 
@@ -666,33 +676,34 @@ public sealed class TacticalDivisionCommandTests
 
         Assert.True(s.Battle.IsActive);
         Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
-            s.Orchestrator.GetDivisionRetreatStatus(s.First));
-        Assert.Same(s.Battle, s.First.CurrentEngagement);
-        Assert.False(s.First.IsRetreating);
+            s.Orchestrator.GetDivisionRetreatStatus(enteringDivision));
+        Assert.Same(s.Battle, enteringDivision.CurrentEngagement);
+        Assert.False(enteringDivision.IsRetreating);
 
-        // Réouverture politique de Border mais occupée par une division hostile -> toujours encerclée.
-        s.Border.ChangeController(s.Red);
-        var blocker = EngagementBattleTestScenario.Formation(s.Border, s.Blue, menPerCompany: 10, companiesPerBattalion: 1);
+        // Réouverture politique de la province d'origine mais occupée par une division hostile -> toujours encerclée.
+        enteringOrigin.ChangeController(enteringCountry);
+        var blocker = EngagementBattleTestScenario.Formation(enteringOrigin, enemyCountry, menPerCompany: 10, companiesPerBattalion: 1);
         s.Engine.AddDivision(blocker);
 
         s.Engine.Tick();
         Assert.True(s.Battle.IsActive);
+        Assert.Equal(EngagementType.MeetingEngagement, s.Battle.Type);
         Assert.Equal(TacticalDivisionRetreatStatus.EncircledFallback,
-            s.Orchestrator.GetDivisionRetreatStatus(s.First));
+            s.Orchestrator.GetDivisionRetreatStatus(enteringDivision));
 
-        // Libération physique de Border (le bloqueur sort de Border) -> Red évacue et rentre à Border.
-        var blueRear = new Province(3, "Arriere-Bleu", TerrainType.Plains, s.Blue);
-        s.Border.ConnectTo(blueRear);
-        Assert.True(blocker.TryStartMovement(blueRear, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+        // Libération physique de la province d'origine (le bloqueur sort) -> la division évacue et rentre à son origine.
+        var enemyRear = new Province(3, "Arriere-Ennemi", TerrainType.Plains, enemyCountry);
+        enteringOrigin.ConnectTo(enemyRear);
+        Assert.True(blocker.TryStartMovement(enemyRear, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
 
         for (int i = 0; i < 12 && s.Battle.IsActive; i++)
             s.Engine.Tick();
 
         Assert.False(s.Battle.IsActive);
         Assert.Equal(TacticalDivisionRetreatStatus.Exited,
-            s.Orchestrator.GetDivisionRetreatStatus(s.First));
-        Assert.True(s.First.IsRetreating);
-        Assert.Same(s.Border, s.First.Transit!.Destination);
+            s.Orchestrator.GetDivisionRetreatStatus(enteringDivision));
+        Assert.True(enteringDivision.IsRetreating);
+        Assert.Same(enteringOrigin, enteringDivision.Transit!.Destination);
     }
 
     [Fact]
