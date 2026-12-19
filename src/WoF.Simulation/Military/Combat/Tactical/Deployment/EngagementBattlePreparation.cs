@@ -7,7 +7,6 @@ public enum EngagementBattleRefusal
 {
     None,
     MissingSide,
-    NoEntryBorder,
     BattlefieldTooShallow,
     ParticipantWithoutSide,
     LegacyResources,

@@ -276,11 +276,8 @@ public sealed class EngagementDeploymentPlan
             _zones = zones;
             _options = options;
 
-            // 3c ne retient que des provenances qui ont un bord dans le descripteur.
-            _entryBearings = zones.EntryProvinces
-                .Select(p => zones.Field.Grid.Descriptor.Neighbors
-                    .First(n => n.NeighborProvinceId == p.Id).BearingDegrees)
-                .ToArray();
+            // 3c fournit les relèvements alignés sur EntryProvinces (y compris en repli insulaire).
+            _entryBearings = zones.EntryBearings.ToArray();
         }
 
         /// <summary>

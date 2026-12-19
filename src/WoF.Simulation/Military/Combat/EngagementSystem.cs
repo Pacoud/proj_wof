@@ -247,6 +247,15 @@ public sealed class EngagementSystem
                     )
                     .ToList();
 
+           if (involved.Count < 2)
+                continue;
+
+            involved = SelectBilateralParticipants(
+                province,
+                involved,
+                arrivalSet
+            );
+
             if (involved.Count < 2)
                 continue;
 
@@ -382,6 +391,9 @@ public sealed class EngagementSystem
 
         if (!_activeTacticalBattles.ContainsKey(engagement))
         {
+            if (IsHostileToBothActiveSides(engagement, candidate))
+                return;
+
             SynchronizeReinforcementAtContact(engagement, candidate);
             engagement.AddParticipant(candidate, currentHour, role);
             return;
@@ -458,6 +470,127 @@ public sealed class EngagementSystem
             !participant.IsBroken
             && ReferenceEquals(participant.CurrentEngagement, engagement)
             && AreHostile(candidate, participant));
+
+                private bool IsHostileToBothActiveSides(Engagement engagement, Division candidate)
+    {
+        var hostileActive = engagement.Participants
+            .Where(participant =>
+                !participant.IsBroken
+                && ReferenceEquals(participant.CurrentEngagement, engagement)
+                && AreHostile(candidate, participant))
+            .ToArray();
+
+        for (int i = 0; i < hostileActive.Length; i++)
+        {
+            for (int j = i + 1; j < hostileActive.Length; j++)
+            {
+                if (AreHostile(hostileActive[i], hostileActive[j]))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private List<Division> SelectBilateralParticipants(
+        Province province,
+        List<Division> involved,
+        IReadOnlySet<Division> arrivals)
+    {
+        Country? seedA = null;
+        Country? seedB = null;
+
+        // 1. Si un affrontement arrivée vs unité stationnaire existe, ouvrir sur cette paire
+        //    dans un ordre déterministe (contrôleur de province prioritaire en défense, puis Country.Id).
+        var arrivingCountries = involved
+            .Where(d => arrivals.Contains(d) && d.Country is not null)
+            .Select(d => d.Country!)
+            .DistinctBy(c => c.Id)
+            .OrderBy(c => c.Id)
+            .ToArray();
+
+        int? controllerId = province.Controller?.Id;
+        var stationaryCountries = involved
+            .Where(d => !arrivals.Contains(d) && d.Country is not null)
+            .Select(d => d.Country!)
+            .DistinctBy(c => c.Id)
+            .OrderBy(c => c.Id == controllerId ? 0 : 1)
+            .ThenBy(c => c.Id)
+            .ToArray();
+
+        foreach (var stationary in stationaryCountries)
+        {
+            var hostileArriving = arrivingCountries.FirstOrDefault(
+                arriving => _diplomacy.AreAtWar(arriving, stationary));
+
+            if (hostileArriving is not null)
+            {
+                seedA = hostileArriving;
+                seedB = stationary;
+                break;
+            }
+        }
+
+        // 2. Sinon (guerre sur place ou arrivées simultanées), ouvrir sur le contrôleur
+        //    s'il participe avec un ennemi présent, sinon sur la plus petite paire d'identifiants.
+        var allCountries = involved
+            .Where(d => d.Country is not null)
+            .Select(d => d.Country!)
+            .DistinctBy(c => c.Id)
+            .OrderBy(c => c.Id)
+            .ToArray();
+
+        if (seedA is null || seedB is null)
+        {
+            var orderedSeeds = allCountries
+                .OrderBy(c => c.Id == controllerId ? 0 : 1)
+                .ThenBy(c => c.Id)
+                .ToArray();
+
+            foreach (var first in orderedSeeds)
+            {
+                var enemy = allCountries.FirstOrDefault(
+                    other => other.Id != first.Id && _diplomacy.AreAtWar(first, other));
+
+                if (enemy is not null)
+                {
+                    seedA = first;
+                    seedB = enemy;
+                    break;
+                }
+            }
+        }
+
+        if (seedA is null || seedB is null)
+            return new List<Division>();
+
+        // 3. Agréger deux coalitions bipartites sans hostilité interne :
+        //    un tiers en guerre contre les deux camps (guerre triangulaire) ou contre aucun
+        //    reste hors de cet engagement et attendra son tour.
+        var sideA = new List<Country> { seedA };
+        var sideB = new List<Country> { seedB };
+
+        foreach (var country in allCountries)
+        {
+            if (country.Id == seedA.Id || country.Id == seedB.Id)
+                continue;
+
+            bool hostileToAnyA = sideA.Any(a => _diplomacy.AreAtWar(country, a));
+            bool hostileToAllA = sideA.All(a => _diplomacy.AreAtWar(country, a));
+            bool hostileToAnyB = sideB.Any(b => _diplomacy.AreAtWar(country, b));
+            bool hostileToAllB = sideB.All(b => _diplomacy.AreAtWar(country, b));
+
+            if (!hostileToAnyA && hostileToAllB)
+                sideA.Add(country);
+            else if (!hostileToAnyB && hostileToAllA)
+                sideB.Add(country);
+        }
+
+        var selectedIds = new HashSet<int>(sideA.Select(c => c.Id).Concat(sideB.Select(c => c.Id)));
+        return involved
+            .Where(division => division.Country is not null && selectedIds.Contains(division.Country.Id))
+            .ToList();
+    }
 
     private bool TryGetValidReinforcementWait(
         Division division, [NotNullWhen(true)] out ReinforcementWait? wait)

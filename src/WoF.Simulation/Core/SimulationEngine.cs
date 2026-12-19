@@ -349,6 +349,9 @@ public sealed class SimulationEngine
 
         Province province =
             division.CurrentProvince;
+        
+        if (Engagements.TryGetActiveBattlefieldEngagement(province, out _))
+            return;
 
         Country? controller =
             province.Controller;

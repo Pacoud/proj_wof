@@ -16,9 +16,6 @@ public enum DeploymentZoneRefusal
     /// </summary>
     MissingSide,
 
-    /// <summary>Aucune division entrante n'a de bord d'entrée sur la grille.</summary>
-    NoEntryBorder,
-
     /// <summary>L'étendue retenue n'atteint pas la bande du front de l'autre camp.</summary>
     BattlefieldTooShallow,
 
@@ -71,6 +68,9 @@ public sealed class EngagementDeploymentZones
     // Domaine du tirage du camp qui fait face, quand aucun participant ne contrôle la province.
     private const long FacingDrawDomain = 0x46414345; // « FACE »
 
+    // Domaine du tirage du relèvement d'entrée de repli sur une province insulaire sans voisinage.
+    private const long EntryDrawDomain = 0x454E5452; // « ENTR »
+
     private readonly Dictionary<int, int> _bandBySector;
     private readonly Dictionary<Division, Province> _entryByDivision;
 
@@ -78,6 +78,21 @@ public sealed class EngagementDeploymentZones
 
     /// <summary>Provinces des bords d'entrée retenus, dans l'ordre des participants.</summary>
     public IReadOnlyList<Province> EntryProvinces { get; }
+
+    /// <summary>Relèvements en degrés des entrées retenues, alignés sur EntryProvinces.</summary>
+    internal IReadOnlyList<double> EntryBearings { get; }
+
+    /// <summary>Relèvement en degrés d'une entrée retenue, aligné sur EntryProvinces.</summary>
+    internal double GetEntryBearing(Province entry)
+    {
+        for (int i = 0; i < EntryProvinces.Count; i++)
+        {
+            if (ReferenceEquals(EntryProvinces[i], entry))
+                return EntryBearings[i];
+        }
+
+        throw new ArgumentOutOfRangeException(nameof(entry));
+    }
 
     public IReadOnlyList<Division> EnteringDivisions { get; }
     public IReadOnlyList<Division> FacingDivisions { get; }
@@ -95,6 +110,7 @@ public sealed class EngagementDeploymentZones
     private EngagementDeploymentZones(
         ProvinceBattlefieldGrid field,
         IReadOnlyList<Province> entryProvinces,
+        IReadOnlyList<double> entryBearings,
         Dictionary<Division, Province> entryByDivision,
         IReadOnlyList<Division> entering,
         IReadOnlyList<Division> facing,
@@ -107,6 +123,7 @@ public sealed class EngagementDeploymentZones
     {
         Field = field;
         EntryProvinces = entryProvinces;
+        EntryBearings = entryBearings;
         _entryByDivision = entryByDivision;
         EnteringDivisions = entering;
         FacingDivisions = facing;
@@ -124,9 +141,10 @@ public sealed class EngagementDeploymentZones
             ? band
             : throw new ArgumentOutOfRangeException(nameof(sectorId));
 
-    /// <summary>
+     /// <summary>
     /// Province du bord par lequel entre une division du camp entrant : sa provenance,
-    /// ou la voisine de repli contrôlée par son pays. Nulle si elle n'a aucun bord retenu.
+    /// la voisine de repli retenue, ou la province du champ elle-même sur une île sans voisinage.
+    /// Nulle si elle n'a aucun bord retenu.
     /// </summary>
     public Province? GetEntryProvince(Division division) =>
         _entryByDivision.TryGetValue(division, out var province) ? province : null;
@@ -209,6 +227,16 @@ public sealed class EngagementDeploymentZones
                 sectors = BorderSectors(province, out bearing);
             }
 
+            if (sectors.Length == 0)
+            {
+                // Repli niveau 1 (poche encerclée / guerre sur place sans voisine amie) :
+                // première voisine réelle connue de la grille par identifiant croissant.
+                province = engagement.BattlefieldProvince.Neighbours
+                    .OrderBy(n => n.Id)
+                    .FirstOrDefault(n => BorderSectors(n, out _).Length > 0);
+                sectors = BorderSectors(province, out bearing);
+            }
+
             if (province is null || sectors.Length == 0)
                 continue;
 
@@ -222,10 +250,37 @@ public sealed class EngagementDeploymentZones
             startSectors.UnionWith(sectors);
         }
 
-        if (startSectors.Count == 0)
+                if (startSectors.Count == 0)
         {
-            refusal = DeploymentZoneRefusal.NoEntryBorder;
-            return false;
+            // Repli niveau 2 (province insulaire sans aucune voisine déclarée sur la grille) :
+            // choisir de façon déterministe un arc du bord du cadre.
+            ulong draw = DeterministicRandom.Hash(
+                grid.Descriptor.ProvinceSeed, EntryDrawDomain, engagement.StartHour);
+            double fallbackBearing = draw % 360UL;
+
+            for (int cell = 0; cell < grid.CellCount; cell++)
+            {
+                if (!grid.IsFrameBoundary(cell))
+                    continue;
+
+                if (AngularGap(BearingOf(grid, cell), fallbackBearing) <= EntryHalfAngleDegrees)
+                    startSectors.Add(partition.GetSectorOfCell(cell).Id);
+            }
+
+        if (startSectors.Count == 0)
+            {
+                for (int cell = 0; cell < grid.CellCount; cell++)
+                {
+                    if (grid.IsFrameBoundary(cell))
+                        startSectors.Add(partition.GetSectorOfCell(cell).Id);
+                }
+            }
+
+            entries.Add(engagement.BattlefieldProvince);
+            entryBearings.Add(fallbackBearing);
+
+            foreach (var division in entering)
+                entryByDivision[division] = engagement.BattlefieldProvince;
         }
 
         // 3. Bandes : parcours en largeur depuis tous les bords d'entrée à la fois.
@@ -289,9 +344,10 @@ public sealed class EngagementDeploymentZones
             ? opposite.ToArray()
             : deepest > FacingFrontBand ? InBand(deepest) : Array.Empty<int>();
 
-        zones = new EngagementDeploymentZones(
+       zones = new EngagementDeploymentZones(
             field,
             entries.AsReadOnly(),
+            entryBearings.AsReadOnly(),
             entryByDivision,
             Array.AsReadOnly(entering),
             Array.AsReadOnly(facing),

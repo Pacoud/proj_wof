@@ -281,7 +281,7 @@ public sealed class EngagementDeploymentZonesTests
     }
 
     [Fact]
-    public void EntryBorderWithoutGrandSectorOnTheGridIsIgnoredThenRefused()
+    public void EntryBorderWithoutGrandSectorOnTheGridFallsBackToKnownNeighbor()
     {
         // P touche E et C, mais sa grille ne connaît que le bord de E.
         var p = new Province(1, "P", TerrainType.Plains, Blue);
@@ -294,10 +294,11 @@ public sealed class EngagementDeploymentZonesTests
         var field = new ProvinceBattlefieldGrid(p, grid, GrandSectorPartition.Build(grid));
         Assert.Empty(grid.GetBorderCells(c.Id));
 
-        var onlyC = Provincial(p, Arrive(c, p, "RC"));
-        Assert.False(EngagementDeploymentZones.TryCompute(field, onlyC, out var none, out var refusal));
-        Assert.Null(none);
-        Assert.Equal(DeploymentZoneRefusal.NoEntryBorder, refusal);
+        var rc = Arrive(c, p, "RC");
+        var onlyC = Provincial(p, rc);
+        var fallback = Compute(field, onlyC);
+        Assert.Equal(new[] { e }, fallback.EntryProvinces);
+        Assert.Same(e, fallback.GetEntryProvince(rc));
 
         var both = Compute(field, Provincial(p, Arrive(c, p, "RC"), Arrive(e, p, "RE")));
         Assert.Equal(new[] { e }, both.EntryProvinces);
@@ -395,12 +396,83 @@ public sealed class EngagementDeploymentZonesTests
         Assert.Equal(new[] { around["N"] }, zones.EntryProvinces);
         Assert.Same(around["N"], zones.GetEntryProvince(red));
 
-        // Sans voisine contrôlée par son pays, aucun bord : refus.
-        var (q, _, cacheQ) = World(("E", 90));
-        var alone = Detected(new[] { new Division("R", q, 100, 100, country: Red),
-            new Division("B", q, 100, 100, country: Blue) }, Array.Empty<Division>(), (Red, Blue));
-        Assert.False(EngagementDeploymentZones.TryCompute(cacheQ.GetOrGenerate(alone), alone, out _, out var refusal));
-        Assert.Equal(DeploymentZoneRefusal.NoEntryBorder, refusal);
+        // Sans voisine contrôlée par son pays (poche encerclée) : repli niveau 1 sur la première
+        // voisine réelle de la grille par identifiant croissant, indépendamment de l'ordre d'ajout.
+        var q = new Province(10, "Q", TerrainType.Plains, Blue);
+        var high = new Province(20, "High", TerrainType.Plains, Blue);
+        var low = new Province(12, "Low", TerrainType.Plains, Blue);
+        q.ConnectTo(high);
+        q.ConnectTo(low);
+        var encircledGrid = ProvinceTerrainGenerator.Generate(new ProvinceTerrainDescriptor(q.Id, Seed,
+            TerrainType.Plains,
+            new[]
+            {
+                new ProvinceNeighborBorder(high.Id, 90, 1),
+                new ProvinceNeighborBorder(low.Id, 270, 2),
+            }));
+        var encircledField = new ProvinceBattlefieldGrid(q, encircledGrid, GrandSectorPartition.Build(encircledGrid));
+        var encircledRed = new Division("R", q, 100, 100, country: Red);
+        var encircledBlue = new Division("B", q, 100, 100, country: Blue);
+        var alone = Detected(new[] { encircledRed, encircledBlue }, Array.Empty<Division>(), (Red, Blue));
+
+        var encircledZones = Compute(encircledField, alone);
+        Assert.Equal(new[] { low }, encircledZones.EntryProvinces);
+        Assert.Same(low, encircledZones.GetEntryProvince(encircledRed));
+        Assert.Equal(270, encircledZones.EntryBearings[0]);
+    }
+
+    [Fact]
+    public void IsolatedIslandWithoutNeighborsUsesDeterministicFrameBoundaryEntry()
+    {
+        // Repli niveau 2 : province insulaire sans aucune voisine déclarée sur la grille.
+        var island = new Province(30, "Ile", TerrainType.Plains, Blue);
+        var grid = ProvinceTerrainGenerator.Generate(new ProvinceTerrainDescriptor(
+            island.Id, Seed, TerrainType.Plains, Array.Empty<ProvinceNeighborBorder>()));
+        var field = new ProvinceBattlefieldGrid(island, grid, GrandSectorPartition.Build(grid));
+
+        static Division WithBattalion(string name, Province province, Country country)
+        {
+            var division = new Division(name, province, 100, 100, country: country);
+            var battalion = new Battalion(1, $"{name}-B1", BattalionType.Infantry);
+            battalion.AddCompany(new Company(1, $"{name}-C1", CompanyType.Infantry));
+            battalion.AddCompany(new Company(2, $"{name}-C2", CompanyType.Infantry));
+            division.AddBattalion(battalion);
+            return division;
+        }
+
+        EngagementDeploymentZones RunAt(long hour)
+        {
+            var red = WithBattalion("R", island, Red);
+            var blue = WithBattalion("B", island, Blue);
+            var battle = new Engagement(1, hour, island);
+            battle.AddParticipant(red, hour);
+            battle.AddParticipant(blue, hour);
+            var zones = Compute(field, battle);
+            Assert.Equal(new[] { island }, zones.EntryProvinces);
+            Assert.Same(island, zones.GetEntryProvince(red));
+            Assert.Single(zones.EntryBearings);
+            Assert.InRange(zones.EntryBearings[0], 0, 359);
+
+            // Le plan et le placement des compagnies consomment les relèvements calculés sans voisinage.
+            var plan = EngagementDeploymentPlan.Compute(zones, battle);
+            var placement = EngagementCompanyPlacement.Compute(plan);
+            Assert.Equal(4, placement.Companies.Count);
+            Assert.All(plan.Battalions, assignment => Assert.Same(island, assignment.Entry));
+            return zones;
+        }
+
+        var first = RunAt(hour: 7);
+        var second = RunAt(hour: 7);
+        Assert.Equal(first.EntryBearings[0], second.EntryBearings[0]);
+        Assert.Equal(first.EnteringRearSectorIds, second.EnteringRearSectorIds);
+        Assert.Equal(first.FacingRearSectorIds, second.FacingRearSectorIds);
+
+        // Le tirage dépend de l'heure de début (pas une constante fixe).
+        var distinctBearings = Enumerable.Range(0, 12)
+            .Select(h => RunAt(h).EntryBearings[0])
+            .Distinct()
+            .ToArray();
+        Assert.True(distinctBearings.Length > 1);
     }
 
     [Fact]

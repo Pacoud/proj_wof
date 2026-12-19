@@ -59,7 +59,6 @@ public static class EngagementBattleBuilder
             refusal = zoneRefusal switch
             {
                 DeploymentZoneRefusal.MissingSide => EngagementBattleRefusal.MissingSide,
-                DeploymentZoneRefusal.NoEntryBorder => EngagementBattleRefusal.NoEntryBorder,
                 DeploymentZoneRefusal.BattlefieldTooShallow => EngagementBattleRefusal.BattlefieldTooShallow,
                 DeploymentZoneRefusal.ParticipantWithoutSide => EngagementBattleRefusal.ParticipantWithoutSide,
                 _ => throw new InvalidOperationException($"Unexpected zone refusal: {zoneRefusal}."),

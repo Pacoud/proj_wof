@@ -146,8 +146,7 @@ public sealed class EngagementCompanyPlacement
         {
             var first = members[0].Battalion;
             bool entering = first.Side == DeploymentSide.Entering;
-            double entryBearing = grid.Descriptor.Neighbors
-                .First(n => n.NeighborProvinceId == first.Entry.Id).BearingDegrees;
+            double entryBearing = zones.GetEntryBearing(first.Entry);
 
             // Vers l'ennemi : vers l'intérieur pour le camp entrant, vers le bord pour l'autre.
             double towardEnemy = entering ? (entryBearing + 180) % 360 : entryBearing;
