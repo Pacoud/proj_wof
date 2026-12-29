@@ -279,15 +279,18 @@ public sealed class SingleProvinceBattleCoherenceTests
         var battle = StartMeetingInProvince(s.Engine, s.BorderA, s.Province, first, second);
         var built = AttachPrepared(s, battle);
 
-        // Placer un renfort vide en ReinforcementWait en transit sur l'ancien MeetingEngagement (BorderA -> Province).
+        // Placer un renfort vivant tiers (en guerre contre Rouge et Bleu -> ParticipantWithoutSide)
+        // en ReinforcementWait en transit sur l'ancien MeetingEngagement (BorderA -> Province).
         // Avec DurationHours: 4 et 2h déjà avancées (0,50 -> 0,75 sur le tick), il touche exactement le point 0,75.
-        var waitingRed = EngagementBattleTestScenario.Formation(s.BorderA, s.Red, menPerCompany: 10, companiesPerBattalion: 1);
-        EngagementBattleTestScenario.Empty(waitingRed.Battalions[0].Companies[0]);
+        var third = new Country(3, "Vert");
+        s.Engine.DeclareWar(third, s.Red);
+        s.Engine.DeclareWar(third, s.Blue);
+        var waitingRed = EngagementBattleTestScenario.Formation(s.BorderA, third, menPerCompany: 10, companiesPerBattalion: 1);
         Assert.True(waitingRed.TryStartMovement(s.Province, new MovementPlan(DurationHours: 4, FuelPerHour: 0)));
         waitingRed.AdvanceOneHour();
         waitingRed.AdvanceOneHour();
         s.Engine.AddDivision(waitingRed);
-
+        
         // Préparer une division Blue sortant de Province -> BorderB (progress = 1/6, côté Province).
         var blueOutToB = EngagementBattleTestScenario.Formation(s.Province, s.Blue, menPerCompany: 40, companiesPerBattalion: 1);
         s.Engine.AddDivision(blueOutToB);
@@ -346,7 +349,7 @@ public sealed class SingleProvinceBattleCoherenceTests
 
         s.Engine.Tick();
 
-        // waitingRed a pu avancer de 0,75 à 1,0 et arriver dans Province (toujours vide -> attente provinciale).
+        // waitingRed a pu avancer de 0,75 à 1,0 et arriver dans Province (tiers hostile aux deux camps -> attente provinciale).
         Assert.Same(s.Province, waitingRed.CurrentProvince);
         Assert.Null(waitingRed.Transit);
         // lateRed est à 0,75 sur BorderA -> Province, NON interceptée par l'ancien MeetingEngagement !
@@ -355,6 +358,8 @@ public sealed class SingleProvinceBattleCoherenceTests
         Assert.Equal(0.75, lateRed.Transit!.Progress, 3);
 
         // Clôturer la bataille promue (rompre le camp Bleu) : _activeBattlefieldEngagements doit être nettoyé.
+        // Mettre fin à la guerre tiers/Rouge pour éviter l'ouverture immédiate d'une bataille Rouge vs Vert sur ce tick.
+        s.Engine.MakePeace(third, s.Red);
         second.LoseOrganization(second.Organization);
         blueOutToB.LoseOrganization(blueOutToB.Organization);
         s.Engine.Tick();

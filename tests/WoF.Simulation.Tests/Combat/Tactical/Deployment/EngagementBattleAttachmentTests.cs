@@ -5,6 +5,7 @@ using WoF.Simulation.Military;
 using WoF.Simulation.Military.Combat;
 using WoF.Simulation.Military.Combat.Losses;
 using WoF.Simulation.Military.Combat.Tactical;
+using WoF.Simulation.Military.Composition;
 using WoF.Simulation.Military.Organization;
 using WoF.Simulation.World;
 using WoF.Simulation.World.Infrastructure;
@@ -1244,14 +1245,13 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(hour, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
     }
 
-        [Fact]
-    public void DeployedDivisionAtZeroPersonnelStillCompletesNextTick()
+    [Fact]
+    public void DeployedDivisionAtZeroPersonnelDissolvesAndClosesBattleWithWinner()
     {
         var engine = new SimulationEngine();
         var scenario = new EngagementBattleTestScenario(menPerCompany: 8, engine: engine);
         var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
         var battalion = scenario.First.Battalions[0];
-        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
         engine.Tick();
         long hour = engine.Clock.CurrentHour + 1;
 
@@ -1259,7 +1259,6 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Equal(battalion.Companies.Count, deployments.Length);
         foreach (var deployment in deployments)
         {
-            // Les pertes sont appliquées ici par le test. Mettre aussi à jour l'exposition.
             double depth = built.Battle.PersonnelExposure.Get(deployment).ExposedDepthMeters;
             EngagementBattleTestScenario.Empty(deployment.Company);
             built.Battle.PersonnelExposure.Set(deployment, new TacticalPersonnelExposure(0, 0, 0, depth));
@@ -1269,12 +1268,20 @@ public sealed class EngagementBattleAttachmentTests
         engine.Tick();
 
         Assert.Equal(hour, engine.Clock.CurrentHour);
-        Assert.Equal(hour, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
-        Assert.All(deployments, deployment => Assert.True(built.Battle.ContainsDeployment(deployment)));
-        var assessment = Assert.Single(orchestrator.LastBattalionAssessments,
-            result => ReferenceEquals(result.Battalion, battalion));
-        Assert.Equal(0, assessment.AvailablePersonnel);
-        Assert.Equal(0d, assessment.CombatReadiness);
+        Assert.False(scenario.Battle.IsActive);
+        Assert.Same(scenario.Blue, scenario.Battle.WinnerCountry);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+        Assert.True(scenario.First.IsDissolved);
+        Assert.Null(scenario.First.CurrentEngagement);
+        Assert.Null(scenario.First.CurrentProvince);
+        Assert.False(scenario.First.IsRetreating);
+        Assert.DoesNotContain(scenario.First, engine.Divisions);
+        Assert.Equal(new[] { scenario.First }, engine.DissolvedThisTick);
+        var report = Assert.Single(engine.Engagements.History.Reports);
+        Assert.Contains(report.Participants, p => p.DivisionName == scenario.First.Name);
+
+        engine.Tick();
+        Assert.Empty(engine.DissolvedThisTick);
     }
 
     [Fact]
@@ -1528,7 +1535,7 @@ public sealed class EngagementBattleAttachmentTests
         return (engine, built, red, east, west);
     }
     
-    [Fact]
+   [Fact]
     public void WaitingProvinceReinforcementRetriesNextHourWithArrivalRole()
     {
         var engine = new SimulationEngine();
@@ -1539,8 +1546,10 @@ public sealed class EngagementBattleAttachmentTests
         var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
         var third = new Country(3, "Vert");
         scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        // En guerre contre les deux camps au premier essai : ParticipantWithoutSide place le renfort en attente.
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
         var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
-        var company = EmptyReinforcement(reinforcement);
+        var company = Assert.Single(reinforcement.Battalions[0].Companies);
         reinforcement.ReplacePlannedRoute(new[] { scenario.Border });
 
         engine.Tick();
@@ -1553,7 +1562,7 @@ public sealed class EngagementBattleAttachmentTests
         Assert.Null(reinforcement.Transit);
         Assert.Same(scenario.Border, reinforcement.NextQueuedDestination);
 
-        Assert.Equal(1, company.Composition!.Manpower.Reinforce(1));
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Red));
         scenario.System.DetectProvinceEngagements(engine.Divisions, hour, new[] { reinforcement });
         Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
         Assert.Null(reinforcement.CurrentEngagement);
@@ -1578,8 +1587,10 @@ public sealed class EngagementBattleAttachmentTests
         var engine = new SimulationEngine();
         var scenario = new EngagementBattleTestScenario(engine: engine);
         scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
-        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
-        EmptyReinforcement(reinforcement);
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
 
         engine.Tick();
         Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
@@ -1604,13 +1615,14 @@ public sealed class EngagementBattleAttachmentTests
         var scenario = new EngagementBattleTestScenario(engine: engine);
         scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
         var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
         scenario.Diplomacy.DeclareWar(third, scenario.Blue);
         var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
-        EmptyReinforcement(reinforcement);
 
         engine.Tick();
         Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
 
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Red));
         Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Blue));
         engine.Tick();
 
@@ -1630,11 +1642,12 @@ public sealed class EngagementBattleAttachmentTests
         var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
         var third = new Country(3, "Vert");
         var passerbyCountry = new Country(4, "Orange");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
         scenario.Diplomacy.DeclareWar(third, scenario.Blue);
         scenario.Diplomacy.DeclareWar(third, passerbyCountry);
         var reinforcement = StartReinforcement(
             engine, scenario.Border, scenario.Province, third, hours: 2, fuel: 5);
-        var company = EmptyReinforcement(reinforcement);
+        var company = Assert.Single(reinforcement.Battalions[0].Companies);
 
         engine.Tick();
         var transit = Assert.IsType<TransitState>(reinforcement.Transit);
@@ -1670,7 +1683,7 @@ public sealed class EngagementBattleAttachmentTests
         Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
 
         long hour = engine.Clock.CurrentHour;
-        Assert.Equal(1, company.Composition!.Manpower.Reinforce(1));
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Red));
         scenario.System.DetectTransitEngagements(engine.Divisions, hour);
         Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
         Assert.Null(reinforcement.CurrentEngagement);
@@ -1689,10 +1702,13 @@ public sealed class EngagementBattleAttachmentTests
         var engine = new SimulationEngine();
         var red = new Country(1, "Rouge");
         var blue = new Country(2, "Bleu");
+        var third = new Country(3, "Vert");
         var destination = new Province(1, "Champ", TerrainType.Plains, blue);
         var origin = new Province(2, "Voisine", TerrainType.Plains, red);
         destination.ConnectTo(origin);
         engine.Diplomacy.DeclareWar(red, blue);
+        engine.Diplomacy.DeclareWar(third, red);
+        engine.Diplomacy.DeclareWar(third, blue);
         var first = StartReinforcement(engine, origin, destination, red);
         var second = StartReinforcement(engine, destination, origin, blue);
         // La rencontre a lieu à l'extrémité atteinte par Rouge, avant que Bleu démarre.
@@ -1709,8 +1725,7 @@ public sealed class EngagementBattleAttachmentTests
         Assert.True(EngagementBattleBuilder.TryBuild(
             field, engagement, out var preparation, out _, engine.Diplomacy));
         engine.Engagements.AttachPreparedTacticalBattle(preparation);
-        var reinforcement = StartReinforcement(engine, origin, destination, red, fuel: 5);
-        EmptyReinforcement(reinforcement);
+        var reinforcement = StartReinforcement(engine, origin, destination, third, fuel: 5);
         double startingFuel = reinforcement.Fuel;
 
         engine.Tick();
@@ -1738,14 +1753,16 @@ public sealed class EngagementBattleAttachmentTests
         var engine = new SimulationEngine();
         var scenario = new EngagementBattleTestScenario(engine: engine);
         scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
-        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
-        EmptyReinforcement(reinforcement);
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
         reinforcement.ReplacePlannedRoute(new[] { scenario.Border });
         var oldRoute = reinforcement.PlannedRoute;
 
-        var exit = new Province(3, "Sortie", TerrainType.Plains, scenario.Red);
-        var next = new Province(4, "Étape suivante", TerrainType.Plains, scenario.Red);
-        var unreachable = new Province(5, "Sans liaison", TerrainType.Plains, scenario.Red);
+        var exit = new Province(3, "Sortie", TerrainType.Plains, third);
+        var next = new Province(4, "Étape suivante", TerrainType.Plains, third);
+        var unreachable = new Province(5, "Sans liaison", TerrainType.Plains, third);
         scenario.Province.ConnectTo(exit);
         exit.ConnectTo(next);
         engine.AddInfrastructureLink(new InfrastructureLink(scenario.Province, exit, InfrastructureType.Road, 1));
@@ -2328,13 +2345,44 @@ public sealed class EngagementBattleAttachmentTests
     public void PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked()
     {
         var engine = new SimulationEngine();
-        var scenario = new EngagementBattleTestScenario(menPerCompany: 100, engine: engine);
-        var built = scenario.System.AttachPreparedTacticalBattle(
-            Prepare(scenario), new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
-        var battle = built.Battle;
-        var orchestrator = RegisteredHour(scenario.System, scenario.Battle).Orchestrator;
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var province = new Province(1, "Champ", TerrainType.Plains, blue);
+        var border = new Province(2, "Voisine", TerrainType.Plains, red);
+        province.ConnectTo(border);
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(province, new[] { new ProvinceNeighborBorder(border.Id, 90, 1) });
+        catalog.SetBorders(border, new[] { new ProvinceNeighborBorder(province.Id, 270, 1) });
+        var cache = new ProvinceBattlefieldGridCache(catalog);
 
-        var first = scenario.First.Battalions[0];
+        var firstDiv = EngagementBattleTestScenario.Formation(province, red, menPerCompany: 100, companiesPerBattalion: 4);
+        // La division bleue garde un second bataillon vivant afin que vider le premier teste
+        // WithdrawalBlocked sans dissoudre la division entière.
+        var secondDiv = new Division("Bleu", province, 100, 100, country: blue,
+            composition: new DivisionComposition(manpower: 500, infantryEquipment: 0, artillery: 0, tanks: 0));
+        var second = new Battalion(1, "B1", BattalionType.Infantry);
+        for (int i = 1; i <= 4; i++)
+            second.AddCompany(new Company(i, $"Bleu-{i}", CompanyType.Infantry, new CompanyComposition(manpower: 100)));
+        var secondAnchor = new Battalion(2, "B2", BattalionType.Infantry);
+        secondAnchor.AddCompany(new Company(5, "Bleu-Anchor", CompanyType.Infantry, new CompanyComposition(manpower: 100)));
+        secondDiv.AddBattalion(second);
+        secondDiv.AddBattalion(secondAnchor);
+        secondDiv.EnableHierarchicalResources();
+
+        engine.DeclareWar(red, blue);
+        engine.AddDivision(firstDiv);
+        engine.AddDivision(secondDiv);
+        engine.Clock.AdvanceOneHour();
+        engine.Engagements.DetectProvinceEngagements(new[] { firstDiv, secondDiv }, currentHour: 1);
+        var engagement = Assert.Single(engine.Engagements.ActiveEngagements);
+        Assert.True(EngagementBattleBuilder.TryBuild(
+            cache.GetOrGenerate(engagement), engagement, out var preparation, out _, engine.Diplomacy));
+        var built = engine.Engagements.AttachPreparedTacticalBattle(
+            preparation!, new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(engine.Engagements, engagement).Orchestrator;
+
+        var first = firstDiv.Battalions[0];
         var units = battle.GetBattalionDeployments(first);
         var reserve = Assert.Single(units, d => d.Role == CompanyDeploymentRole.Reserve);
         var front = units.First(d => d.Role == CompanyDeploymentRole.FrontLine);
@@ -2342,7 +2390,7 @@ public sealed class EngagementBattleAttachmentTests
         reserve.ApplyMovementArrival(front.Sector, CompanyDeploymentRole.FrontLine);
 
         // Un renfort ami vient occuper dynamiquement la case arrière la plus proche de l'origine de repli.
-        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, scenario.Red);
+        var reinforcement = StartReinforcement(engine, border, province, red);
         engine.Tick(); // Admission du renfort + H2
         var blocker = Assert.Single(battle.GetBattalionDeployments(reinforcement.Battalions[0]));
         var rearIds = built.InitialZones!.EnteringRearSectorIds.ToHashSet();
@@ -2354,8 +2402,7 @@ public sealed class EngagementBattleAttachmentTests
         var occupiedRearSector = built.Layout.GetSector(nearestRearCell);
         Relocate(built, blocker, occupiedRearSector);
 
-        // Vider Second pour forcer un refus dans TryWithdrawBattalion -> Blocked.
-        var second = scenario.Second.Battalions[0];
+        // Vider le premier bataillon bleu pour forcer un refus dans TryWithdrawBattalion -> Blocked.
         var secondUnits = battle.GetBattalionDeployments(second);
         var secondReserve = Assert.Single(secondUnits, d => d.Role == CompanyDeploymentRole.Reserve);
         var secondFront = secondUnits.First(d => d.Role == CompanyDeploymentRole.FrontLine);
@@ -2406,13 +2453,6 @@ public sealed class EngagementBattleAttachmentTests
         engine.AddDivision(division);
         Assert.True(division.TryStartMovement(destination, new MovementPlan(hours, fuel)));
         return division;
-    }
-
-    private static Company EmptyReinforcement(Division division)
-    {
-        var company = Assert.Single(division.Battalions[0].Companies);
-        EngagementBattleTestScenario.Empty(company);
-        return company;
     }
 
     private static void AddUnmappedSector(ProvinceBattlefieldLayout layout)

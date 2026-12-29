@@ -20,6 +20,10 @@ public sealed class SimulationEngine
 
     private readonly List<Division> _divisions = new();
 
+    private readonly List<Division> _dissolvedThisTick = new();
+
+    public IReadOnlyList<Division> DissolvedThisTick => _dissolvedThisTick;
+
     public SimulationClock Clock { get; } = new();
 
     public EngagementSystem Engagements { get; }
@@ -41,6 +45,9 @@ public sealed class SimulationEngine
 
     public void AddDivision(Division division)
     {
+        if (division.IsDissolved)
+            return;
+
         if (!_divisions.Contains(division))
         {
             _divisions.Add(division);
@@ -49,6 +56,9 @@ public sealed class SimulationEngine
 
     public void Tick()
     {
+        _dissolvedThisTick.Clear();
+        PurgeDissolvedAndDepletedUnengagedDivisions();
+
         long nextHour = checked(Clock.CurrentHour+1);
         
         
@@ -65,7 +75,10 @@ public sealed class SimulationEngine
 
         Engagements.ProcessEngagements(Clock.CurrentHour, _divisions, SupplyNetwork.Links);
 
+        PurgeDissolvedAndDepletedUnengagedDivisions();
+
         var arrivals = new List<Division>();
+
         foreach (var division in _divisions)
         {
             if (Engagements.ShouldAdvanceDivisionMovement(division))
@@ -451,7 +464,7 @@ public sealed class SimulationEngine
             foreach (var division
                     in engagement.Participants)
             {
-                if (engagement.WasExtractedBeforeEnd(division))
+                if (engagement.WasExtractedBeforeEnd(division) || division.IsDissolved)
                     continue;
 
                 if (division.IsBroken)
@@ -514,6 +527,30 @@ public sealed class SimulationEngine
         }
 
         return started;
+    }
+
+        private void PurgeDissolvedAndDepletedUnengagedDivisions()
+    {
+        bool anyRemoved = false;
+
+        for (int i = 0; i < _divisions.Count; i++)
+        {
+            var division = _divisions[i];
+            if (!division.IsDissolved)
+            {
+                if (division.IsEngaged || !division.HasNoDeployableManpower)
+                    continue;
+
+                Engagements.OnDivisionDissolved(division);
+                division.Dissolve();
+            }
+
+            _dissolvedThisTick.Add(division);
+            anyRemoved = true;
+        }
+
+        if (anyRemoved)
+            _divisions.RemoveAll(division => division.IsDissolved);
     }
 
     private void ProcessRetreatTransitions()

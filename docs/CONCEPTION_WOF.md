@@ -85,6 +85,7 @@ Ces décisions ont été prises par le créateur avec Claude, les 21 et 22 novem
 
 ### Interface
 
+- **[RETENU le 29 décembre 2026] Godot .NET (C#) pour le client graphique de WoF.** La simulation reste indépendante du moteur graphique. Une comparaison avec Stride reste facultative.
 - **[RETENU] La grille hexagonale est invisible.**
     - Le terrain est affiché de façon continue (relief, rivières, routes, localités), à partir des mêmes données que la simulation.
     - Les unités ont des positions continues, sans alignement sur les centres de cases.

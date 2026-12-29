@@ -62,6 +62,29 @@ public sealed class Division
 
     public bool IsBroken { get; private set; }
 
+    public bool IsDissolved { get; private set; }
+
+    internal bool HasNoDeployableManpower
+    {
+        get
+        {
+            if (ResourceMode != DivisionResourceMode.Hierarchical)
+                return false;
+
+            for (int b = 0; b < _battalions.Count; b++)
+            {
+                var companies = _battalions[b].Companies;
+                for (int c = 0; c < companies.Count; c++)
+                {
+                    if (companies[c].Composition is { Manpower.Current: > 0 })
+                        return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
     public bool IsInTransit =>
     Transit != null;
 
@@ -219,8 +242,11 @@ public sealed class Division
         MovementPlan plan,
         bool allowBroken)
     { 
+        if (IsDissolved)
+            return false;
+
         if (IsInTransit)
-        return false;
+            return false;
 
         if (CurrentProvince == null)
             return false;
@@ -362,7 +388,7 @@ public sealed class Division
     internal void JoinEngagement(
     Engagement engagement)
     {   
-        if (IsBroken)
+        if (IsBroken || IsDissolved)
             return;
 
         if (CurrentEngagement != null)
@@ -429,6 +455,26 @@ public sealed class Division
         }
 
         CurrentEngagement = null;
+    }
+
+    internal void Dissolve()
+    {
+        if (IsDissolved)
+            return;
+
+        if (IsEngaged)
+        {
+            throw new InvalidOperationException(
+                "Cannot dissolve a division that is still engaged.");
+        }
+
+        IsDissolved = true;
+        IsBroken = false;
+        RetreatPhase = RetreatPhase.None;
+        PlannedRoute = null;
+        Transit = null;
+        CurrentProvince = null;
+        EnteredFrom = null;
     }
 
     internal void BeginRetreat(

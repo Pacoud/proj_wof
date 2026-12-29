@@ -1,843 +1,1211 @@
-# Itération en cours — Question n° 1, sous-lot Q1a : repli d’entrée sans `NoEntryBorder` (2A) et ouverture bilatérale en guerre triangulaire (3A)
+# Itération en cours — Question n° 1, sous-lot Q1b : dissolution des divisions hiérarchiques à effectif nul (1B)
 
-**Commit de départ :** `2d871c718ec89e4e584a2613ddae3e7d63779a50` (*Fusionner les combats d'une même province en une seule bataille tactique*)  
+**Commit de départ :** `f210913078254434a632c4fe728b004836597b71` (*Permettre le déploiement (divisions) sans bord ami et limiter l'ouverture des combats à deux camps*)  
 **Date :** 19 décembre 2026  
-**Périmètre validé :** Question n° 1 — Sous-lot **Q1a (2A + 3A)** (7 fichiers de production dont 2 adaptations d’une ligne pour les provinces insulaires + 2 fichiers de tests + `Journaux_Dev.md` + documentation).  
-**Suite prévue après commit de Q1a :** Sous-lot **Q1b (1B)** — dissolution des divisions hiérarchiques à effectif nul (`NoCompanies`) et migration de leurs 6 tests d’attente en renfort.
-
-> [!NOTE]
-> Deux adaptations d’une ligne (`EngagementDeploymentPlan.cs` et `EngagementCompanyPlacement.cs`) complètent la liste initiale de 5 fichiers de production afin que le repli niveau 2 sur province insulaire (sans aucune entrée dans `Descriptor.Neighbors`) traverse sans exception `EngagementDeploymentPlan.Compute`, `EngagementCompanyPlacement.Compute`, `EngagementBattleBuilder.TryBuild` et `BuildPrepared`.
+**Périmètre validé :** Question n° 1 — Sous-lot **Q1b (arbitrage 1B)** (3 fichiers de production + 3 fichiers de tests + `Journaux_Dev.md` + documentation). Ce sous-lot clôt définitivement les 3 questions préalables avant **3e.5a**.
 
 ---
 
 ## Règles introduites
 
-1. **Suppression de `NoEntryBorder` et repli déterministe à deux niveaux (`2A`).** Lorsqu’une division entrante n’a ni provenance utilisable ni voisine contrôlée par son pays :
-   - **Niveau 1 (poche encerclée / guerre déclarée sur place) :** repli sur la première voisine réelle connue de la grille par `Province.Id` croissant, même ennemie ou neutre.
-   - **Niveau 2 (province insulaire sans aucune voisine déclarée sur la grille) :** sélection déterministe d’un arc du bord du cadre (`DeterministicRandom.Hash(ProvinceSeed, EntryDrawDomain, StartHour) % 360UL`, ±`EntryHalfAngleDegrees`, repli sur tout le bord du cadre), avec `BattlefieldProvince` dans `EntryProvinces` / `GetEntryProvince` et le relèvement calculé dans `EntryBearings` / `GetEntryBearing`.
-   - `DeploymentZoneRefusal.NoEntryBorder` et `EngagementBattleRefusal.NoEntryBorder` sont retirés.
-2. **Ouverture bilatérale déterministe dans `DetectProvinceEngagements` (`3A`).** Avant `DetermineProvinceBattleRoles` et la création de l’`Engagement`, `SelectBilateralParticipants` retient deux coalitions bipartites sans hostilité interne (graine prioritaire : affrontement arrivée vs stationnaire dans l’ordre contrôleur puis `Country.Id`, sinon contrôleur de la province ou plus petit `Country.Id` et son premier ennemi par `Country.Id` croissant ; puis agrégation de tout pays en paix avec un camp et en guerre contre tous les membres de l’autre). Un pays tiers en guerre contre les deux camps (guerre triangulaire) ou contre aucun reste libre et ouvrira la bataille suivante à la clôture.
-3. **Garde bilatérale en renfort Legacy (`3A`).** Dans `TryAdmitReinforcement`, branche `!_activeTacticalBattles.ContainsKey(engagement)`, `IsHostileToBothActiveSides` exclut tout renfort hostile à deux participants actifs mutuellement ennemis (en mode tactique, `TryPrepareReinforcement` place déjà ce tiers en `ReinforcementWait` via `ParticipantWithoutSide`).
-4. **Protection du contrôle provincial pendant une bataille active (`3A`).** `SimulationEngine.ResolveProvinceControl` sort immédiatement si `Engagements.TryGetActiveBattlefieldEngagement(province, out _)` est vrai : aucune division tierce arrivée libre ou en attente ne peut capturer `Province.Controller` pendant qu’un engagement occupe la province.
+1. **Dissolution d’une division hiérarchique vide (`Division.cs`).** `Division.HasNoDeployableManpower` teste en court-circuit $O(1)$ dès la première compagnie vivante si une division `Hierarchical` n’a plus aucun homme (`Manpower.Current > 0`). `Division.Dissolve()` (idempotente, refuse par exception si `IsEngaged`) marque `IsDissolved = true`, efface `IsBroken`, `RetreatPhase`, `PlannedRoute`, `Transit`, `CurrentProvince` et `EnteredFrom`. Une division dissoute ne peut ni démarrer un mouvement (`TryStartMovementInternal`), ni rejoindre un engagement (`JoinEngagement`), ni être réajoutée à `SimulationEngine.AddDivision`.
+2. **Dissolution en cours de combat et exclusion directe (`EngagementSystem.cs`).** `IsExcludedFromEngagement` (`IsBroken || IsDissolved || HasNoDeployableManpower`) et `IsCombatCapable` unifient les contrôles de détection, de renforts, de capacité et de préparation horaire. Dans `ProcessEngagements` (tactique) et `ProcessEngagementTick` (Legacy), `DissolveOrDeferDepletedParticipants` retire les divisions hiérarchiques tombées à `0` homme : si la bataille continue (`CountCapableCountries > 1`), la division est immédiatement extraite (`LeaveEngagement`, `MarkExtracted`, `Orchestrator.ExtractDivision` en tactique, `ClearReinforcementWait`) et dissoute tout en restant dans `Engagement.Participants` pour le `BattleReport` final ; sinon `ResolveEngagementIfPossible` clôt immédiatement l’engagement puis `FinalizeDissolvedParticipants` dissout les participants épuisés. `OnDivisionDissolved` nettoie une éventuelle `ReinforcementWait`.
+3. **Purge du moteur et exposition par tick (`SimulationEngine.cs`).** `SimulationEngine.DissolvedThisTick` expose dans l’ordre déterministe de `_divisions` les divisions dissoutes sur le tick courant. `PurgeDissolvedAndDepletedUnengagedDivisions()` s’exécute avant `PrepareTacticalHours` (pour purger les divisions vidées hors combat avant toute validation de retraite ou mouvement) et juste après `ProcessEngagements` (pour retirer de `_divisions` les divisions dissoutes en combat). `ProcessEndedEngagements` ignore les divisions dissoutes.
+4. **Gardes pures conservées.** Les divisions en mode `Legacy` ne sont pas dissoutes ; `EngagementBattleRefusal.NoCompanies` et `EngagementReinforcementRefusal.NoCompanies` restent en place dans le constructeur pur `EngagementBattleBuilder` comme gardes défensives sur appels directs.
 
 ---
 
-## 1. `src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementDeploymentZones.cs`
+## 1. `src/WoF.Simulation/Military/Division.cs`
 
-### 1a — Retirer `NoEntryBorder` de `DeploymentZoneRefusal`
+### 1a — Ajouter `IsDissolved` et `HasNoDeployableManpower`
 
-**Emplacement :** lignes 17–23 avant saisie — **supprimer** les lignes `NoEntryBorder` et son commentaire XML :
-
-```csharp
-    MissingSide,
-
-    /// <summary>L'étendue retenue n'atteint pas la bande du front de l'autre camp.</summary>
-    BattlefieldTooShallow,
-```
-
-### 1b — Ajouter le domaine de tirage `EntryDrawDomain`
-
-**Emplacement :** juste après `FacingDrawDomain` (ligne 72 avant saisie) :
+**Emplacement :** juste après `public bool IsBroken { get; private set; }` (ligne 63 avant saisie) :
 
 ```csharp
-    // Domaine du tirage du camp qui fait face, quand aucun participant ne contrôle la province.
-    private const long FacingDrawDomain = 0x46414345; // « FACE »
+    public bool IsBroken { get; private set; }
 
-    // Domaine du tirage du relèvement d'entrée de repli sur une province insulaire sans voisinage.
-    private const long EntryDrawDomain = 0x454E5452; // « ENTR »
-```
+    public bool IsDissolved { get; private set; }
 
-### 1c — Exposer `EntryBearings` et `GetEntryBearing`
-
-**Emplacement :** juste après `public IReadOnlyList<Province> EntryProvinces { get; }` (ligne 80 avant saisie) :
-
-```csharp
-    /// <summary>Provinces des bords d'entrée retenus, dans l'ordre des participants.</summary>
-    public IReadOnlyList<Province> EntryProvinces { get; }
-
-    /// <summary>Relèvements en degrés des entrées retenues, alignés sur EntryProvinces.</summary>
-    internal IReadOnlyList<double> EntryBearings { get; }
-
-    /// <summary>Relèvement en degrés d'une entrée retenue, aligné sur EntryProvinces.</summary>
-    internal double GetEntryBearing(Province entry)
+    internal bool HasNoDeployableManpower
     {
-        for (int i = 0; i < EntryProvinces.Count; i++)
+        get
         {
-            if (ReferenceEquals(EntryProvinces[i], entry))
-                return EntryBearings[i];
-        }
+            if (ResourceMode != DivisionResourceMode.Hierarchical)
+                return false;
 
-        throw new ArgumentOutOfRangeException(nameof(entry));
-    }
-```
-
-### 1d — Ajouter `entryBearings` au constructeur privé et actualiser le résumé XML de `GetEntryProvince`
-
-**Emplacement :** constructeur privé (lignes 95–131 avant saisie) :
-
-```csharp
-    private EngagementDeploymentZones(
-        ProvinceBattlefieldGrid field,
-        IReadOnlyList<Province> entryProvinces,
-        IReadOnlyList<double> entryBearings,
-        Dictionary<Division, Province> entryByDivision,
-        IReadOnlyList<Division> entering,
-        IReadOnlyList<Division> facing,
-        Dictionary<int, int> bandBySector,
-        int[] battlefield,
-        int[] enteringRear,
-        int[] enteringFront,
-        int[] facingFront,
-        int[] facingRear)
-    {
-        Field = field;
-        EntryProvinces = entryProvinces;
-        EntryBearings = entryBearings;
-        _entryByDivision = entryByDivision;
-        EnteringDivisions = entering;
-        FacingDivisions = facing;
-        _bandBySector = bandBySector;
-        BattlefieldSectorIds = Array.AsReadOnly(battlefield);
-        EnteringRearSectorIds = Array.AsReadOnly(enteringRear);
-        EnteringFrontSectorIds = Array.AsReadOnly(enteringFront);
-        FacingFrontSectorIds = Array.AsReadOnly(facingFront);
-        FacingRearSectorIds = Array.AsReadOnly(facingRear);
-    }
-```
-
-Et sur `GetEntryProvince` (lignes 127–131 avant saisie) :
-
-```csharp
-    /// <summary>
-    /// Province du bord par lequel entre une division du camp entrant : sa provenance,
-    /// la voisine de repli retenue, ou la province du champ elle-même sur une île sans voisinage.
-    /// Nulle si elle n'a aucun bord retenu.
-    /// </summary>
-    public Province? GetEntryProvince(Division division) =>
-        _entryByDivision.TryGetValue(division, out var province) ? province : null;
-```
-
-### 1e — Repli niveau 1 (poche encerclée) et repli niveau 2 (province insulaire) dans `TryCompute`
-
-**Emplacement :** dans `TryCompute`, juste après le bloc `if (sectors.Length == 0)` de la voisine contrôlée par le pays (ligne 210 avant saisie) :
-
-```csharp
-            if (sectors.Length == 0)
+            for (int b = 0; b < _battalions.Count; b++)
             {
-                // Repli niveau 1 (poche encerclée / guerre sur place sans voisine amie) :
-                // première voisine réelle connue de la grille par identifiant croissant.
-                province = engagement.BattlefieldProvince.Neighbours
-                    .OrderBy(n => n.Id)
-                    .FirstOrDefault(n => BorderSectors(n, out _).Length > 0);
-                sectors = BorderSectors(province, out bearing);
-            }
-```
-
-Puis **remplacer** le bloc `if (startSectors.Count == 0)` (lignes 225–229 avant saisie, qui renvoyait `NoEntryBorder`) par :
-
-```csharp
-        if (startSectors.Count == 0)
-        {
-            // Repli niveau 2 (province insulaire sans aucune voisine déclarée sur la grille) :
-            // choisir de façon déterministe un arc du bord du cadre.
-            ulong draw = DeterministicRandom.Hash(
-                grid.Descriptor.ProvinceSeed, EntryDrawDomain, engagement.StartHour);
-            double fallbackBearing = draw % 360UL;
-
-            for (int cell = 0; cell < grid.CellCount; cell++)
-            {
-                if (!grid.IsFrameBoundary(cell))
-                    continue;
-
-                if (AngularGap(BearingOf(grid, cell), fallbackBearing) <= EntryHalfAngleDegrees)
-                    startSectors.Add(partition.GetSectorOfCell(cell).Id);
-            }
-
-            if (startSectors.Count == 0)
-            {
-                for (int cell = 0; cell < grid.CellCount; cell++)
+                var companies = _battalions[b].Companies;
+                for (int c = 0; c < companies.Count; c++)
                 {
-                    if (grid.IsFrameBoundary(cell))
-                        startSectors.Add(partition.GetSectorOfCell(cell).Id);
+                    if (companies[c].Composition is { Manpower.Current: > 0 })
+                        return false;
                 }
             }
 
-            entries.Add(engagement.BattlefieldProvince);
-            entryBearings.Add(fallbackBearing);
-
-            foreach (var division in entering)
-                entryByDivision[division] = engagement.BattlefieldProvince;
+            return true;
         }
+    }
 ```
 
-### 1f — Passer `entryBearings.AsReadOnly()` à la construction
+### 1b — Garde dans `TryStartMovementInternal`
 
-**Emplacement :** fin de `TryCompute` (ligne 293 avant saisie) :
+**Emplacement :** début de `TryStartMovementInternal` (ligne 221 avant saisie), avant `if (IsInTransit)` :
 
 ```csharp
-        zones = new EngagementDeploymentZones(
-            field,
-            entries.AsReadOnly(),
-            entryBearings.AsReadOnly(),
-            entryByDivision,
-            Array.AsReadOnly(entering),
+        if (IsDissolved)
+            return false;
+
+        if (IsInTransit)
 ```
 
----
+### 1c — Garde dans `JoinEngagement`
 
-## 2. `src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementDeploymentPlan.cs`
-
-### 2a — Consommer `zones.EntryBearings` dans `Builder`
-
-**Emplacement :** constructeur `Builder(EngagementDeploymentZones zones, DeploymentPlanOptions options)` (lignes 279–283 avant saisie) — **remplacer** la lecture de `Descriptor.Neighbors` par :
+**Emplacement :** début de `JoinEngagement` (ligne 365 avant saisie) — **remplacer** `if (IsBroken)` par :
 
 ```csharp
-            // 3c fournit les relèvements alignés sur EntryProvinces (y compris en repli insulaire).
-            _entryBearings = zones.EntryBearings.ToArray();
-```
-
----
-
-## 3. `src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementCompanyPlacement.cs`
-
-### 3a — Consommer `zones.GetEntryBearing`
-
-**Emplacement :** dans `Compute`, boucle `foreach (var (sectors, row, members) in groups)` (lignes 149–150 avant saisie) — **remplacer** `grid.Descriptor.Neighbors.First(...).BearingDegrees` par :
-
-```csharp
-            var first = members[0].Battalion;
-            bool entering = first.Side == DeploymentSide.Entering;
-            double entryBearing = zones.GetEntryBearing(first.Entry);
-```
-
----
-
-## 4. `src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementBattlePreparation.cs`
-
-### 4a — Retirer `NoEntryBorder` de `EngagementBattleRefusal`
-
-**Emplacement :** lignes 6–15 avant saisie — **supprimer** la ligne `NoEntryBorder,` :
-
-```csharp
-public enum EngagementBattleRefusal
-{
-    None,
-    MissingSide,
-    BattlefieldTooShallow,
-    ParticipantWithoutSide,
-    LegacyResources,
-    NoCompanies,
-}
-```
-
----
-
-## 5. `src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementBattleBuilder.cs`
-
-### 5a — Retirer la branche `NoEntryBorder` du `switch` dans `TryBuild`
-
-**Emplacement :** lignes 59–65 avant saisie — **supprimer** `DeploymentZoneRefusal.NoEntryBorder => EngagementBattleRefusal.NoEntryBorder,` :
-
-```csharp
-            refusal = zoneRefusal switch
-            {
-                DeploymentZoneRefusal.MissingSide => EngagementBattleRefusal.MissingSide,
-                DeploymentZoneRefusal.BattlefieldTooShallow => EngagementBattleRefusal.BattlefieldTooShallow,
-                DeploymentZoneRefusal.ParticipantWithoutSide => EngagementBattleRefusal.ParticipantWithoutSide,
-                _ => throw new InvalidOperationException($"Unexpected zone refusal: {zoneRefusal}."),
-            };
-```
-
----
-
-## 6. `src/WoF.Simulation/Military/Combat/EngagementSystem.cs`
-
-### 6a — Filtrage bilatéral à l’ouverture dans `DetectProvinceEngagements`
-
-**Emplacement :** lignes 250–256 avant saisie (juste avant `DetermineProvinceBattleRoles`) :
-
-```csharp
-            if (involved.Count < 2)
-                continue;
-
-            involved = SelectBilateralParticipants(
-                province,
-                involved,
-                arrivalSet
-            );
-
-            if (involved.Count < 2)
-                continue;
-
-            var roles = DetermineProvinceBattleRoles(
-                involved,
-                arrivalSet
-            );
-```
-
-### 6b — Garde bilatérale en mode Legacy dans `TryAdmitReinforcement`
-
-**Emplacement :** lignes 383–388 avant saisie (branche `!_activeTacticalBattles.ContainsKey(engagement)`) :
-
-```csharp
-        if (!_activeTacticalBattles.ContainsKey(engagement))
-        {
-            if (IsHostileToBothActiveSides(engagement, candidate))
-                return;
-
-            SynchronizeReinforcementAtContact(engagement, candidate);
-            engagement.AddParticipant(candidate, currentHour, role);
+        if (IsBroken || IsDissolved)
             return;
-        }
 ```
 
-### 6c — Ajouter `IsHostileToBothActiveSides` et `SelectBilateralParticipants`
+### 1d — Ajouter `Dissolve()`
 
-**Emplacement :** juste après `HasHostileParticipant` (ligne 461 avant saisie) :
+**Emplacement :** juste après `LeaveEngagement` (ligne 432 avant saisie) :
 
 ```csharp
+    internal void Dissolve()
+    {
+        if (IsDissolved)
+            return;
+
+        if (IsEngaged)
+        {
+            throw new InvalidOperationException(
+                "Cannot dissolve a division that is still engaged.");
+        }
+
+        IsDissolved = true;
+        IsBroken = false;
+        RetreatPhase = RetreatPhase.None;
+        PlannedRoute = null;
+        Transit = null;
+        CurrentProvince = null;
+        EnteredFrom = null;
+    }
+```
+
+---
+
+## 2. `src/WoF.Simulation/Military/Combat/EngagementSystem.cs`
+
+### 2a — Exclure les divisions dissoutes ou vides dans les détections et renforts
+
+Effectuer ces remplacements ciblés de `!*.IsBroken` / `*.IsBroken` par `IsExcludedFromEngagement(...)` :
+
+- **Ligne 181** (`DetectProvinceEngagements`, `stationedDivisions`) :
+  `&& !division.IsBroken` → `&& !IsExcludedFromEngagement(division)`
+- **Ligne 208** (`DetectProvinceEngagements`, `hasHostileStationed`) :
+  `&& !candidate.IsBroken` → `&& !IsExcludedFromEngagement(candidate)`
+- **Ligne 355** (`AddReinforcementsToProvinceEngagement`) :
+  `if (candidate.IsEngaged || candidate.IsBroken || candidate.IsRetreating` → `if (candidate.IsEngaged || IsExcludedFromEngagement(candidate) || candidate.IsRetreating`
+- **Ligne 601** (`TryGetValidReinforcementWait`) :
+  `&& !division.IsBroken` → `&& !IsExcludedFromEngagement(division)`
+- **Ligne 655** (`AddReinforcementsToTransitEngagements`, filtre `candidate`) :
+  `|| candidate.IsBroken)` → `|| IsExcludedFromEngagement(candidate))`
+- **Ligne 692** (`AddReinforcementsToTransitEngagements`, `facesEnemy` Legacy) :
+  `!participant.IsBroken && AreHostile(candidate, participant));` → `!IsExcludedFromEngagement(participant) && AreHostile(candidate, participant));`
+- **Ligne 729** (`DetectTransitEngagements`, `candidates`) :
+  `&& !division.IsBroken` → `&& !IsExcludedFromEngagement(division)`
+- **Ligne 899** (`AdmitTransitDivisionIntoProvinceBattle`) :
+  `if (division.IsEngaged || division.IsBroken || division.IsRetreating || division.Transit is null)` → `if (division.IsEngaged || IsExcludedFromEngagement(division) || division.IsRetreating || division.Transit is null)`
+
+### 2b — Ajouter `IsExcludedFromEngagement`, `IsCombatCapable` et les utiliser dans `HasHostileParticipant` / `IsHostileToBothActiveSides`
+
+**Emplacement :** lignes 468–481 avant saisie — **remplacer** le début de `HasHostileParticipant` et `IsHostileToBothActiveSides` par :
+
+```csharp
+    private static bool IsExcludedFromEngagement(Division division) =>
+        division.IsBroken
+        || division.IsDissolved
+        || division.HasNoDeployableManpower;
+
+    private static bool IsCombatCapable(Division division) =>
+        !IsExcludedFromEngagement(division)
+        && division.Country is not null;
+
+    private bool HasHostileParticipant(Engagement engagement, Division candidate) =>
+        engagement.Participants.Any(participant =>
+            !IsExcludedFromEngagement(participant)
+            && ReferenceEquals(participant.CurrentEngagement, engagement)
+            && AreHostile(candidate, participant));
+
     private bool IsHostileToBothActiveSides(Engagement engagement, Division candidate)
     {
         var hostileActive = engagement.Participants
             .Where(participant =>
-                !participant.IsBroken
+                !IsExcludedFromEngagement(participant)
                 && ReferenceEquals(participant.CurrentEngagement, engagement)
                 && AreHostile(candidate, participant))
             .ToArray();
+```
 
-        for (int i = 0; i < hostileActive.Length; i++)
+### 2c — Ajouter `OnDivisionDissolved`
+
+**Emplacement :** juste après `ClearReinforcementWait` (ligne 630 avant saisie) :
+
+```csharp
+    internal void ClearReinforcementWait(Division division) =>
+        _reinforcementWaits.Remove(division);
+
+    internal void OnDivisionDissolved(Division division) =>
+        ClearReinforcementWait(division);
+```
+
+### 2d — Dissolution des participants épuisés dans `ProcessEngagements` et `ProcessEngagementTick`
+
+**Emplacement 1 :** branche tactique de `ProcessEngagements` (lignes 1012–1030 avant saisie) :
+
+```csharp
+            ApplyTacticalBattlefieldControl(engagement);
+
+            var depleted = DissolveOrDeferDepletedParticipants(
+                engagement,
+                participants,
+                isTactical: true);
+
+            ApplyValidatedTacticalDepartures(
+                engagement,
+                participants,
+                currentHour,
+                divisions,
+                infrastructureLinks);
+
+            // Conserver le traitement operationnel
+            // de fin de bataille : vainqueur,
+            // historique et liberation des divisions.
+            ResolveEngagementIfPossible(
+                engagement,
+                participants,
+                currentHour);
+
+            FinalizeDissolvedParticipants(depleted);
+
+            continue;
+```
+
+**Emplacement 2 :** garde `if (participants.Count < 2)` de `ProcessEngagementTick` (lignes 1110–1119 avant saisie) :
+
+```csharp
+        if (participants.Count < 2)
         {
-            for (int j = i + 1; j < hostileActive.Length; j++)
-            {
-                if (AreHostile(hostileActive[i], hostileActive[j]))
-                    return true;
-            }
-        }
+            var depletedSingle = DissolveOrDeferDepletedParticipants(
+                engagement,
+                participants,
+                isTactical: false);
 
-        return false;
+            ResolveEngagementIfPossible(
+                engagement,
+                participants,
+                currentHour
+            );
+
+            FinalizeDissolvedParticipants(depletedSingle);
+
+            return;
+        }
+```
+
+**Emplacement 3 :** Phase 4 de `ProcessEngagementTick` (lignes 1370–1377 avant saisie) :
+
+```csharp
+    // =========================================================
+    // PHASE 4
+    // Vérification de la fin éventuelle de l'engagement.
+    // =========================================================
+
+        var depleted = DissolveOrDeferDepletedParticipants(
+            engagement,
+            participants,
+            isTactical: false);
+
+        ResolveEngagementIfPossible(
+            engagement,
+            participants,
+            currentHour
+        );
+
+        FinalizeDissolvedParticipants(depleted);
     }
+```
 
-    private List<Division> SelectBilateralParticipants(
-        Province province,
-        List<Division> involved,
-        IReadOnlySet<Division> arrivals)
+### 2e — Ajouter `DissolveOrDeferDepletedParticipants`, `FinalizeDissolvedParticipants` et unifier `CountCapableCountries` / `ResolveEngagementIfPossible`
+
+**Emplacement :** juste avant `CountCapableCountries` (lignes 1652–1680 avant saisie) :
+
+```csharp
+    private List<Division>? DissolveOrDeferDepletedParticipants(
+        Engagement engagement,
+        List<Division> participants,
+        bool isTactical)
     {
-        Country? seedA = null;
-        Country? seedB = null;
+        List<Division>? depleted = null;
 
-        // 1. Si un affrontement arrivée vs unité stationnaire existe, ouvrir sur cette paire
-        //    dans un ordre déterministe (contrôleur de province prioritaire en défense, puis Country.Id).
-        var arrivingCountries = involved
-            .Where(d => arrivals.Contains(d) && d.Country is not null)
-            .Select(d => d.Country!)
-            .DistinctBy(c => c.Id)
-            .OrderBy(c => c.Id)
-            .ToArray();
-
-        int? controllerId = province.Controller?.Id;
-        var stationaryCountries = involved
-            .Where(d => !arrivals.Contains(d) && d.Country is not null)
-            .Select(d => d.Country!)
-            .DistinctBy(c => c.Id)
-            .OrderBy(c => c.Id == controllerId ? 0 : 1)
-            .ThenBy(c => c.Id)
-            .ToArray();
-
-        foreach (var stationary in stationaryCountries)
+        for (int i = participants.Count - 1; i >= 0; i--)
         {
-            var hostileArriving = arrivingCountries.FirstOrDefault(
-                arriving => _diplomacy.AreAtWar(arriving, stationary));
-
-            if (hostileArriving is not null)
-            {
-                seedA = hostileArriving;
-                seedB = stationary;
-                break;
-            }
-        }
-
-        // 2. Sinon (guerre sur place ou arrivées simultanées), ouvrir sur le contrôleur
-        //    s'il participe avec un ennemi présent, sinon sur la plus petite paire d'identifiants.
-        var allCountries = involved
-            .Where(d => d.Country is not null)
-            .Select(d => d.Country!)
-            .DistinctBy(c => c.Id)
-            .OrderBy(c => c.Id)
-            .ToArray();
-
-        if (seedA is null || seedB is null)
-        {
-            var orderedSeeds = allCountries
-                .OrderBy(c => c.Id == controllerId ? 0 : 1)
-                .ThenBy(c => c.Id)
-                .ToArray();
-
-            foreach (var first in orderedSeeds)
-            {
-                var enemy = allCountries.FirstOrDefault(
-                    other => other.Id != first.Id && _diplomacy.AreAtWar(first, other));
-
-                if (enemy is not null)
-                {
-                    seedA = first;
-                    seedB = enemy;
-                    break;
-                }
-            }
-        }
-
-        if (seedA is null || seedB is null)
-            return new List<Division>();
-
-        // 3. Agréger deux coalitions bipartites sans hostilité interne :
-        //    un tiers en guerre contre les deux camps (guerre triangulaire) ou contre aucun
-        //    reste hors de cet engagement et attendra son tour.
-        var sideA = new List<Country> { seedA };
-        var sideB = new List<Country> { seedB };
-
-        foreach (var country in allCountries)
-        {
-            if (country.Id == seedA.Id || country.Id == seedB.Id)
+            var candidate = participants[i];
+            if (!candidate.HasNoDeployableManpower)
                 continue;
 
-            bool hostileToAnyA = sideA.Any(a => _diplomacy.AreAtWar(country, a));
-            bool hostileToAllA = sideA.All(a => _diplomacy.AreAtWar(country, a));
-            bool hostileToAnyB = sideB.Any(b => _diplomacy.AreAtWar(country, b));
-            bool hostileToAllB = sideB.All(b => _diplomacy.AreAtWar(country, b));
-
-            if (!hostileToAnyA && hostileToAllB)
-                sideA.Add(country);
-            else if (!hostileToAnyB && hostileToAllA)
-                sideB.Add(country);
+            depleted ??= new List<Division>();
+            depleted.Add(candidate);
+            participants.RemoveAt(i);
         }
 
-        var selectedIds = new HashSet<int>(sideA.Select(c => c.Id).Concat(sideB.Select(c => c.Id)));
-        return involved
-            .Where(division => division.Country is not null && selectedIds.Contains(division.Country.Id))
-            .ToList();
+        if (depleted is null)
+            return null;
+
+        bool battleContinues = CountCapableCountries(participants) > 1;
+        if (!battleContinues)
+            return depleted;
+
+        _hourlyTacticalRegistrations.TryGetValue(engagement, out var registration);
+        for (int i = 0; i < depleted.Count; i++)
+        {
+            var unit = depleted[i];
+            unit.LeaveEngagement(engagement);
+            engagement.MarkExtracted(unit);
+            if (isTactical)
+                registration?.Orchestrator.ExtractDivision(unit);
+            ClearReinforcementWait(unit);
+            unit.Dissolve();
+        }
+
+        return depleted;
     }
-```
 
----
-
-## 7. `src/WoF.Simulation/Core/SimulationEngine.cs`
-
-### 7a — Garde de bataille active dans `ResolveProvinceControl`
-
-**Emplacement :** dans `ResolveProvinceControl`, juste après `Province province = division.CurrentProvince;` (ligne 351 avant saisie) :
-
-```csharp
-        Province province =
-            division.CurrentProvince;
-
-        if (Engagements.TryGetActiveBattlefieldEngagement(province, out _))
+    private void FinalizeDissolvedParticipants(List<Division>? depleted)
+    {
+        if (depleted is null)
             return;
 
-        Country? controller =
-            province.Controller;
-```
+        for (int i = 0; i < depleted.Count; i++)
+        {
+            var unit = depleted[i];
+            if (unit.IsDissolved)
+                continue;
 
----
-
-## 8. `tests/WoF.Simulation.Tests/Combat/Tactical/Deployment/EngagementDeploymentZonesTests.cs`
-
-### 8a — Migrer `EntryBorderWithoutGrandSectorOnTheGridIsIgnoredThenRefused`
-
-**Emplacement :** lignes 283–305 avant saisie — **remplacer** toute la méthode par :
-
-```csharp
-    [Fact]
-    public void EntryBorderWithoutGrandSectorOnTheGridFallsBackToKnownNeighbor()
-    {
-        // P touche E et C, mais sa grille ne connaît que le bord de E.
-        var p = new Province(1, "P", TerrainType.Plains, Blue);
-        var e = new Province(2, "E");
-        var c = new Province(3, "C");
-        p.ConnectTo(e);
-        p.ConnectTo(c);
-        var grid = ProvinceTerrainGenerator.Generate(new ProvinceTerrainDescriptor(p.Id, Seed,
-            TerrainType.Plains, new[] { new ProvinceNeighborBorder(e.Id, 90, 1) }));
-        var field = new ProvinceBattlefieldGrid(p, grid, GrandSectorPartition.Build(grid));
-        Assert.Empty(grid.GetBorderCells(c.Id));
-
-        var rc = Arrive(c, p, "RC");
-        var onlyC = Provincial(p, rc);
-        var fallback = Compute(field, onlyC);
-        Assert.Equal(new[] { e }, fallback.EntryProvinces);
-        Assert.Same(e, fallback.GetEntryProvince(rc));
-
-        var both = Compute(field, Provincial(p, Arrive(c, p, "RC"), Arrive(e, p, "RE")));
-        Assert.Equal(new[] { e }, both.EntryProvinces);
-        Assert.Equal(2, both.EnteringDivisions.Count);
-    }
-```
-
-### 8b — Migrer la fin de `DivisionPlacedAtScenarioStartEntersByTheFirstNeighbourItsCountryControls` et ajouter le test insulaire
-
-**Emplacement :** lignes 398–404 avant saisie — **remplacer** le bloc `// Sans voisine contrôlée par son pays, aucun bord : refus.` jusqu’à l’accolade fermante de la méthode par :
-
-```csharp
-        // Sans voisine contrôlée par son pays (poche encerclée) : repli niveau 1 sur la première
-        // voisine réelle de la grille par identifiant croissant, indépendamment de l'ordre d'ajout.
-        var q = new Province(10, "Q", TerrainType.Plains, Blue);
-        var high = new Province(20, "High", TerrainType.Plains, Blue);
-        var low = new Province(12, "Low", TerrainType.Plains, Blue);
-        q.ConnectTo(high);
-        q.ConnectTo(low);
-        var encircledGrid = ProvinceTerrainGenerator.Generate(new ProvinceTerrainDescriptor(q.Id, Seed,
-            TerrainType.Plains,
-            new[]
-            {
-                new ProvinceNeighborBorder(high.Id, 90, 1),
-                new ProvinceNeighborBorder(low.Id, 270, 2),
-            }));
-        var encircledField = new ProvinceBattlefieldGrid(q, encircledGrid, GrandSectorPartition.Build(encircledGrid));
-        var encircledRed = new Division("R", q, 100, 100, country: Red);
-        var encircledBlue = new Division("B", q, 100, 100, country: Blue);
-        var alone = Detected(new[] { encircledRed, encircledBlue }, Array.Empty<Division>(), (Red, Blue));
-
-        var encircledZones = Compute(encircledField, alone);
-        Assert.Equal(new[] { low }, encircledZones.EntryProvinces);
-        Assert.Same(low, encircledZones.GetEntryProvince(encircledRed));
-        Assert.Equal(270, encircledZones.EntryBearings[0]);
+            ClearReinforcementWait(unit);
+            unit.Dissolve();
+        }
     }
 
-    [Fact]
-    public void IsolatedIslandWithoutNeighborsUsesDeterministicFrameBoundaryEntry()
+    private static int CountCapableCountries(IEnumerable<Division> divisions)
     {
-        // Repli niveau 2 : province insulaire sans aucune voisine déclarée sur la grille.
-        var island = new Province(30, "Ile", TerrainType.Plains, Blue);
-        var grid = ProvinceTerrainGenerator.Generate(new ProvinceTerrainDescriptor(
-            island.Id, Seed, TerrainType.Plains, Array.Empty<ProvinceNeighborBorder>()));
-        var field = new ProvinceBattlefieldGrid(island, grid, GrandSectorPartition.Build(grid));
-
-        static Division WithBattalion(string name, Province province, Country country)
-        {
-            var division = new Division(name, province, 100, 100, country: country);
-            var battalion = new Battalion(1, $"{name}-B1", BattalionType.Infantry);
-            battalion.AddCompany(new Company(1, $"{name}-C1", CompanyType.Infantry));
-            battalion.AddCompany(new Company(2, $"{name}-C2", CompanyType.Infantry));
-            division.AddBattalion(battalion);
-            return division;
-        }
-
-        EngagementDeploymentZones RunAt(long hour)
-        {
-            var red = WithBattalion("R", island, Red);
-            var blue = WithBattalion("B", island, Blue);
-            var battle = new Engagement(1, hour, island);
-            battle.AddParticipant(red, hour);
-            battle.AddParticipant(blue, hour);
-            var zones = Compute(field, battle);
-            Assert.Equal(new[] { island }, zones.EntryProvinces);
-            Assert.Same(island, zones.GetEntryProvince(red));
-            Assert.Single(zones.EntryBearings);
-            Assert.InRange(zones.EntryBearings[0], 0, 359);
-
-            // Le plan et le placement des compagnies consomment les relèvements calculés sans voisinage.
-            var plan = EngagementDeploymentPlan.Compute(zones, battle);
-            var placement = EngagementCompanyPlacement.Compute(plan);
-            Assert.Equal(4, placement.Companies.Count);
-            Assert.All(plan.Battalions, assignment => Assert.Same(island, assignment.Entry));
-            return zones;
-        }
-
-        var first = RunAt(hour: 7);
-        var second = RunAt(hour: 7);
-        Assert.Equal(first.EntryBearings[0], second.EntryBearings[0]);
-        Assert.Equal(first.EnteringRearSectorIds, second.EnteringRearSectorIds);
-        Assert.Equal(first.FacingRearSectorIds, second.FacingRearSectorIds);
-
-        // Le tirage dépend de l'heure de début (pas une constante fixe).
-        var distinctBearings = Enumerable.Range(0, 12)
-            .Select(h => RunAt(h).EntryBearings[0])
+        return divisions
+            .Where(IsCombatCapable)
+            .Select(d => d.Country!.Id)
             .Distinct()
-            .ToArray();
-        Assert.True(distinctBearings.Length > 1);
+            .Take(2)
+            .Count();
+    }
+
+    private void ResolveEngagementIfPossible(
+    Engagement engagement,
+    IReadOnlyCollection<Division> participants,
+    long currentHour)
+    {
+        var combatCapableCountries =
+            participants
+                .Where(IsCombatCapable)
+                .Select(
+                    division =>
+                        division.Country!
+                )
+```
+
+### 2f — Unifier `ValidateTacticalHour` et `PrepareTacticalHours` avec `CountCapableCountries`
+
+- **Ligne 2499** (`ValidateTacticalHour`) — **remplacer** le calcul `participants.Where(...).Count();` par :
+  ```csharp
+        int capableCountries = CountCapableCountries(participants);
+  ```
+- **Ligne 2618** (`PrepareTacticalHours`) — **remplacer** le calcul `engagement.Participants.Where(...).Count();` par :
+  ```csharp
+            int capableCountries = CountCapableCountries(
+                engagement.Participants.Where(d => ReferenceEquals(d.CurrentEngagement, engagement)));
+  ```
+
+---
+
+## 3. `src/WoF.Simulation/Core/SimulationEngine.cs`
+
+### 3a — Exposer `DissolvedThisTick`
+
+**Emplacement :** juste après `private readonly List<Division> _divisions = new();` (ligne 21 avant saisie) :
+
+```csharp
+    private readonly List<Division> _divisions = new();
+
+    private readonly List<Division> _dissolvedThisTick = new();
+
+    public IReadOnlyList<Division> DissolvedThisTick => _dissolvedThisTick;
+```
+
+### 3b — Garde dans `AddDivision` et purges dans `Tick()`
+
+**Emplacement :** lignes 42–70 avant saisie :
+
+```csharp
+    public void AddDivision(Division division)
+    {
+        if (division.IsDissolved)
+            return;
+
+        if (!_divisions.Contains(division))
+        {
+            _divisions.Add(division);
+        }
+    }
+
+    public void Tick()
+    {
+        _dissolvedThisTick.Clear();
+        PurgeDissolvedAndDepletedUnengagedDivisions();
+
+        long nextHour = checked(Clock.CurrentHour+1);
+```
+
+Et juste après `Engagements.ProcessEngagements(Clock.CurrentHour, _divisions, SupplyNetwork.Links);` (ligne 66 avant saisie) :
+
+```csharp
+        Engagements.ProcessEngagements(Clock.CurrentHour, _divisions, SupplyNetwork.Links);
+
+        PurgeDissolvedAndDepletedUnengagedDivisions();
+
+        var arrivals = new List<Division>();
+```
+
+### 3c — Ignorer les divisions dissoutes dans `ProcessEndedEngagements`
+
+**Emplacement :** ligne 454 avant saisie — **remplacer** `if (engagement.WasExtractedBeforeEnd(division))` par :
+
+```csharp
+                if (engagement.WasExtractedBeforeEnd(division) || division.IsDissolved)
+                    continue;
+```
+
+### 3d — Ajouter `PurgeDissolvedAndDepletedUnengagedDivisions`
+
+**Emplacement :** juste avant `private void ProcessRetreatTransitions()` (ligne 519 avant saisie) :
+
+```csharp
+    private void PurgeDissolvedAndDepletedUnengagedDivisions()
+    {
+        bool anyRemoved = false;
+
+        for (int i = 0; i < _divisions.Count; i++)
+        {
+            var division = _divisions[i];
+            if (!division.IsDissolved)
+            {
+                if (division.IsEngaged || !division.HasNoDeployableManpower)
+                    continue;
+
+                Engagements.OnDivisionDissolved(division);
+                division.Dissolve();
+            }
+
+            _dissolvedThisTick.Add(division);
+            anyRemoved = true;
+        }
+
+        if (anyRemoved)
+            _divisions.RemoveAll(division => division.IsDissolved);
     }
 ```
 
 ---
 
-## 9. `tests/WoF.Simulation.Tests/Combat/Tactical/Deployment/EngagementBattlePreparationTests.cs`
+## 4. `tests/WoF.Simulation.Tests/Combat/Tactical/Deployment/EngagementBattleAttachmentTests.cs`
 
-### 9a — Ajouter les directives `using` en tête de fichier
+### 4a — Ajouter `using WoF.Simulation.Military.Composition;`
 
-**Emplacement :** ligne 1 avant saisie :
+**Emplacement :** ligne 7 avant saisie (juste après `using WoF.Simulation.Military.Combat.Tactical;`).
+
+### 4b — Migrer `DeployedDivisionAtZeroPersonnelStillCompletesNextTick`
+
+**Emplacement :** lignes 1247–1278 avant saisie — **remplacer** toute la méthode par :
+
+```csharp
+    [Fact]
+    public void DeployedDivisionAtZeroPersonnelDissolvesAndClosesBattleWithWinner()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 8, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var battalion = scenario.First.Battalions[0];
+        engine.Tick();
+        long hour = engine.Clock.CurrentHour + 1;
+
+        var deployments = built.Battle.GetBattalionDeployments(battalion).ToArray();
+        Assert.Equal(battalion.Companies.Count, deployments.Length);
+        foreach (var deployment in deployments)
+        {
+            double depth = built.Battle.PersonnelExposure.Get(deployment).ExposedDepthMeters;
+            EngagementBattleTestScenario.Empty(deployment.Company);
+            built.Battle.PersonnelExposure.Set(deployment, new TacticalPersonnelExposure(0, 0, 0, depth));
+        }
+
+        Assert.False(scenario.First.IsBroken);
+        engine.Tick();
+
+        Assert.Equal(hour, engine.Clock.CurrentHour);
+        Assert.False(scenario.Battle.IsActive);
+        Assert.Same(scenario.Blue, scenario.Battle.WinnerCountry);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+        Assert.True(scenario.First.IsDissolved);
+        Assert.Null(scenario.First.CurrentEngagement);
+        Assert.Null(scenario.First.CurrentProvince);
+        Assert.False(scenario.First.IsRetreating);
+        Assert.DoesNotContain(scenario.First, engine.Divisions);
+        Assert.Equal(new[] { scenario.First }, engine.DissolvedThisTick);
+        var report = Assert.Single(engine.Engagements.History.Reports);
+        Assert.Contains(report.Participants, p => p.DivisionName == scenario.First.Name);
+
+        engine.Tick();
+        Assert.Empty(engine.DissolvedThisTick);
+    }
+```
+
+### 4c — Migrer les 6 tests `ReinforcementWait` (remplacer `EmptyReinforcement` par un tiers vivant en `ParticipantWithoutSide`)
+
+**Emplacement :** lignes 1531–1748 avant saisie — **remplacer** les six méthodes (du `[Fact]` de `WaitingProvinceReinforcementRetriesNextHourWithArrivalRole` jusqu’à `var unreachable = ...` dans `ProvinceWaitWithdrawalCommitsOnlyOnAnEffectiveDeparture`) par :
+
+```csharp
+    [Fact]
+    public void WaitingProvinceReinforcementRetriesNextHourWithArrivalRole()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        // Le pays tiers ne peut recevoir le rôle d'attaquant que grâce au contexte d'arrivée.
+        scenario.Battle.AddParticipant(scenario.First, scenario.Battle.StartHour, EngagementRole.Attacker);
+        scenario.Battle.AddParticipant(scenario.Second, scenario.Battle.StartHour, EngagementRole.Defender);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        // En guerre contre les deux camps au premier essai : ParticipantWithoutSide place le renfort en attente.
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
+        var company = Assert.Single(reinforcement.Battalions[0].Companies);
+        reinforcement.ReplacePlannedRoute(new[] { scenario.Border });
+
+        engine.Tick();
+        long hour = engine.Clock.CurrentHour;
+
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Null(built.Battle.FindDeployment(company));
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+        Assert.Null(reinforcement.Transit);
+        Assert.Same(scenario.Border, reinforcement.NextQueuedDestination);
+
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Red));
+        scenario.System.DetectProvinceEngagements(engine.Divisions, hour, new[] { reinforcement });
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+
+        engine.Tick();
+
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, reinforcement.CurrentEngagement);
+        Assert.Equal(hour + 1, scenario.Battle.GetJoinHour(reinforcement));
+        Assert.Equal(EngagementRole.Attacker, scenario.Battle.GetRole(reinforcement));
+        Assert.Same(scenario.Border, scenario.Battle.GetEntryProvince(reinforcement));
+        Assert.NotNull(built.Battle.FindDeployment(company));
+        Assert.Null(reinforcement.Transit);
+
+        engine.Tick();
+        Assert.Equal(hour + 2, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+    }
+
+    [Fact]
+    public void WaitingProvinceReinforcementDoesNotCaptureRetroactivelyAtClosure()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
+
+        engine.Tick();
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+
+        // Terminer sans vainqueur ni adversaire disponible pour un nouvel engagement.
+        scenario.First.LoseOrganization(scenario.First.Organization);
+        scenario.Second.LoseOrganization(scenario.Second.Organization);
+        engine.Tick();
+
+        Assert.False(scenario.Battle.IsActive);
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Same(scenario.Province, reinforcement.CurrentProvince);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+    }
+
+    [Fact]
+    public void WaitingReinforcementIsReleasedWhenHostilityEnds()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
+
+        engine.Tick();
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Red));
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Blue));
+        engine.Tick();
+
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, Assert.Single(scenario.System.ActiveEngagements));
+        Assert.True(scenario.Diplomacy.AreAtWar(scenario.Red, scenario.Blue));
+        Assert.Null(reinforcement.CurrentEngagement);
+        Assert.Same(scenario.Province, reinforcement.CurrentProvince);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+    }
+
+    [Fact]
+    public void TransitWaitKeepsItsContactAndExcludesNewMeetings()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(meeting: true, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        var passerbyCountry = new Country(4, "Orange");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        scenario.Diplomacy.DeclareWar(third, passerbyCountry);
+        var reinforcement = StartReinforcement(
+            engine, scenario.Border, scenario.Province, third, hours: 2, fuel: 5);
+        var company = Assert.Single(reinforcement.Battalions[0].Companies);
+
+        engine.Tick();
+        var transit = Assert.IsType<TransitState>(reinforcement.Transit);
+        double fuel = reinforcement.Fuel;
+        Assert.Equal(0.5d, transit.Progress);
+        Assert.False(transit.IsPaused);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+
+        var exit = new Province(3, "Sortie neutre", TerrainType.Plains);
+        scenario.Province.ConnectTo(exit);
+        Assert.False(engine.TryOrderMoveTo(reinforcement, exit));
+        Assert.False(engine.TryOrderExplicitPath(reinforcement, new[] { exit }));
+        Assert.Null(reinforcement.PlannedRoute);
+        Assert.Same(transit, reinforcement.Transit);
+
+        // Ce voyageur a un ennemi au point d'attente et aucun dans la bataille existante.
+        var passerby = StartReinforcement(engine, scenario.Province, scenario.Border, passerbyCountry);
+        engine.Tick();
+
+        Assert.Equal(fuel, reinforcement.Fuel);
+        Assert.Equal(0.5d, transit.Progress);
+        Assert.False(transit.IsPaused);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, Assert.Single(scenario.System.ActiveEngagements));
+        Assert.Null(passerby.CurrentEngagement);
+        Assert.Same(scenario.Border, passerby.CurrentProvince);
+
+        Assert.True(engine.StopDivisionMovement(reinforcement));
+        engine.Tick();
+        Assert.Equal(fuel, reinforcement.Fuel);
+        Assert.Equal(0.5d, transit.Progress);
+        Assert.True(transit.IsPaused);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+
+        long hour = engine.Clock.CurrentHour;
+        Assert.True(scenario.Diplomacy.MakePeace(third, scenario.Red));
+        scenario.System.DetectTransitEngagements(engine.Divisions, hour);
+        Assert.True(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.CurrentEngagement);
+
+        engine.Tick();
+        Assert.False(scenario.System.IsWaitingForReinforcement(reinforcement));
+        Assert.Same(scenario.Battle, reinforcement.CurrentEngagement);
+        Assert.Equal(hour + 1, scenario.Battle.GetJoinHour(reinforcement));
+        Assert.Same(scenario.Border, scenario.Battle.GetEntryProvince(reinforcement));
+        Assert.NotNull(built.Battle.FindDeployment(company));
+    }
+
+    [Fact]
+    public void CompletedTransitWaitFinalizesWithoutExtraFuelAtClosure()
+    {
+        var engine = new SimulationEngine();
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var third = new Country(3, "Vert");
+        var destination = new Province(1, "Champ", TerrainType.Plains, blue);
+        var origin = new Province(2, "Voisine", TerrainType.Plains, red);
+        destination.ConnectTo(origin);
+        engine.Diplomacy.DeclareWar(red, blue);
+        engine.Diplomacy.DeclareWar(third, red);
+        engine.Diplomacy.DeclareWar(third, blue);
+        var first = StartReinforcement(engine, origin, destination, red);
+        var second = StartReinforcement(engine, destination, origin, blue);
+        // La rencontre a lieu à l'extrémité atteinte par Rouge, avant que Bleu démarre.
+        first.AdvanceOneHour();
+        engine.Clock.AdvanceOneHour();
+        engine.Engagements.DetectTransitEngagements(engine.Divisions, engine.Clock.CurrentHour);
+        var engagement = Assert.Single(engine.Engagements.ActiveEngagements);
+        Assert.Equal(1d, first.Transit!.Progress);
+
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(destination, new[] { new ProvinceNeighborBorder(origin.Id, 90, 1) });
+        catalog.SetBorders(origin, new[] { new ProvinceNeighborBorder(destination.Id, 270, 1) });
+        var field = new ProvinceBattlefieldGridCache(catalog).GetOrGenerate(engagement);
+        Assert.True(EngagementBattleBuilder.TryBuild(
+            field, engagement, out var preparation, out _, engine.Diplomacy));
+        engine.Engagements.AttachPreparedTacticalBattle(preparation);
+        var reinforcement = StartReinforcement(engine, origin, destination, third, fuel: 5);
+        double startingFuel = reinforcement.Fuel;
+
+        engine.Tick();
+
+        Assert.Equal(startingFuel - 5, reinforcement.Fuel);
+        Assert.Equal(1d, reinforcement.Transit!.Progress);
+        Assert.Null(reinforcement.CurrentProvince);
+        Assert.True(engine.Engagements.IsWaitingForReinforcement(reinforcement));
+
+        second.LoseOrganization(second.Organization);
+        engine.Tick();
+
+        Assert.False(engagement.IsActive);
+        Assert.False(engine.Engagements.IsWaitingForReinforcement(reinforcement));
+        Assert.Null(reinforcement.Transit);
+        Assert.Same(destination, reinforcement.CurrentProvince);
+        Assert.Equal(startingFuel - 5, reinforcement.Fuel);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProvinceWaitWithdrawalCommitsOnlyOnAnEffectiveDeparture(bool explicitPath)
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(engine: engine);
+        scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+        var third = new Country(3, "Vert");
+        scenario.Diplomacy.DeclareWar(third, scenario.Red);
+        scenario.Diplomacy.DeclareWar(third, scenario.Blue);
+        var reinforcement = StartReinforcement(engine, scenario.Border, scenario.Province, third);
+        reinforcement.ReplacePlannedRoute(new[] { scenario.Border });
+        var oldRoute = reinforcement.PlannedRoute;
+
+        var exit = new Province(3, "Sortie", TerrainType.Plains, third);
+        var next = new Province(4, "Étape suivante", TerrainType.Plains, third);
+        var unreachable = new Province(5, "Sans liaison", TerrainType.Plains, third);
+```
+
+### 4d — Adapter `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` et supprimer `EmptyReinforcement`
+
+**Emplacement 1 :** début de `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` (lignes 2327–2359 avant saisie) — **remplacer** jusqu’à `var secondUnits = battle.GetBattalionDeployments(second);` inclus par :
+
+```csharp
+    [Fact]
+    public void PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked()
+    {
+        var engine = new SimulationEngine();
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var province = new Province(1, "Champ", TerrainType.Plains, blue);
+        var border = new Province(2, "Voisine", TerrainType.Plains, red);
+        province.ConnectTo(border);
+        var catalog = new ProvinceTerrainCatalog(20261125);
+        catalog.SetBorders(province, new[] { new ProvinceNeighborBorder(border.Id, 90, 1) });
+        catalog.SetBorders(border, new[] { new ProvinceNeighborBorder(province.Id, 270, 1) });
+        var cache = new ProvinceBattlefieldGridCache(catalog);
+
+        var firstDiv = EngagementBattleTestScenario.Formation(province, red, menPerCompany: 100, companiesPerBattalion: 4);
+        // La division bleue garde un second bataillon vivant afin que vider le premier teste
+        // WithdrawalBlocked sans dissoudre la division entière.
+        var secondDiv = new Division("Bleu", province, 100, 100, country: blue,
+            composition: new DivisionComposition(manpower: 500, infantryEquipment: 0, artillery: 0, tanks: 0));
+        var second = new Battalion(1, "B1", BattalionType.Infantry);
+        for (int i = 1; i <= 4; i++)
+            second.AddCompany(new Company(i, $"Bleu-{i}", CompanyType.Infantry, new CompanyComposition(manpower: 100)));
+        var secondAnchor = new Battalion(2, "B2", BattalionType.Infantry);
+        secondAnchor.AddCompany(new Company(5, "Bleu-Anchor", CompanyType.Infantry, new CompanyComposition(manpower: 100)));
+        secondDiv.AddBattalion(second);
+        secondDiv.AddBattalion(secondAnchor);
+        secondDiv.EnableHierarchicalResources();
+
+        engine.DeclareWar(red, blue);
+        engine.AddDivision(firstDiv);
+        engine.AddDivision(secondDiv);
+        engine.Clock.AdvanceOneHour();
+        engine.Engagements.DetectProvinceEngagements(new[] { firstDiv, secondDiv }, currentHour: 1);
+        var engagement = Assert.Single(engine.Engagements.ActiveEngagements);
+        Assert.True(EngagementBattleBuilder.TryBuild(
+            cache.GetOrGenerate(engagement), engagement, out var preparation, out _, engine.Diplomacy));
+        var built = engine.Engagements.AttachPreparedTacticalBattle(
+            preparation!, new TacticalReactionMovementProfile(metersPerHour: 1_000_000));
+        var battle = built.Battle;
+        var orchestrator = RegisteredHour(engine.Engagements, engagement).Orchestrator;
+
+        var first = firstDiv.Battalions[0];
+        var units = battle.GetBattalionDeployments(first);
+        var reserve = Assert.Single(units, d => d.Role == CompanyDeploymentRole.Reserve);
+        var front = units.First(d => d.Role == CompanyDeploymentRole.FrontLine);
+        Relocate(built, reserve, front.Sector);
+        reserve.ApplyMovementArrival(front.Sector, CompanyDeploymentRole.FrontLine);
+
+        // Un renfort ami vient occuper dynamiquement la case arrière la plus proche de l'origine de repli.
+        var reinforcement = StartReinforcement(engine, border, province, red);
+        engine.Tick(); // Admission du renfort + H2
+        var blocker = Assert.Single(battle.GetBattalionDeployments(reinforcement.Battalions[0]));
+        var rearIds = built.InitialZones!.EnteringRearSectorIds.ToHashSet();
+        var originPoint = built.Layout.GetCellCenter(units[0].Sector);
+        int nearestRearCell = built.Layout.CellIndices
+            .Where(cell => rearIds.Contains(built.Layout.Partition.GetSectorOfCell(cell).Id))
+            .OrderBy(cell => built.Layout.GetCellCenter(built.Layout.GetSector(cell)).HorizontalDistanceTo(originPoint))
+            .ThenBy(cell => cell).First();
+        var occupiedRearSector = built.Layout.GetSector(nearestRearCell);
+        Relocate(built, blocker, occupiedRearSector);
+
+        // Vider le premier bataillon bleu pour forcer un refus dans TryWithdrawBattalion -> Blocked.
+        var secondUnits = battle.GetBattalionDeployments(second);
+```
+
+**Emplacement 2 :** lignes 2411–2416 avant saisie — **supprimer** la méthode privée `EmptyReinforcement(Division division)` désormais inutilisée.
+
+---
+
+## 5. `tests/WoF.Simulation.Tests/Combat/Tactical/Deployment/SingleProvinceBattleCoherenceTests.cs`
+
+### 5a — Migrer le renfort `waitingRed` dans `SecondMeetingOnSameBattlefieldProvincePromotesAndMergesIntoSingleTacticalBattle`
+
+**Emplacement 1 :** lignes 282–290 avant saisie — **remplacer** la création de `waitingRed` par :
+
+```csharp
+        // Placer un renfort vivant tiers (en guerre contre Rouge et Bleu -> ParticipantWithoutSide)
+        // en ReinforcementWait en transit sur l'ancien MeetingEngagement (BorderA -> Province).
+        // Avec DurationHours: 4 et 2h déjà avancées (0,50 -> 0,75 sur le tick), il touche exactement le point 0,75.
+        var third = new Country(3, "Vert");
+        s.Engine.DeclareWar(third, s.Red);
+        s.Engine.DeclareWar(third, s.Blue);
+        var waitingRed = EngagementBattleTestScenario.Formation(s.BorderA, third, menPerCompany: 10, companiesPerBattalion: 1);
+        Assert.True(waitingRed.TryStartMovement(s.Province, new MovementPlan(DurationHours: 4, FuelPerHour: 0)));
+        waitingRed.AdvanceOneHour();
+        waitingRed.AdvanceOneHour();
+        s.Engine.AddDivision(waitingRed);
+```
+
+**Emplacement 2 :** commentaire ligne 352 avant saisie :
+
+```csharp
+        // waitingRed a pu avancer de 0,75 à 1,0 et arriver dans Province (tiers hostile aux deux camps -> attente provinciale).
+```
+
+**Emplacement 3 :** ligne 360 avant saisie (juste avant `second.LoseOrganization(second.Organization);`) :
+
+```csharp
+        // Clôturer la bataille promue (rompre le camp Bleu) : _activeBattlefieldEngagements doit être nettoyé.
+        // Mettre fin à la guerre tiers/Rouge pour éviter l'ouverture immédiate d'une bataille Rouge vs Vert sur ce tick.
+        s.Engine.MakePeace(third, s.Red);
+        second.LoseOrganization(second.Organization);
+```
+
+---
+
+## 6. Nouveau fichier `tests/WoF.Simulation.Tests/Combat/Tactical/Deployment/HierarchicalDivisionDissolutionTests.cs`
+
+Créer le fichier avec le contenu complet suivant :
 
 ```csharp
 using WoF.Simulation.Core;
 using WoF.Simulation.Diplomacy;
 using WoF.Simulation.Military;
 using WoF.Simulation.Military.Combat;
-```
+using WoF.Simulation.Military.Combat.Losses;
+using WoF.Simulation.Military.Combat.Tactical;
+using WoF.Simulation.World;
+using WoF.Simulation.World.Terrain;
 
-### 9b — Retirer `NoEntryBorder` de `EachRefusalLeavesNoPreparationAndPreservesTheInputs`
+namespace WoF.Simulation.Tests.Combat.Tactical;
 
-**Emplacement :** supprimer `[InlineData(EngagementBattleRefusal.NoEntryBorder)]` (ligne 78 avant saisie) ainsi que les trois lignes du `case EngagementBattleRefusal.NoEntryBorder:` (lignes 99–101 avant saisie).
-
-### 9c — Ajouter les trois nouveaux tests en fin de classe
-
-**Emplacement :** juste avant l’accolade fermante finale `}` (ligne 156 avant saisie) :
-
-```csharp
-    [Fact]
-    public void EncircledProvinceAndIsolatedIslandPrepareAndBuildTactically()
+public sealed class HierarchicalDivisionDissolutionTests
+{
+    private static void EmptyDivision(Division division)
     {
-        // 1. Poche encerclée (aucune voisine contrôlée par le camp entrant) : la préparation réussit.
-        var encircled = new EngagementBattleTestScenario();
-        encircled.Border.ChangeController(encircled.Blue);
+        foreach (var battalion in division.Battalions)
+        {
+            foreach (var company in battalion.Companies)
+                EngagementBattleTestScenario.Empty(company);
+        }
+    }
 
+    private static EngagementBattlePreparation Prepare(EngagementBattleTestScenario scenario)
+    {
         Assert.True(EngagementBattleBuilder.TryBuild(
-            encircled.Field, encircled.Battle, out var encircledReady, out var encircledRefusal, encircled.Diplomacy));
-        Assert.Equal(EngagementBattleRefusal.None, encircledRefusal);
-        var encircledBuilt = EngagementBattleBuilder.BuildPrepared(encircledReady!);
-        Assert.Equal(8, encircledBuilt.Battle.Deployments.Count);
+            scenario.Field, scenario.Battle, out var ready, out _, scenario.Diplomacy));
+        return ready!;
+    }
 
-        // 2. Province insulaire sans voisinage déclaré : la préparation et la construction réussissent.
+    [Fact]
+    public void EmptyHierarchicalDivisionOutsideCombatIsDissolvedAndRemovedFromEngine()
+    {
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 8, engine: engine);
+        scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+
+        // 1. Division stationnée vide, 2. Division en transit vide, 3. Division en ReinforcementWait vidée ensuite.
+        var emptyStationed = EngagementBattleTestScenario.Formation(scenario.Border, scenario.Red, menPerCompany: 4, companiesPerBattalion: 1);
+        EmptyDivision(emptyStationed);
+
+        var emptyTransit = EngagementBattleTestScenario.Formation(scenario.Border, scenario.Red, menPerCompany: 4, companiesPerBattalion: 1);
+        Assert.True(emptyTransit.TryStartMovement(scenario.Province, new MovementPlan(DurationHours: 3, FuelPerHour: 0)));
+        EmptyDivision(emptyTransit);
+
+        var third = new Country(3, "Vert");
+        engine.DeclareWar(third, scenario.Red);
+        engine.DeclareWar(third, scenario.Blue);
+        var waitingThenEmptied = EngagementBattleTestScenario.Formation(scenario.Border, third, menPerCompany: 4, companiesPerBattalion: 1);
+        Assert.True(waitingThenEmptied.TryStartMovement(scenario.Province, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+
+        engine.AddDivision(emptyStationed);
+        engine.AddDivision(emptyTransit);
+        engine.AddDivision(waitingThenEmptied);
+
+        // Tick 1 : emptyStationed et emptyTransit sont dissoutes dès le début du tick ;
+        // waitingThenEmptied (vivante) entre en ReinforcementWait.
+        engine.Tick();
+
+        Assert.Equal(new[] { emptyStationed, emptyTransit }, engine.DissolvedThisTick);
+        Assert.DoesNotContain(emptyStationed, engine.Divisions);
+        Assert.DoesNotContain(emptyTransit, engine.Divisions);
+        Assert.True(emptyStationed.IsDissolved);
+        Assert.True(emptyTransit.IsDissolved);
+        Assert.Null(emptyStationed.CurrentProvince);
+        Assert.Null(emptyTransit.CurrentProvince);
+        Assert.Null(emptyTransit.Transit);
+        Assert.False(emptyStationed.TryStartMovement(scenario.Province, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+
+        // Une division dissoute ne peut ni être réajoutée au moteur ni être engagée.
+        engine.AddDivision(emptyStationed);
+        Assert.DoesNotContain(emptyStationed, engine.Divisions);
+        emptyStationed.JoinEngagement(scenario.Battle);
+        Assert.Null(emptyStationed.CurrentEngagement);
+        emptyStationed.Dissolve(); // Idempotent.
+        Assert.Throws<InvalidOperationException>(() => scenario.First.Dissolve());
+
+        Assert.True(engine.Engagements.IsWaitingForReinforcement(waitingThenEmptied));
+
+        // Tick 2 : waitingThenEmptied perd tous ses hommes -> attente nettoyée et dissolution.
+        EmptyDivision(waitingThenEmptied);
+        engine.Tick();
+
+        Assert.True(waitingThenEmptied.IsDissolved);
+        Assert.False(engine.Engagements.IsWaitingForReinforcement(waitingThenEmptied));
+        Assert.Equal(new[] { waitingThenEmptied }, engine.DissolvedThisTick);
+        Assert.DoesNotContain(waitingThenEmptied, engine.Divisions);
+        Assert.Same(scenario.Blue, scenario.Province.Controller);
+
+        // Une division ennemie vidée présente sur la province de sortie est dissoute AVANT
+        // ProcessEngagements et ne bloque pas la validation de retraite sur ce tick.
+        var departurePlan = new MovementPlan(DurationHours: 2, FuelPerHour: 0);
+        Assert.True(scenario.System.TryRequestDeparture(
+            scenario.Battle, scenario.First, scenario.Border, departurePlan, engine.Divisions));
+        var emptyEnemyOnBorder = EngagementBattleTestScenario.Formation(
+            scenario.Border, scenario.Blue, menPerCompany: 4, companiesPerBattalion: 1);
+        EmptyDivision(emptyEnemyOnBorder);
+        engine.AddDivision(emptyEnemyOnBorder);
+
+        engine.Tick();
+
+        Assert.True(emptyEnemyOnBorder.IsDissolved);
+        Assert.Contains(emptyEnemyOnBorder, engine.DissolvedThisTick);
+        Assert.False(scenario.Battle.IsActive);
+        Assert.True(scenario.First.IsRetreating);
+        Assert.Same(scenario.Border, scenario.First.Transit?.Destination);
+    }
+
+    [Fact]
+    public void EmptyHierarchicalDivisionCannotOpenOrReinforceEngagementsDirectly()
+    {
         var red = new Country(1, "Rouge");
         var blue = new Country(2, "Bleu");
-        var island = new Province(40, "Ile", TerrainType.Plains, blue);
-        var catalog = new ProvinceTerrainCatalog(20261125);
-        catalog.SetBorders(island, Array.Empty<ProvinceNeighborBorder>());
-        var cache = new ProvinceBattlefieldGridCache(catalog);
+        var p = new Province(1, "P", TerrainType.Plains, blue);
+        var east = new Province(2, "E", TerrainType.Plains, red);
+        p.ConnectTo(east);
+
         var diplomacy = new DiplomacySystem();
         diplomacy.DeclareWar(red, blue);
         var system = new EngagementSystem(diplomacy);
-        var dRed = EngagementBattleTestScenario.Formation(island, red);
-        var dBlue = EngagementBattleTestScenario.Formation(island, blue);
-        system.DetectProvinceEngagements(new[] { dRed, dBlue }, currentHour: 1);
-        var battle = Assert.Single(system.ActiveEngagements);
-        var field = cache.GetOrGenerate(battle);
 
-        Assert.True(EngagementBattleBuilder.TryBuild(field, battle, out var islandReady, out var islandRefusal, diplomacy));
-        Assert.Equal(EngagementBattleRefusal.None, islandRefusal);
-        var islandBuilt = EngagementBattleBuilder.BuildPrepared(islandReady!);
-        Assert.Equal(8, islandBuilt.Battle.Deployments.Count);
+        // 1. Province : division hiérarchique vide n'ouvre pas de bataille.
+        var emptyRed = EngagementBattleTestScenario.Formation(p, red, menPerCompany: 4, companiesPerBattalion: 1);
+        EmptyDivision(emptyRed);
+        var blueDiv = EngagementBattleTestScenario.Formation(p, blue, menPerCompany: 8, companiesPerBattalion: 1);
+        system.DetectProvinceEngagements(new[] { emptyRed, blueDiv }, currentHour: 1);
+        Assert.Empty(system.ActiveEngagements);
+
+        // 2. Transit : croisement avec une division hiérarchique vide n'ouvre pas de rencontre.
+        var emptyTransitRed = EngagementBattleTestScenario.Formation(east, red, menPerCompany: 4, companiesPerBattalion: 1);
+        var movingBlue = EngagementBattleTestScenario.Formation(p, blue, menPerCompany: 8, companiesPerBattalion: 1);
+        Assert.True(emptyTransitRed.TryStartMovement(p, new MovementPlan(DurationHours: 2, FuelPerHour: 0)));
+        Assert.True(movingBlue.TryStartMovement(east, new MovementPlan(DurationHours: 2, FuelPerHour: 0)));
+        emptyTransitRed.AdvanceOneHour();
+        movingBlue.AdvanceOneHour();
+        EmptyDivision(emptyTransitRed);
+        system.DetectTransitEngagements(new[] { emptyTransitRed, movingBlue }, currentHour: 1);
+        Assert.Empty(system.ActiveEngagements);
+
+        // 3. Renfort dans une bataille existante : une division hiérarchique vide n'entre pas.
+        var livingRed = EngagementBattleTestScenario.Formation(p, red, menPerCompany: 8, companiesPerBattalion: 1);
+        system.DetectProvinceEngagements(new[] { livingRed, blueDiv }, currentHour: 1);
+        var active = Assert.Single(system.ActiveEngagements);
+        system.DetectProvinceEngagements(new[] { livingRed, blueDiv, emptyRed }, currentHour: 2);
+        Assert.DoesNotContain(emptyRed, active.Participants);
+        Assert.Null(emptyRed.CurrentEngagement);
     }
 
     [Fact]
-    public void TriangularWarOpensBilateralBattleAndProtectsProvinceControl()
+    public void DepletedAllyInMultiDivisionTacticalBattleIsExtractedAndDissolvedWhileBattleContinues()
     {
-        // 1. Guerre sur place à trois (A vs B vs C) : ouverture bilatérale déterministe,
-        //    indépendante de l'ordre des divisions, préparable sans ParticipantWithoutSide.
-        static (int[] Countries, EngagementBattleRefusal Refusal) OpenOnSite(bool reverseOrder)
+        var engine = new SimulationEngine();
+        var scenario = new EngagementBattleTestScenario(menPerCompany: 8, engine: engine);
+        var built = scenario.System.AttachPreparedTacticalBattle(Prepare(scenario));
+
+        // Renfort allié rouge vivant : la bataille devient 2 vs 1.
+        var allyRed = EngagementBattleTestScenario.Formation(scenario.Border, scenario.Red, menPerCompany: 8, companiesPerBattalion: 2);
+        engine.AddDivision(allyRed);
+        Assert.True(allyRed.TryStartMovement(scenario.Province, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+
+        engine.Tick(); // H2 : allyRed est admis dans la bataille tactique.
+        Assert.Same(scenario.Battle, allyRed.CurrentEngagement);
+        Assert.Equal(2, built.Battle.GetDivisionDeployments(allyRed).Count);
+
+        // Vider complètement First (tout en mettant à jour son exposition tactique).
+        foreach (var dep in built.Battle.GetDivisionDeployments(scenario.First).ToArray())
         {
-            var red = new Country(1, "Rouge");
-            var green = new Country(2, "Vert");
-            var blue = new Country(3, "Bleu");
-            var p = new Province(1, "P", TerrainType.Plains, blue);
-            var border = new Province(2, "E", TerrainType.Plains, red);
-            p.ConnectTo(border);
-            var catalog = new ProvinceTerrainCatalog(20261125);
-            catalog.SetBorders(p, new[] { new ProvinceNeighborBorder(border.Id, 90, 1) });
-            catalog.SetBorders(border, new[] { new ProvinceNeighborBorder(p.Id, 270, 1) });
-            var cache = new ProvinceBattlefieldGridCache(catalog);
-
-            var diplomacy = new DiplomacySystem();
-            diplomacy.DeclareWar(red, blue);
-            diplomacy.DeclareWar(red, green);
-            diplomacy.DeclareWar(blue, green);
-            var system = new EngagementSystem(diplomacy);
-
-            var dRed = EngagementBattleTestScenario.Formation(p, red);
-            var dBlue = EngagementBattleTestScenario.Formation(p, blue);
-            var dGreen = EngagementBattleTestScenario.Formation(p, green);
-            var order = reverseOrder ? new[] { dGreen, dRed, dBlue } : new[] { dBlue, dRed, dGreen };
-
-            system.DetectProvinceEngagements(order, currentHour: 1);
-            var battle = Assert.Single(system.ActiveEngagements);
-            Assert.False(dGreen.IsEngaged);
-            EngagementBattleBuilder.TryBuild(cache.GetOrGenerate(battle), battle, out _, out var refusal, diplomacy);
-            return (battle.Participants.Select(d => d.Country!.Id).OrderBy(id => id).ToArray(), refusal);
+            double depth = built.Battle.PersonnelExposure.Get(dep).ExposedDepthMeters;
+            EngagementBattleTestScenario.Empty(dep.Company);
+            built.Battle.PersonnelExposure.Set(dep, new TacticalPersonnelExposure(0, 0, 0, depth));
         }
 
-        var normal = OpenOnSite(reverseOrder: false);
-        var reversed = OpenOnSite(reverseOrder: true);
-        Assert.Equal(new[] { 1, 3 }, normal.Countries);
-        Assert.Equal(normal.Countries, reversed.Countries);
-        Assert.Equal(EngagementBattleRefusal.None, normal.Refusal);
+        // H3 : First est extraite et dissoute ; la bataille tactique continue (allyRed vs Second).
+        engine.Tick();
+        long h3 = engine.Clock.CurrentHour;
 
-        // 2. Arrivées simultanées triangulaires dans SimulationEngine :
-        //    Bleu stationné, Vert (en premier dans _divisions) et Rouge arrivent ensemble.
-        //    Rouge (Id 1) ouvre contre Bleu (Id 2), Vert reste libre sans voler le contrôle de P.
-        var engine = new SimulationEngine();
-        var cRed = new Country(1, "Rouge");
-        var cBlue = new Country(2, "Bleu");
-        var cGreen = new Country(3, "Vert");
-        engine.DeclareWar(cRed, cBlue);
-        engine.DeclareWar(cRed, cGreen);
-        engine.DeclareWar(cBlue, cGreen);
+        Assert.True(scenario.Battle.IsActive);
+        Assert.Equal(h3, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+        Assert.True(scenario.First.IsDissolved);
+        Assert.Null(scenario.First.CurrentEngagement);
+        Assert.Null(scenario.First.CurrentProvince);
+        Assert.False(scenario.First.IsRetreating);
+        Assert.True(scenario.Battle.WasExtractedBeforeEnd(scenario.First));
+        Assert.Empty(built.Battle.GetDivisionDeployments(scenario.First));
+        Assert.DoesNotContain(scenario.First, engine.Divisions);
+        Assert.Equal(new[] { scenario.First }, engine.DissolvedThisTick);
 
-        var prov = new Province(1, "Champ", TerrainType.Plains, cBlue);
-        var east = new Province(2, "Est", TerrainType.Plains, cRed);
-        var west = new Province(3, "Ouest", TerrainType.Plains, cGreen);
-        prov.ConnectTo(east);
-        prov.ConnectTo(west);
+        // H4 : la bataille tactique poursuit son cycle horaire sans erreur sur les unités restantes.
+        engine.Tick();
+        Assert.True(scenario.Battle.IsActive);
+        Assert.Equal(h3 + 1, built.Battle.DirectFire.LastCasualtyPhase?.Hour);
+        Assert.Empty(engine.DissolvedThisTick);
 
-        var divGreen = EngagementBattleTestScenario.Formation(west, cGreen);
-        var divRed = EngagementBattleTestScenario.Formation(east, cRed);
-        var divBlue = EngagementBattleTestScenario.Formation(prov, cBlue);
-        engine.AddDivision(divGreen);
-        engine.AddDivision(divRed);
-        engine.AddDivision(divBlue);
-
-        var march = new MovementPlan(DurationHours: 1, FuelPerHour: 0);
-        Assert.True(divGreen.TryStartMovement(prov, march));
-        Assert.True(divRed.TryStartMovement(prov, march));
-
+        // H5 : rupture de Second -> clôture, vainqueur Rouge, et First figure toujours au BattleReport.
+        scenario.Second.LoseOrganization(scenario.Second.Organization);
         engine.Tick();
 
-        var active = Assert.Single(engine.Engagements.ActiveEngagements);
-        Assert.Equal(new[] { divRed, divBlue }.OrderBy(d => d.Country!.Id),
-            active.Participants.OrderBy(d => d.Country!.Id));
-        Assert.Equal(EngagementRole.Attacker, active.GetRole(divRed));
-        Assert.Equal(EngagementRole.Defender, active.GetRole(divBlue));
-        Assert.False(divGreen.IsEngaged);
-        Assert.Same(prov, divGreen.CurrentProvince);
-        Assert.Same(cBlue, prov.Controller);
-
-        // 3. Un allié compatible (Jaune, en paix avec Rouge et en guerre contre Bleu) rejoint la coalition.
-        var cYellow = new Country(4, "Jaune");
-        var allyDiplomacy = new DiplomacySystem();
-        allyDiplomacy.DeclareWar(cRed, cBlue);
-        allyDiplomacy.DeclareWar(cYellow, cBlue);
-        allyDiplomacy.DeclareWar(cGreen, cRed);
-        allyDiplomacy.DeclareWar(cGreen, cBlue);
-        allyDiplomacy.DeclareWar(cGreen, cYellow);
-        var allySystem = new EngagementSystem(allyDiplomacy);
-        var allyProv = new Province(10, "Coalition", TerrainType.Plains, cBlue);
-        var allyBorder = new Province(11, "Bord", TerrainType.Plains, cRed);
-        allyProv.ConnectTo(allyBorder);
-        var allyCatalog = new ProvinceTerrainCatalog(20261125);
-        allyCatalog.SetBorders(allyProv, new[] { new ProvinceNeighborBorder(allyBorder.Id, 90, 1) });
-        allyCatalog.SetBorders(allyBorder, new[] { new ProvinceNeighborBorder(allyProv.Id, 270, 1) });
-        var allyCache = new ProvinceBattlefieldGridCache(allyCatalog);
-
-        var aRed = EngagementBattleTestScenario.Formation(allyProv, cRed);
-        var aBlue = EngagementBattleTestScenario.Formation(allyProv, cBlue);
-        var aYellow = EngagementBattleTestScenario.Formation(allyProv, cYellow);
-        var aGreen = EngagementBattleTestScenario.Formation(allyProv, cGreen);
-        allySystem.DetectProvinceEngagements(new[] { aGreen, aYellow, aRed, aBlue }, currentHour: 1);
-
-        var allyBattle = Assert.Single(allySystem.ActiveEngagements);
-        Assert.Equal(new[] { 1, 2, 4 }, allyBattle.Participants.Select(d => d.Country!.Id).OrderBy(id => id).ToArray());
-        Assert.False(aGreen.IsEngaged);
-        Assert.True(EngagementBattleBuilder.TryBuild(
-            allyCache.GetOrGenerate(allyBattle), allyBattle, out _, out var allyRefusal, allyDiplomacy));
-        Assert.Equal(EngagementBattleRefusal.None, allyRefusal);
+        Assert.False(scenario.Battle.IsActive);
+        Assert.Same(scenario.Red, scenario.Battle.WinnerCountry);
+        var report = Assert.Single(engine.Engagements.History.Reports);
+        Assert.Contains(report.Participants, p => p.DivisionName == scenario.First.Name);
     }
 
     [Fact]
-    public void LegacyTriangularReinforcementIsExcludedWithoutStealingProvinceAndOpensNextBattle()
+    public void HierarchicalDivisionDepletedInLegacyBattleIsDissolvedAndClosesOrContinuesBattle()
     {
-        // Bataille Legacy déjà active dans P (Rouge vs Bleu) : Vert (en guerre avec les deux) arrive en renfort.
+        // 1. Bataille Legacy 1 vs 1 : la division hiérarchique vidée est dissoute et clôt la bataille.
         var engine = new SimulationEngine();
         var red = new Country(1, "Rouge");
         var blue = new Country(2, "Bleu");
-        var green = new Country(3, "Vert");
-        engine.DeclareWar(red, blue);
-        engine.DeclareWar(red, green);
-        engine.DeclareWar(blue, green);
-
         var p = new Province(1, "P", TerrainType.Plains, blue);
-        var west = new Province(2, "W", TerrainType.Plains, green);
-        p.ConnectTo(west);
+        engine.DeclareWar(red, blue);
 
-        var dRed = new Division("Red", p, 100, 100, country: red);
-        var dBlue = new Division("Blue", p, 100, 100, country: blue);
-        var dGreen = new Division("Green", west, 100, 100, country: green);
+        var dRed = EngagementBattleTestScenario.Formation(p, red, menPerCompany: 10, companiesPerBattalion: 1);
+        var dBlue = EngagementBattleTestScenario.Formation(p, blue, menPerCompany: 10, companiesPerBattalion: 1);
         engine.AddDivision(dRed);
         engine.AddDivision(dBlue);
-        engine.AddDivision(dGreen);
+        engine.Tick(); // Ouverture Legacy.
+        var battle = Assert.Single(engine.Engagements.ActiveEngagements);
+        Assert.Equal(EngagementCombatMode.LegacyOperational, engine.Engagements.GetCombatMode(battle));
 
-        // Heure 1 : ouverture de la bataille Legacy Rouge vs Bleu.
-        engine.Tick();
-        var initial = Assert.Single(engine.Engagements.ActiveEngagements);
-        Assert.Equal(EngagementCombatMode.LegacyOperational, engine.Engagements.GetCombatMode(initial));
-        Assert.Equal(2, initial.Participants.Count);
-
-        // Vert marche vers P pendant la bataille active.
-        Assert.True(dGreen.TryStartMovement(p, new MovementPlan(DurationHours: 1, FuelPerHour: 0)));
+        EmptyDivision(dRed);
         engine.Tick();
 
-        // Vert n'entre pas dans l'engagement bilatéral et ne vole pas le contrôle de P.
-        Assert.True(initial.IsActive);
-        Assert.False(dGreen.IsEngaged);
-        Assert.Same(p, dGreen.CurrentProvince);
-        Assert.DoesNotContain(dGreen, initial.Participants);
-        Assert.Same(blue, p.Controller);
+        Assert.False(battle.IsActive);
+        Assert.Same(blue, battle.WinnerCountry);
+        Assert.True(dRed.IsDissolved);
+        Assert.Null(dRed.CurrentEngagement);
+        Assert.False(dRed.IsRetreating);
+        Assert.DoesNotContain(dRed, engine.Divisions);
+        Assert.Equal(new[] { dRed }, engine.DissolvedThisTick);
 
-        // Une fois la bataille terminée (Bleu rompu), Vert ouvre immédiatement la bataille suivante contre Rouge.
-        dBlue.LoseOrganization(100);
-        engine.Tick();
+        // 2. Bataille Legacy 2 vs 1 : la division vidée est extraite et dissoute pendant que la bataille continue.
+        var engine2 = new SimulationEngine();
+        var p2 = new Province(2, "P2", TerrainType.Plains, blue);
+        engine2.DeclareWar(red, blue);
+        var r1 = EngagementBattleTestScenario.Formation(p2, red, menPerCompany: 10, companiesPerBattalion: 1);
+        var r2 = EngagementBattleTestScenario.Formation(p2, red, menPerCompany: 10, companiesPerBattalion: 1);
+        var b1 = EngagementBattleTestScenario.Formation(p2, blue, menPerCompany: 10, companiesPerBattalion: 1);
+        engine2.AddDivision(r1);
+        engine2.AddDivision(r2);
+        engine2.AddDivision(b1);
+        engine2.Tick();
+        var battle2 = Assert.Single(engine2.Engagements.ActiveEngagements);
 
-        Assert.False(initial.IsActive);
-        var followUp = Assert.Single(engine.Engagements.ActiveEngagements);
-        Assert.NotSame(initial, followUp);
-        Assert.Equal(new[] { 1, 3 }, followUp.Participants.Select(d => d.Country!.Id).OrderBy(id => id).ToArray());
+        EmptyDivision(r1);
+        engine2.Tick();
+
+        Assert.True(battle2.IsActive);
+        Assert.True(r1.IsDissolved);
+        Assert.True(battle2.WasExtractedBeforeEnd(r1));
+        Assert.DoesNotContain(r1, engine2.Divisions);
+        Assert.Equal(new[] { r1 }, engine2.DissolvedThisTick);
+
+        // 3. Annihilation mutuelle : les deux camps tombent à 0 -> clôture sans vainqueur, deux dissolutions.
+        EmptyDivision(r2);
+        EmptyDivision(b1);
+        engine2.Tick();
+
+        Assert.False(battle2.IsActive);
+        Assert.Null(battle2.WinnerCountry);
+        Assert.True(r2.IsDissolved);
+        Assert.True(b1.IsDissolved);
+        Assert.Empty(engine2.Divisions);
+        Assert.Equal(new[] { r2, b1 }, engine2.DissolvedThisTick);
+
+        // 4. Appel direct à EngagementSystem.ProcessEngagements (hors SimulationEngine) :
+        //    FinalizeDissolvedParticipants dissout directement le participant vidé à la clôture.
+        var directDiplomacy = new DiplomacySystem();
+        directDiplomacy.DeclareWar(red, blue);
+        var directSystem = new EngagementSystem(directDiplomacy);
+        var p3 = new Province(3, "P3", TerrainType.Plains, blue);
+        var directRed = EngagementBattleTestScenario.Formation(p3, red, menPerCompany: 10, companiesPerBattalion: 1);
+        var directBlue = EngagementBattleTestScenario.Formation(p3, blue, menPerCompany: 10, companiesPerBattalion: 1);
+        directSystem.DetectProvinceEngagements(new[] { directRed, directBlue }, currentHour: 1);
+        var directBattle = Assert.Single(directSystem.ActiveEngagements);
+        EmptyDivision(directRed);
+        directSystem.ProcessEngagements(currentHour: 2);
+
+        Assert.False(directBattle.IsActive);
+        Assert.Same(blue, directBattle.WinnerCountry);
+        Assert.True(directRed.IsDissolved);
+        Assert.Null(directRed.CurrentProvince);
     }
+
+    [Fact]
+    public void PartiallyDepletedHierarchicalAndLegacyDivisionsAreNotDissolved()
+    {
+        var engine = new SimulationEngine();
+        var red = new Country(1, "Rouge");
+        var blue = new Country(2, "Bleu");
+        var p = new Province(1, "P", TerrainType.Plains, blue);
+        engine.DeclareWar(red, blue);
+
+        // Division hiérarchique : compagnie 0 vidée, compagnie 1 garde 1 homme -> vivante.
+        var partial = EngagementBattleTestScenario.Formation(p, red, menPerCompany: 1, companiesPerBattalion: 2);
+        EngagementBattleTestScenario.Empty(partial.Battalions[0].Companies[0]);
+
+        // Division Legacy à 0 homme : hors périmètre de dissolution hiérarchique -> reste vivante.
+        var legacyZero = new Division("LegacyZero", p, 100, 100, country: blue);
+        legacyZero.Composition.Manpower.ApplyCasualties(
+            new PersonnelCasualtyReport(legacyZero.Composition.Manpower.Current, 0, 0));
+        Assert.Equal(0, legacyZero.Composition.Manpower.Current);
+
+        engine.AddDivision(partial);
+        engine.AddDivision(legacyZero);
+
+        engine.Tick();
+
+        Assert.False(partial.IsDissolved);
+        Assert.False(legacyZero.IsDissolved);
+        Assert.Empty(engine.DissolvedThisTick);
+        Assert.Equal(2, engine.Divisions.Count);
+        Assert.Single(engine.Engagements.ActiveEngagements);
+    }
+}
 ```
 
 ---
 
-## 10. Entrée à saisir dans `Journaux_Dev.md`
+## 7. Entrée à saisir dans `Journaux_Dev.md`
 
-À ajouter en fin de `Journaux_Dev.md` (laisser `# COMMIT #` vide ; le hash sera reporté à l’itération suivante) :
+Penser d’abord à reporter le hash `f210913078254434a632c4fe728b004836597b71` sur l’entrée précédente (**Q1a**), puis ajouter en fin de `Journaux_Dev.md` (laisser `# COMMIT #` vide) :
 
 ```markdown
 # COMMIT #
-**Question n° 1 (sous-lot Q1a : 2A + 3A) — Repli d’entrée sans `NoEntryBorder` et ouverture bilatérale en guerre triangulaire**
+**Question n° 1 (sous-lot Q1b : 1B) — Dissolution définitive des divisions hiérarchiques à effectif nul**
 
-Avant le raccordement automatique des batailles tactiques dans `SimulationEngine.Tick()` (3e.5a) et le retrait de Legacy, deux refus de préparation pouvaient encore survenir dans un scénario hiérarchique valide : `NoEntryBorder` (poche encerclée sans voisine amie ou province insulaire sans voisinage) et `ParticipantWithoutSide` à l’ouverture d’une guerre triangulaire (`A` vs `B` vs `C` sur une même province). Ce sous-lot supprime `NoEntryBorder` par un repli déterministe à deux niveaux et garantit des engagements provinciaux bilatéraux tout en protégeant le contrôle de la province pendant les combats.
+Dernier refus opérationnel de la Question n° 1 avant 3e.5a : une division hiérarchique tombée à zéro homme ne pouvait plus être déployée (`NoCompanies`) mais subsistait comme instance fantôme dans le moteur ou dans un combat actif. Ce sous-lot dissout définitivement toute division hiérarchique sans homme déployable, hors combat comme en cours de bataille, en conservant `NoCompanies` uniquement comme garde défensive pure dans `EngagementBattleBuilder`.
 
 ### Règle et modifications
 
-- **Repli d’entrée déterministe à deux niveaux et suppression de `NoEntryBorder` ([EngagementDeploymentZones.cs](src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementDeploymentZones.cs), [EngagementDeploymentPlan.cs](src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementDeploymentPlan.cs), [EngagementCompanyPlacement.cs](src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementCompanyPlacement.cs), [EngagementBattlePreparation.cs](src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementBattlePreparation.cs), [EngagementBattleBuilder.cs](src/WoF.Simulation/Military/Combat/Tactical/Deployment/EngagementBattleBuilder.cs)).** Dans `EngagementDeploymentZones.TryCompute`, lorsqu’une division entrante n’a ni provenance utilisable ni voisine contrôlée par son pays, le repli niveau 1 retient la première voisine réelle connue de la grille par `Province.Id` croissant (même ennemie ou neutre). Si la province est insulaire sans aucune voisine déclarée sur la grille, le repli niveau 2 tire de façon déterministe un relèvement `fallbackBearing = DeterministicRandom.Hash(ProvinceSeed, EntryDrawDomain, StartHour) % 360UL`, retient l’arc de cases du bord du cadre dans `±EntryHalfAngleDegrees` (avec repli sur tout le bord du cadre), puis associe `BattlefieldProvince` dans `EntryProvinces` et `entryByDivision` et `fallbackBearing` dans `EntryBearings`. `EngagementDeploymentPlan.Builder` consomme désormais `zones.EntryBearings` et `EngagementCompanyPlacement.Compute` passe par `zones.GetEntryBearing(first.Entry)`, ce qui permet à la chaîne complète (`TryCompute` → `EngagementDeploymentPlan` → `EngagementCompanyPlacement` → `EngagementBattleBuilder.TryBuild` / `BuildPrepared`) de réussir sur une île sans voisinage. `DeploymentZoneRefusal.NoEntryBorder`, `EngagementBattleRefusal.NoEntryBorder` et la branche correspondante dans `EngagementBattleBuilder.TryBuild` sont supprimés.
-- **Ouverture bilatérale et protection des renforts triangulaires ([EngagementSystem.cs](src/WoF.Simulation/Military/Combat/EngagementSystem.cs)).** Dans `DetectProvinceEngagements`, `SelectBilateralParticipants` sélectionne de manière déterministe deux graines hostiles (affrontement arrivée vs stationnaire dans l’ordre contrôleur puis `Country.Id`, sinon contrôleur ou plus petit `Country.Id` avec son premier ennemi par `Country.Id` croissant) puis agrège deux coalitions bipartites sans hostilité interne (un pays rejoint un camp seulement s’il est en paix avec tous ses membres et en guerre contre tous ceux du camp adverse). Un tiers en guerre contre les deux camps ou contre aucun reste libre au lieu de provoquer `ParticipantWithoutSide`, tandis que les alliés compatibles rejoignent leur camp. En mode Legacy (`TryAdmitReinforcement` hors `_activeTacticalBattles`), `IsHostileToBothActiveSides` exclut de même tout renfort hostile à deux participants actifs mutuellement ennemis ; une fois la bataille terminée, le tiers ouvre automatiquement l’engagement suivant contre le survivant.
-- **Protection du contrôle provincial en cours de bataille ([SimulationEngine.cs](src/WoF.Simulation/Core/SimulationEngine.cs)).** `ResolveProvinceControl` vérifie désormais `Engagements.TryGetActiveBattlefieldEngagement(province, out _)` et refuse toute capture hors combat tant qu’une bataille occupe la province, empêchant une division tierce non engagée de s’approprier `Province.Controller` pendant un combat actif.
+- **État de dissolution sur `Division` ([Division.cs](src/WoF.Simulation/Military/Division.cs)).** `Division.HasNoDeployableManpower` contrôle en court-circuit $O(1)$ dès la première compagnie à effectif positif si une division `Hierarchical` est entièrement vide (renvoie toujours `false` en mode `Legacy`). `Division.Dissolve()` est idempotente, refuse par `InvalidOperationException` toute division encore engagée (`IsEngaged`), passe `IsDissolved = true` et efface `IsBroken`, `RetreatPhase`, `PlannedRoute`, `Transit`, `CurrentProvince` et `EnteredFrom`. `TryStartMovementInternal` et `JoinEngagement` rejettent toute division dissoute.
+- **Dissolution en cours de combat et exclusion directe ([EngagementSystem.cs](src/WoF.Simulation/Military/Combat/EngagementSystem.cs)).** `IsExcludedFromEngagement` (`IsBroken || IsDissolved || HasNoDeployableManpower`) et `IsCombatCapable` unifient les contrôles des détections (`DetectProvinceEngagements`, `DetectTransitEngagements`), des renforts (`AddReinforcementsToProvinceEngagement`, `AddReinforcementsToTransitEngagements`, `AdmitTransitDivisionIntoProvinceBattle`, `TryGetValidReinforcementWait`), des décomptes de camps capables (`CountCapableCountries`, `ResolveEngagementIfPossible`, `ValidateTacticalHour`, `PrepareTacticalHours`) et des filtres d’hostilité. Dans `ProcessEngagements` (tactique) et `ProcessEngagementTick` (Legacy), `DissolveOrDeferDepletedParticipants` retire les participants hiérarchiques épuisés : si la bataille se poursuit (`CountCapableCountries > 1`), chaque division vidée quitte l’engagement (`LeaveEngagement`), est marquée extraite (`MarkExtracted`), est purgée de la `TacticalBattle` par `Orchestrator.ExtractDivision` en mode tactique et est dissoute tout en restant tracée dans `Engagement.Participants` pour le `BattleReport` final ; sinon `ResolveEngagementIfPossible` clôt immédiatement la bataille puis `FinalizeDissolvedParticipants` dissout les participants vidés. `OnDivisionDissolved` supprime une éventuelle `ReinforcementWait`.
+- **Purge et exposition par tick ([SimulationEngine.cs](src/WoF.Simulation/Core/SimulationEngine.cs)).** `SimulationEngine.DissolvedThisTick` expose dans l’ordre de `_divisions` les divisions dissoutes durant le tick courant, `AddDivision` ignore les divisions déjà dissoutes, `ProcessEndedEngagements` ignore les divisions dissoutes (pas de retraite fantôme ni reprise de transit), et `PurgeDissolvedAndDepletedUnengagedDivisions()` s’exécute avant `PrepareTacticalHours` (pour purger les divisions vidées hors combat avant les contrôles de sortie/retraite) et juste après `ProcessEngagements` (pour retirer de `_divisions` les divisions dissoutes en combat).
+- **Migrations de tests ([EngagementBattleAttachmentTests.cs](tests/WoF.Simulation.Tests/Combat/Tactical/Deployment/EngagementBattleAttachmentTests.cs), [SingleProvinceBattleCoherenceTests.cs](tests/WoF.Simulation.Tests/Combat/Tactical/Deployment/SingleProvinceBattleCoherenceTests.cs)).** Les 7 tests d’attente en renfort qui utilisaient une division hiérarchique vidée (`EmptyReinforcement`) placent désormais un renfort vivant en `ReinforcementWait` via `ParticipantWithoutSide`, `DeployedDivisionAtZeroPersonnelStillCompletesNextTick` devient `DeployedDivisionAtZeroPersonnelDissolvesAndClosesBattleWithWinner`, et `PreparedBattleWithdrawalSelectsFreeRearCellsDynamicallyAndReportsBlocked` conserve un second bataillon vivant afin de tester `WithdrawalBlocked` sur un bataillon vide sans dissoudre la division.
 
 ### Tests ajoutés et raison d’être
 
 | Test | Raison d’être |
 |---|---|
-| `EntryBorderWithoutGrandSectorOnTheGridFallsBackToKnownNeighbor` (migré) | Vérifier qu’une provenance absente de la grille bascule sur la voisine connue par le repli niveau 1 au lieu de renvoyer `NoEntryBorder`. |
-| `DivisionPlacedAtScenarioStartEntersByTheFirstNeighbourItsCountryControls` (migré) | Conserver la priorité aux voisines amies et prouver qu’en poche encerclée sans voisine amie le repli niveau 1 choisit la plus petite `Province.Id` indépendamment de l’ordre d’ajout. |
-| `IsolatedIslandWithoutNeighborsUsesDeterministicFrameBoundaryEntry` | Prouver que le repli niveau 2 sur province insulaire sans voisinage est déterministe, varie selon `StartHour`, renseigne `EntryProvinces`/`GetEntryProvince`/`EntryBearings` et traverse `EngagementDeploymentPlan` et `EngagementCompanyPlacement`. |
-| `EncircledProvinceAndIsolatedIslandPrepareAndBuildTactically` | Vérifier de bout en bout que `EngagementBattleBuilder.TryBuild` et `BuildPrepared` déploient les compagnies sans refus en poche encerclée et sur province insulaire. |
-| `TriangularWarOpensBilateralBattleAndProtectsProvinceControl` | Prouver l’ouverture bilatérale déterministe (sur place avec priorité au contrôleur et en arrivées simultanées indépendamment de l’ordre des divisions), l’intégration d’un allié compatible, l’absence de `ParticipantWithoutSide` et la protection de `Province.Controller` face à un tiers arrivé libre. |
-| `LegacyTriangularReinforcementIsExcludedWithoutStealingProvinceAndOpensNextBattle` | Vérifier qu’un tiers triangulaire arrivant pendant une bataille Legacy est exclu sans voler `Province.Controller`, puis ouvre automatiquement la bataille suivante contre le survivant après clôture. |
+| `EmptyHierarchicalDivisionOutsideCombatIsDissolvedAndRemovedFromEngine` | Vérifier la dissolution hors combat (stationnée, en transit, en `ReinforcementWait`), le retrait de `SimulationEngine.Divisions`, l’exposition dans `DissolvedThisTick`, le refus de réajout/mouvement/engagement, l’exception si engagée, et la purge avant `ProcessEngagements` sur une province de sortie. |
+| `EmptyHierarchicalDivisionCannotOpenOrReinforceEngagementsDirectly` | Prouver que les appels directs à `DetectProvinceEngagements` et `DetectTransitEngagements` ignorent une division hiérarchique vide à l’ouverture comme en renfort. |
+| `DeployedDivisionAtZeroPersonnelDissolvesAndClosesBattleWithWinner` (migré) | Vérifier qu’une division déployée tombée à zéro homme dans une bataille tactique 1 vs 1 est dissoute sans retraite fantôme, ferme la bataille avec vainqueur, figure encore dans `BattleReport` et disparaît de `DissolvedThisTick` au tick suivant. |
+| `DepletedAllyInMultiDivisionTacticalBattleIsExtractedAndDissolvedWhileBattleContinues` | Prouver qu’en bataille tactique 2 vs 1, un allié tombé à zéro homme est extrait de `TacticalBattle`, dissous et retiré de `SimulationEngine.Divisions` tandis que la bataille poursuit ses heures suivantes puis inclut encore la division dissoute au `BattleReport`. |
+| `HierarchicalDivisionDepletedInLegacyBattleIsDissolvedAndClosesOrContinuesBattle` | Vérifier la dissolution en bataille Legacy (1 vs 1, 2 vs 1, annihilation mutuelle sans vainqueur, et appel direct à `EngagementSystem.ProcessEngagements` hors `SimulationEngine`). |
+| `PartiallyDepletedHierarchicalAndLegacyDivisionsAreNotDissolved` | Garantir qu’une division hiérarchique gardant au moins un homme dans une autre compagnie et une division en mode `Legacy` à zéro homme ne sont jamais dissoutes. |
 ```
 
 ---
 
-## Preuves avant saisie (copie isolée de `2d871c7`)
+## Preuves avant saisie (copie isolée de `f210913`)
 
 Environnement : Debian WSL, SDK `10.0.401` ([global.json](../global.json)), configuration `Release`, cache NuGet hors ligne (`--source "$HOME/.nuget/packages" -p:NuGetAudit=false`).
 
 - **Build Release :** `dotnet build PrototypeWoF.slnx -c Release` → **0 avertissement, 0 erreur**.
-- **Tests ciblés :** `EngagementDeploymentZonesTests` + `EngagementBattlePreparationTests` → **32 / 32 réussis** (`0` échec, `0` ignoré).
-- **Suite complète :** `dotnet test PrototypeWoF.slnx -c Release --no-build` → **1 252 / 1 252 réussis** (`0` échec, `0` ignoré, durée 28 s).
-- **Mutations jetables (14 / 14 détectées, 0 survivante, 0 échec de compilation) :**
-  - `M01` Désactiver le repli niveau 1 (`EngagementDeploymentZones.cs`) → **DÉTECTÉE**.
-  - `M02` Retirer `.OrderBy(n => n.Id)` dans le repli niveau 1 (`EngagementDeploymentZones.cs`) → **DÉTECTÉE**.
-  - `M03` Désactiver le repli niveau 2 insulaire (`EngagementDeploymentZones.cs`) → **DÉTECTÉE**.
-  - `M04` Fixer `fallbackBearing = 0` dans le repli niveau 2 (`EngagementDeploymentZones.cs`) → **DÉTECTÉE**.
-  - `M05` Omettre `entryByDivision` dans le repli niveau 2 (`EngagementDeploymentZones.cs`) → **DÉTECTÉE**.
-  - `M06` Revenir à `Descriptor.Neighbors.First(...)` dans `EngagementDeploymentPlan.cs` → **DÉTECTÉE**.
-  - `M07` Revenir à `Descriptor.Neighbors.First(...)` dans `EngagementCompanyPlacement.cs` → **DÉTECTÉE**.
-  - `M08` Court-circuiter `SelectBilateralParticipants` dans `DetectProvinceEngagements` (`EngagementSystem.cs`) → **DÉTECTÉE**.
-  - `M09` Inverser l’ordre des pays arrivants dans `SelectBilateralParticipants` (`EngagementSystem.cs`) → **DÉTECTÉE**.
-  - `M10` Ignorer la priorité au contrôleur de province pour les graines sur place (`EngagementSystem.cs`) → **DÉTECTÉE**.
-  - `M11` Empêcher l’agrégation d’alliés compatibles dans `SelectBilateralParticipants` (`EngagementSystem.cs`) → **DÉTECTÉE**.
-  - `M12` Accepter un tiers hostile aux deux camps dans `SelectBilateralParticipants` (`EngagementSystem.cs`) → **DÉTECTÉE**.
-  - `M13` Retirer la garde `IsHostileToBothActiveSides` en mode Legacy dans `TryAdmitReinforcement` (`EngagementSystem.cs`) → **DÉTECTÉE**.
-  - `M14` Retirer la garde `TryGetActiveBattlefieldEngagement` dans `SimulationEngine.ResolveProvinceControl` → **DÉTECTÉE**.
-- **Après restauration des 14 mutations :** build Release **0 avertissement, 0 erreur** ; **1 252 / 1 252 tests** réussis.
+- **Tests ciblés :** `HierarchicalDivisionDissolutionTests` + `EngagementBattleAttachmentTests` + `SingleProvinceBattleCoherenceTests` → **83 / 83 réussis** (`0` échec, `0` ignoré).
+- **Suite complète :** `dotnet test PrototypeWoF.slnx -c Release --no-build` → **1 257 / 1 257 réussis** (`0` échec, `0` ignoré, durée 16 s).
+- **Mutations jetables (passe continue, référence `BASELINE OK`, 16 / 16 détectées, 0 survivante, 0 échec de compilation) :**
+  - `M01` Désactiver `Division.HasNoDeployableManpower` → **DÉTECTÉE**.
+  - `M02` Appliquer `HasNoDeployableManpower` au mode `Legacy` → **DÉTECTÉE**.
+  - `M03` Dissoudre dès la première compagnie vide (court-circuit inversé) → **DÉTECTÉE**.
+  - `M04` Autoriser `Division.Dissolve()` pendant `IsEngaged` → **DÉTECTÉE**.
+  - `M05` Conserver `Transit` et `CurrentProvince` dans `Dissolve()` → **DÉTECTÉE**.
+  - `M06` Autoriser `JoinEngagement` sur une division dissoute → **DÉTECTÉE**.
+  - `M07` Ignorer `HasNoDeployableManpower` dans `IsExcludedFromEngagement` → **DÉTECTÉE**.
+  - `M08` Court-circuiter `DissolveOrDeferDepletedParticipants` en branche tactique → **DÉTECTÉE**.
+  - `M09` Omettre `Orchestrator.ExtractDivision` en 2 vs 1 tactique → **DÉTECTÉE**.
+  - `M10` Omettre `engagement.MarkExtracted` en 2 vs 1 → **DÉTECTÉE**.
+  - `M11` Court-circuiter `DissolveOrDeferDepletedParticipants` en branche Legacy → **DÉTECTÉE**.
+  - `M12` Omettre `FinalizeDissolvedParticipants` à la clôture directe → **DÉTECTÉE**.
+  - `M13` Autoriser `SimulationEngine.AddDivision` sur une division dissoute → **DÉTECTÉE**.
+  - `M14` Omettre la purge pré-`PrepareTacticalHours` dans `SimulationEngine.Tick()` → **DÉTECTÉE**.
+  - `M15` Omettre la purge post-`ProcessEngagements` dans `SimulationEngine.Tick()` → **DÉTECTÉE**.
+  - `M16` Omettre `_dissolvedThisTick.Clear()` en début de `Tick()` → **DÉTECTÉE**.
+- **Après restauration des 16 mutations :** build Release **0 avertissement, 0 erreur** ; **1 257 / 1 257 tests** réussis.
 
-### Non vérifié dans Q1a
+### Non vérifié dans Q1b
 
-- Dissolution des divisions hiérarchiques à effectif nul (`NoCompanies` / arbitrage `1B`, reporté au sous-lot **Q1b**).
-- Refus défensifs maintenus hors fonctionnement normal (`MissingSide`, `BattlefieldTooShallow`, `LegacyResources`, `ParticipantWithoutSide` sur construction manuelle d’un `Engagement`).
-- Raccordement automatique des batailles tactiques dans `SimulationEngine.Tick()` (**3e.5a**).
-- Rendu graphique natif Windows / Avalonia.
+- Dissolution d’une division en mode `Legacy` à effectif nul (hors périmètre, Legacy étant destiné au retrait).
+- Reconstitution stratégique ultérieure d’une division dissoute ou restitution d’équipements résiduels en dépôt.
+- Raccordement automatique des batailles tactiques dans `SimulationEngine.Tick()` (**3e.5a**) et rendu natif Windows / Avalonia.

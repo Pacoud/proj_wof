@@ -178,7 +178,7 @@ public sealed class EngagementSystem
                 .Where(
                     division =>
                         division.CurrentProvince != null 
-                        && !division.IsBroken
+                        && !IsExcludedFromEngagement(division)
                         && !division.IsRetreating
                 )
                 .ToList();
@@ -205,7 +205,7 @@ public sealed class EngagementSystem
                 {
                     bool hasHostileStationed = divisionsHere.Any(candidate =>
                         !candidate.IsEngaged
-                        && !candidate.IsBroken
+                        && !IsExcludedFromEngagement(candidate)
                         && !candidate.IsRetreating
                         && !existing.WasExtractedBeforeEnd(candidate)
                         && HasHostileParticipant(existing, candidate));
@@ -352,7 +352,7 @@ public sealed class EngagementSystem
     {
         foreach (var candidate in divisions)
         {
-            if (candidate.IsEngaged || candidate.IsBroken || candidate.IsRetreating
+            if (candidate.IsEngaged || IsExcludedFromEngagement(candidate) || candidate.IsRetreating
                 || engagement.WasExtractedBeforeEnd(candidate))
                 continue;
 
@@ -465,17 +465,26 @@ public sealed class EngagementSystem
         }
     }
 
+    private static bool IsExcludedFromEngagement(Division division) =>
+        division.IsBroken
+        || division.IsDissolved
+        || division.HasNoDeployableManpower;
+
+    private static bool IsCombatCapable(Division division) =>
+        !IsExcludedFromEngagement(division)
+        && division.Country is not null;
+
     private bool HasHostileParticipant(Engagement engagement, Division candidate) =>
         engagement.Participants.Any(participant =>
-            !participant.IsBroken
+            !IsExcludedFromEngagement(participant)
             && ReferenceEquals(participant.CurrentEngagement, engagement)
             && AreHostile(candidate, participant));
 
-                private bool IsHostileToBothActiveSides(Engagement engagement, Division candidate)
+    private bool IsHostileToBothActiveSides(Engagement engagement, Division candidate)
     {
         var hostileActive = engagement.Participants
             .Where(participant =>
-                !participant.IsBroken
+                !IsExcludedFromEngagement(participant)
                 && ReferenceEquals(participant.CurrentEngagement, engagement)
                 && AreHostile(candidate, participant))
             .ToArray();
@@ -598,7 +607,7 @@ public sealed class EngagementSystem
         if (_reinforcementWaits.TryGetValue(division, out wait)
             && wait.Engagement.IsActive
             && !division.IsEngaged
-            && !division.IsBroken
+            && !IsExcludedFromEngagement(division)
             && HasHostileParticipant(wait.Engagement, division))
         {
             if (wait.Contact is { } contact)
@@ -629,6 +638,9 @@ public sealed class EngagementSystem
     internal void ClearReinforcementWait(Division division) =>
         _reinforcementWaits.Remove(division);
 
+    internal void OnDivisionDissolved(Division division) =>
+        ClearReinforcementWait(division);
+
     internal bool IsInPreparedTacticalEngagement(Division division) =>
         division.CurrentEngagement is { IsActive: true } engagement
         && _hourlyTacticalRegistrations.TryGetValue(engagement, out var registration)
@@ -652,7 +664,7 @@ public sealed class EngagementSystem
         {
             if (candidate.Transit == null
                 || candidate.IsEngaged
-                || candidate.IsBroken)
+                || IsExcludedFromEngagement(candidate))
             {
                 continue;
             }
@@ -689,7 +701,7 @@ public sealed class EngagementSystem
                 bool facesEnemy = _activeTacticalBattles.ContainsKey(engagement)
                     ? HasHostileParticipant(engagement, candidate)
                     : engagement.Participants.Any(participant =>
-                        !participant.IsBroken && AreHostile(candidate, participant));
+                    !IsExcludedFromEngagement(participant) && AreHostile(candidate, participant));
 
                 if (!facesEnemy)
                     continue;
@@ -726,7 +738,7 @@ public sealed class EngagementSystem
             .Where(division =>
                 division.Transit != null
                 && !division.IsEngaged
-                && !division.IsBroken
+                && !IsExcludedFromEngagement(division)
                 && !division.IsRetreating)
             .ToList();
 
@@ -896,7 +908,7 @@ public sealed class EngagementSystem
         Division division,
         long currentHour)
     {
-        if (division.IsEngaged || division.IsBroken || division.IsRetreating || division.Transit is null)
+        if (division.IsEngaged || IsExcludedFromEngagement(division) || division.IsRetreating || division.Transit is null)
             return;
 
         division.EnterProvinceFromTransit(battlefieldProvince);
@@ -1011,6 +1023,11 @@ public sealed class EngagementSystem
 
             ApplyTacticalBattlefieldControl(engagement);
 
+            var depleted = DissolveOrDeferDepletedParticipants(
+                engagement,
+                participants,
+                isTactical: true);
+
             ApplyValidatedTacticalDepartures(
                 engagement,
                 participants,
@@ -1025,6 +1042,8 @@ public sealed class EngagementSystem
                 engagement,
                 participants,
                 currentHour);
+
+            FinalizeDissolvedParticipants(depleted);
 
             continue;
         }
@@ -1109,11 +1128,18 @@ public sealed class EngagementSystem
 
         if (participants.Count < 2)
         {
+            var depletedSingle = DissolveOrDeferDepletedParticipants(
+                engagement,
+                participants,
+                isTactical: false);
+
             ResolveEngagementIfPossible(
                 engagement,
                 participants,
                 currentHour
             );
+
+            FinalizeDissolvedParticipants(depletedSingle);
 
             return;
         }
@@ -1369,11 +1395,18 @@ public sealed class EngagementSystem
     // Vérification de la fin éventuelle de l'engagement.
     // =========================================================
 
+        var depleted = DissolveOrDeferDepletedParticipants(
+            engagement,
+            participants,
+            isTactical: false);
+
         ResolveEngagementIfPossible(
             engagement,
             participants,
             currentHour
         );
+
+        FinalizeDissolvedParticipants(depleted);
     }
 
     private sealed record Withdrawal(Division Division, Province Destination, MovementPlan Plan,
@@ -1649,10 +1682,67 @@ public sealed class EngagementSystem
         }
     }
 
+        private List<Division>? DissolveOrDeferDepletedParticipants(
+        Engagement engagement,
+        List<Division> participants,
+        bool isTactical)
+    {
+        List<Division>? depleted = null;
+
+        for (int i = participants.Count - 1; i >= 0; i--)
+        {
+            var candidate = participants[i];
+            if (!candidate.HasNoDeployableManpower)
+                continue;
+
+            depleted ??= new List<Division>();
+            depleted.Add(candidate);
+            participants.RemoveAt(i);
+        }
+
+        if (depleted is null)
+            return null;
+
+        bool battleContinues = CountCapableCountries(participants) > 1;
+        if (!battleContinues)
+            return depleted;
+
+        _hourlyTacticalRegistrations.TryGetValue(engagement, out var registration);
+        for (int i = 0; i < depleted.Count; i++)
+        {
+            var unit = depleted[i];
+            unit.LeaveEngagement(engagement);
+            engagement.MarkExtracted(unit);
+            if (isTactical)
+                registration?.Orchestrator.ExtractDivision(unit);
+            ClearReinforcementWait(unit);
+            unit.Dissolve();
+        }
+
+        return depleted;
+    }
+
+    private void FinalizeDissolvedParticipants(List<Division>? depleted)
+    {
+        if (depleted is null)
+            return;
+
+        for (int i = 0; i < depleted.Count; i++)
+        {
+            var unit = depleted[i];
+            if (unit.IsDissolved)
+                continue;
+
+            ClearReinforcementWait(unit);
+            unit.Dissolve();
+        }
+    }
+
+
     private static int CountCapableCountries(IEnumerable<Division> divisions)
     {
         return divisions
-            .Where(d => !d.IsBroken && d.Country is not null)
+            .Where(IsCombatCapable)
             .Select(d => d.Country!.Id)
             .Distinct()
             .Take(2)
@@ -1666,12 +1756,7 @@ public sealed class EngagementSystem
     {
         var combatCapableCountries =
             participants
-                .Where(
-                    division =>
-                        !division.IsBroken
-                        &&
-                        division.Country != null
-                )
+                .Where(IsCombatCapable)
                 .Select(
                     division =>
                         division.Country!
@@ -2496,12 +2581,7 @@ public sealed class EngagementSystem
         // La fin d'une bataille peut etre geree
         // immediatement s'il ne reste qu'un camp capable
         // de combattre, sans demander une nouvelle salve.
-        int capableCountries = participants
-            .Where(d => !d.IsBroken && d.Country is not null)
-            .Select(d => d.Country!.Id)
-            .Distinct()
-            .Take(2)
-            .Count();
+        int capableCountries = CountCapableCountries(participants);
 
         if (capableCountries <= 1)
             return;
@@ -2615,15 +2695,8 @@ public sealed class EngagementSystem
             var engagement = pair.Key;
             var battle = pair.Value;
 
-            int capableCountries = engagement.Participants
-                .Where(d =>
-                    ReferenceEquals(d.CurrentEngagement, engagement)
-                    && !d.IsBroken
-                    && d.Country is not null)
-                .Select(d => d.Country!.Id)
-                .Distinct()
-                .Take(2)
-                .Count();
+            int capableCountries = CountCapableCountries(
+                engagement.Participants.Where(d => ReferenceEquals(d.CurrentEngagement, engagement)));
 
             // Un engagement sans opposition active
             // peut etre termine par le moteur operationnel.
